@@ -221,6 +221,10 @@ host_policy:
     max_upload_size: >
       A file larger than the host takes in one upload is not sent. The page
       says how large the file is and what the limit is.
+    max_drive_size: >
+      A drive's three-dot menu says how large the host lets a drive grow.
+      The server holds the limit: a write the drive has no room for is
+      refused, and the page shows the reason it gives.
   says_why:
     id: noCreate
     what: >

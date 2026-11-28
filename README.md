@@ -643,9 +643,10 @@ policy:
   import_drive: admins
   download_drive: nobody
   max_upload_size: 2G      # one upload: a file into a volume, or a drive being imported
+  max_drive_size: 50G      # the largest a drive's file may grow
 ```
 
-The API refuses what the policy rules out, and the web UI does not offer it. Adding a volume to a drive that exists is not creating a drive. `admins` needs sign-in. The upload limit does not cover WebDAV, S3 or a FUSE mount.
+The API refuses what the policy rules out, and the web UI does not offer it. Adding a volume to a drive that exists is not creating a drive. `admins` needs sign-in. The upload limit does not cover WebDAV, S3 or a FUSE mount. The drive limit covers the web UI, WebDAV and S3, and not a FUSE mount: a write the drive has no room for is refused and undone. Deleted files and earlier versions count toward it until the volume is pruned.
 
 **Events.** The drive manager records what is done through it (sign-ins, and drives and volumes being created, attached, mounted, renamed, downloaded or deleted) with the signed-in user's name, and shows it on the Events page. It does not see changes to single files, or anything done through a FUSE mount, WebDAV or S3.
 

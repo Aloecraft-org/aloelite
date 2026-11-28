@@ -229,6 +229,10 @@ function app() {
     get canNewVolume() { return this.can('create_drive') || this.fss.length > 0; },
     // The largest upload the host takes, in bytes; 0 when it sets no limit.
     get maxUpload() { return this.policy?.max_upload_size || 0; },
+    // The largest the host lets a drive grow, in bytes; 0 when it sets no
+    // limit. The server holds it: a write the drive has no room for comes
+    // back refused, with the reason the page shows.
+    get maxDrive() { return this.policy?.max_drive_size || 0; },
     // True, with a toast, when `file` is more than the host takes at once.
     _tooLarge(file) {
       if (!this.maxUpload || file.size <= this.maxUpload) return false;

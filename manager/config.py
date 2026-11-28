@@ -21,6 +21,7 @@ Configurable values:
   CONFIG_ENV, CONFIG_NAME               how the file is found
   WHO                                   the answers to "who may do this"
   SIZE_SUFFIXES                         the suffixes a size may carry
+  MIN_DRIVE_SIZE                        the smallest limit on a drive's size
   SETTINGS                              every setting: name, type, default,
                                         environment variable, the values it
                                         may take, whether it is a secret, and
@@ -39,6 +40,7 @@ The file is YAML. Dotted names are nested keys:
     policy:
       create_drive: admins
       max_upload_size: 2G
+      max_drive_size: 50G
 """
 
 from __future__ import annotations
@@ -58,6 +60,11 @@ WHO = ("everyone", "admins", "nobody")
 # Binary multiples, as --chunk-size reads K and M (aloelite/sizes.py). G and
 # T exist here because a drive is measured in them and a chunk is not.
 SIZE_SUFFIXES = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+
+# policy.max_drive_size is 0 (no limit) or at least this. An empty drive is
+# already 144 KiB and a volume stores a file in chunks of 1 MiB unless told
+# otherwise, so a smaller limit is a drive nothing can be written to.
+MIN_DRIVE_SIZE = 1 << 20
 
 
 class ConfigError(ValueError):
@@ -185,6 +192,19 @@ SETTINGS: tuple[Setting, ...] = (
         "imported: bytes, or with a K, M, G or T suffix. 0: no limit.",
         runtime=True,
     ),
+    Setting(
+        "policy.max_drive_size",
+        size,
+        0,
+        "ALOELITE_POLICY_MAX_DRIVE_SIZE",
+        "The largest a drive's file may grow, written like the upload "
+        "limit: at least 1M, or 0 for no limit. It holds for the page, "
+        "WebDAV and S3, and takes effect for a volume the next time it is "
+        "attached. A FUSE mount is the host's own path and is not limited. "
+        "Deleted files and earlier versions count until the volume is "
+        "pruned.",
+        runtime=True,
+    ),
 )
 
 _BY_NAME = {s.name: s for s in SETTINGS}
@@ -305,6 +325,13 @@ def check(config: Config) -> None:
                     f"{setting.name} is 'admins', which needs sign-in: set "
                     "admin.username, or use 'everyone' or 'nobody'"
                 )
+    limit = config.get("policy.max_drive_size")
+    if 0 < limit < MIN_DRIVE_SIZE:
+        raise ConfigError(
+            f"policy.max_drive_size is {human_size(limit)}, and a drive "
+            f"needs at least {human_size(MIN_DRIVE_SIZE)}: raise it, or use "
+            "0 for no limit"
+        )
 
 
 def load(path: str | None = None, environ: Mapping[str, str] = os.environ) -> Config:

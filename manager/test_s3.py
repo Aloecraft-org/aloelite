@@ -51,13 +51,20 @@ def _record(vid="v1", name=BUCKET, encrypted=False) -> VolumeRecord:
     )
 
 
+# The host's limit on a drive's size (policy.max_drive_size) for the s3
+# fixture, in bytes; a test sets it with @pytest.mark.parametrize("s3",
+# [limit], indirect=True). Without that there is none.
 @pytest.fixture
-def s3(tmp_path):
+def s3(tmp_path, request):
     """A live manager with S3 enabled, plus a botocore client pointed at it."""
     from werkzeug.serving import make_server
 
+    from manager.config import Config as HostConfig
+
+    limit = getattr(request, "param", 0)
     store = JsonVolumeStore(str(tmp_path / "store.json"))
     registry = DirectSessionRegistry()
+    registry.drive_limit = lambda: limit  # as create_app sets it, below
     rec = _record()
     registry.unlock(rec, None, str(tmp_path / "vol.sqlite"))  # creates the volume
     store.put(rec)
@@ -69,6 +76,7 @@ def s3(tmp_path):
         auth_mode="off",
         s3=True,
         s3_credentials={KEY: Credentials(SECRET)},
+        config=HostConfig({"policy.max_drive_size": limit}),
     )
     server = make_server("127.0.0.1", 0, app, threaded=True)
     port = server.server_port
@@ -95,6 +103,27 @@ def s3(tmp_path):
 
 
 # -- objects ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("s3", [4 << 20], indirect=True)
+def test_a_put_the_drive_has_no_room_for_is_refused_whole(s3):
+    """S3 has no code for a full store. The answer is a 4xx, so that a client
+    does not retry what cannot succeed until something is removed, and the
+    key is as it was: its previous object, or none. What the PUT had stored
+    before it failed is given back, so a PUT that fits is taken."""
+    import os
+
+    s3.put_object(Bucket=BUCKET, Key="kept", Body=b"ORIGINAL")
+    for key in ("six", "kept"):
+        with pytest.raises(ClientError) as e:
+            s3.put_object(Bucket=BUCKET, Key=key, Body=os.urandom(6 << 20))
+        assert e.value.response["Error"]["Code"] == "QuotaExceeded"
+        assert e.value.response["ResponseMetadata"]["HTTPStatusCode"] == 403
+    listed = s3.list_objects_v2(Bucket=BUCKET).get("Contents", [])
+    assert [o["Key"] for o in listed] == ["kept"]
+    assert s3.get_object(Bucket=BUCKET, Key="kept")["Body"].read() == b"ORIGINAL"
+    s3.put_object(Bucket=BUCKET, Key="two", Body=os.urandom(2 << 20))
+    assert len(s3.get_object(Bucket=BUCKET, Key="two")["Body"].read()) == 2 << 20
 
 
 def test_put_then_get_roundtrips(s3):

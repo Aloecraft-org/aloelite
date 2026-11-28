@@ -305,21 +305,44 @@ class Descriptor:
         try:
             if self.writable:
                 size = self._flushed + len(self._pending)
-                with self._db.txn():
-                    if self._lock is not None:
-                        row = self._db.one(
-                            "resolution.get_lock_valid", {"lock": self._lock}
-                        )
-                        if row is None or not row["valid"]:
-                            raise LockInvalid(lock=self._lock, node=self.node)
-                    self._commit_locked(size)
-                    if self._lock is not None and self._owns_lock:
-                        self._db.rowcount("mutation.release_lock", {"lock": self._lock})
+                try:
+                    with self._db.txn():
+                        if self._lock is not None:
+                            row = self._db.one(
+                                "resolution.get_lock_valid", {"lock": self._lock}
+                            )
+                            if row is None or not row["valid"]:
+                                raise LockInvalid(lock=self._lock, node=self.node)
+                        self._commit_locked(size)
+                        if self._lock is not None and self._owns_lock:
+                            self._db.rowcount(
+                                "mutation.release_lock", {"lock": self._lock}
+                            )
+                except BaseException:
+                    # The commit was undone, and the release of the lock with
+                    # it. A commit that failed is an aborted write (a full
+                    # disk is the usual reason), and its lock goes the way
+                    # abort's does: left standing it would keep the entry
+                    # write-locked until its ttl lapsed, and unremovable,
+                    # since the lock row refers to it.
+                    self._release_own_lock()
+                    raise
             else:
                 # read descriptor holds no lock; nothing to commit
                 pass
         finally:
             self._closed = True
+
+    def _release_own_lock(self) -> None:
+        """Drop the lock this descriptor took, for a write being given up.
+        Never raises: the failure that led here is the one to report."""
+        if self._lock is None or not self._owns_lock:
+            return
+        try:
+            with self._db.txn():
+                self._db.rowcount("mutation.release_lock", {"lock": self._lock})
+        except Exception:
+            pass
 
     @property
     def closed(self) -> bool:

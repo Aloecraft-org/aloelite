@@ -10,6 +10,7 @@ existed, which the rest of the suite checks by never setting them.
 from __future__ import annotations
 
 import io
+import os
 
 import pytest
 
@@ -17,6 +18,7 @@ from manager import config as mconfig
 from manager import users as musers
 from manager.api import create_app
 from manager.config import WHO, Config, ConfigError, human_size, size
+from manager.engine import limits
 from manager.engine.direct import DirectSessionRegistry
 from manager.engine.store import JsonVolumeStore
 from manager.users import hash_password
@@ -25,6 +27,8 @@ _H = {"X-Aloelite": "1"}
 _ADMIN = ("root", "correct horse battery")
 _USER = ("sam", "a long enough password")
 _WHO_SETTINGS = ("policy.create_drive", "policy.import_drive", "policy.download_drive")
+_SIZE_SETTINGS = ("policy.max_upload_size", "policy.max_drive_size")
+_MIB = 1 << 20
 
 
 @pytest.fixture(autouse=True)
@@ -109,7 +113,7 @@ def test_every_policy_setting_may_change_at_runtime_and_says_what_it_is():
     """The owner's condition for the table: a runtime settings page later is
     a page over these rows, so each one says so and explains itself."""
     rows = [s for s in mconfig.SETTINGS if s.name.startswith("policy.")]
-    assert {s.name for s in rows} >= set(_WHO_SETTINGS) | {"policy.max_upload_size"}
+    assert {s.name for s in rows} >= set(_WHO_SETTINGS) | set(_SIZE_SETTINGS)
     for s in rows:
         assert s.runtime, s.name
         assert s.help and s.env.startswith("ALOELITE_POLICY_"), s.name
@@ -176,6 +180,7 @@ def test_the_default_policy_allows_what_was_always_allowed(host):
         "import_drive": {"who": "everyone", "allowed": True},
         "download_drive": {"who": "everyone", "allowed": True},
         "max_upload_size": None,
+        "max_drive_size": None,
     }
     fid = _drive(c)
     assert c.get(f"/filesystems/{fid}/export").status_code == 200
@@ -323,3 +328,182 @@ def test_a_limited_host_asks_how_large_an_upload_is(host):
     r = chunked(limited, vid)
     assert r.status_code == 411, r.get_data(as_text=True)
     assert "Content-Length" in r.json["error"]
+
+
+# -- the largest drive --------------------------------------------------------
+# Every upload here is noise: the engine stores a chunk once however often it
+# is written, so a file of one repeated byte would hardly grow a drive.
+def _names(client, vid) -> list[str]:
+    return sorted(e["name"] for e in client.get(f"/volumes/{vid}/files?path=/").json)
+
+
+def _drive_files(root) -> list[str]:
+    """Every drive file under the data directory, with what SQLite keeps
+    beside one."""
+    return sorted(p.name for p in root.rglob("*.sqlite*"))
+
+
+def test_a_drive_stops_growing_at_the_limit(host, tmp_path):
+    c = host(max_drive_size=2 * _MIB).test_client()
+    assert c.get("/policy").json["max_drive_size"] == 2 * _MIB
+    vid = _attached(c)
+    assert _upload(c, vid, os.urandom(_MIB), "one.bin").status_code == 201
+    r = _upload(c, vid, os.urandom(3 * _MIB), "three.bin")
+    assert (r.status_code, r.json["error"]) == (
+        507,
+        "the drive is full: this host limits a drive to 2 MiB",
+    )
+    assert _names(c, vid) == ["one.bin"]  # no empty entry where it would be
+    (drive,) = (p for p in tmp_path.rglob("*.sqlite"))
+    assert drive.stat().st_size <= 2 * _MIB
+    # the size a client is told is the one the limit is held against: what
+    # has been written, not what has reached the file from its log so far
+    assert _MIB < c.get("/filesystems").json[0]["size_bytes"] <= 2 * _MIB
+    # what still fits is still taken, and so is everything that is not a write
+    assert _upload(c, vid, b"fits", "small.txt").status_code == 201
+    r = c.post(f"/volumes/{vid}/files/mkdir?path=/docs", headers=_H)
+    assert r.status_code == 201, r.json
+    r = c.delete(f"/volumes/{vid}/files?path=/small.txt", headers=_H)
+    assert r.status_code == 204
+    assert _names(c, vid) == ["docs", "one.bin"]
+
+
+def test_a_refused_overwrite_keeps_the_file_as_it_was(host):
+    c = host(max_drive_size=2 * _MIB).test_client()
+    vid = _attached(c)
+    first = os.urandom(_MIB // 2)
+    assert _upload(c, vid, first, "a.bin").status_code == 201
+    assert _upload(c, vid, os.urandom(3 * _MIB), "a.bin").status_code == 507
+    assert _names(c, vid) == ["a.bin"]
+    assert c.get(f"/volumes/{vid}/files/download?path=/a.bin").data == first
+
+
+def test_an_upload_that_did_not_fit_does_not_keep_the_drive_full(host):
+    """A streamed upload stores each full chunk as it arrives, and the engine
+    leaves the chunks of a write that failed for its prune to collect. The
+    drive manager prunes when a write is refused for room, or six megabytes
+    that were refused would leave no room for two that fit."""
+    c = host(max_drive_size=4 * _MIB).test_client()
+    vid = _attached(c)
+    assert _upload(c, vid, os.urandom(6 * _MIB), "six.bin").status_code == 507
+    assert _upload(c, vid, os.urandom(2 * _MIB), "two.bin").status_code == 201
+    # and the same for a file that was there before the upload that failed
+    assert _upload(c, vid, os.urandom(6 * _MIB), "two.bin").status_code == 507
+    assert _upload(c, vid, os.urandom(_MIB), "one.bin").status_code == 201
+    assert _names(c, vid) == ["one.bin", "two.bin"]
+
+
+def test_the_limit_holds_for_a_volume_attached_under_it(host):
+    """It is set on the connection when a volume is attached, so a drive
+    made without a limit is held to one the host sets later."""
+    c0 = host().test_client()
+    vid = _attached(c0)
+    assert _upload(c0, vid, os.urandom(_MIB), "one.bin").status_code == 201
+    r = c0.delete(f"/volumes/{vid}/mount", headers=_H)
+    assert r.status_code in (200, 204), r.get_data(as_text=True)
+    c = host(max_drive_size=2 * _MIB).test_client()
+    r = c.post(f"/volumes/{vid}/mount", json={"mode": "direct"}, headers=_H)
+    assert r.status_code == 200, r.json
+    assert _upload(c, vid, os.urandom(3 * _MIB), "three.bin").status_code == 507
+
+
+def test_a_drive_larger_than_the_limit_is_not_imported(host, tmp_path):
+    c0 = host().test_client()
+    vid = _attached(c0)
+    assert _upload(c0, vid, os.urandom(2 * _MIB), "two.bin").status_code == 201
+    r = c0.delete(f"/volumes/{vid}/mount", headers=_H)
+    assert r.status_code in (200, 204), r.get_data(as_text=True)
+    fid = c0.get("/filesystems").json[0]["id"]
+    drive = c0.get(f"/filesystems/{fid}/export").data
+    assert len(drive) > _MIB
+    before = _drive_files(tmp_path)
+
+    c = host(max_drive_size=_MIB).test_client()
+    r = _import(c, drive)
+    assert (r.status_code, r.json["error"]) == (
+        413,
+        "larger than a drive may be on this host (1 MiB)",
+    )
+    # sent without its length, it is measured once it has arrived
+    body = (
+        b'--x\r\nContent-Disposition: form-data; name="file"; filename="d.sqlite"'
+        b"\r\n\r\n" + drive + b"\r\n--x--\r\n"
+    )
+    r = c.open(
+        "/filesystems/import",
+        method="POST",
+        input_stream=io.BytesIO(body),
+        content_type="multipart/form-data; boundary=x",
+        headers=_H,
+        environ_overrides={
+            "HTTP_TRANSFER_ENCODING": "chunked",
+            "wsgi.input_terminated": True,
+        },
+    )
+    assert r.status_code == 413, r.get_data(as_text=True)
+    assert len(c.get("/filesystems").json) == 1
+    assert _drive_files(tmp_path) == before  # and nothing of it was kept
+    assert _import(c0, drive).status_code == 201  # the same file, with no limit
+
+
+def test_a_limit_no_drive_could_live_under_stops_the_start(host):
+    with pytest.raises(ConfigError, match="a drive needs at least 1 MiB"):
+        host(max_drive_size=1 << 16)
+    host(max_drive_size=_MIB)  # the smallest there is
+    host(max_drive_size=0)  # and none
+
+
+def test_a_drive_that_could_not_be_made_leaves_nothing(host, tmp_path, monkeypatch):
+    """The host's own disk filling while a drive is created is the same
+    refusal, and the half-made file is not left for the next start to find."""
+    from aloelite._sqlite import sqlite3
+    from aloelite.aloelite import Aloelite
+
+    def full(*a, **kw):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(Aloelite, "create_volume", full)
+    c = host().test_client()
+    r = c.post("/volumes", json={"name": "first"}, headers=_H)
+    assert (r.status_code, r.json["error"]) == (
+        507,
+        "the drive is full: the host's disk is full",
+    )
+    assert c.get("/filesystems").json == [] and c.get("/volumes").json == []
+    assert _drive_files(tmp_path) == []
+
+
+def test_asking_a_drive_its_size_leaves_it_as_it_was(host, tmp_path):
+    """A drive nobody has open is its file, and is not opened to be asked:
+    SQLite would leave a log beside it."""
+    c = host().test_client()
+    fid = _drive(c)
+    before = _drive_files(tmp_path)
+    assert len(before) == 1
+    size = c.get("/filesystems").json[0]["size_bytes"]
+    assert size == (tmp_path / before[0]).stat().st_size
+    assert _drive_files(tmp_path) == before
+    assert c.get(f"/filesystems/{fid}/export").data[:15] == b"SQLite format 3"
+
+    assert limits.size_of(str(tmp_path / "missing.sqlite")) is None
+    assert not (tmp_path / "missing.sqlite").exists()
+    other = tmp_path / "not-a-drive.sqlite"
+    other.write_bytes(b"not sqlite at all" * 100)
+    (tmp_path / "not-a-drive.sqlite-wal").write_bytes(b"nor is this a log")
+    assert limits.size_of(str(other)) == 1700
+
+
+def test_only_sqlite_refusing_to_grow_the_file_is_a_full_drive():
+    from aloelite._sqlite import sqlite3
+
+    con = sqlite3.connect(":memory:")
+    con.execute("PRAGMA max_page_count=4")
+    con.execute("CREATE TABLE t(x)")
+    with pytest.raises(sqlite3.Error) as full:
+        con.execute("INSERT INTO t VALUES (zeroblob(1 << 20))")
+    assert limits.is_full(full.value)
+    with pytest.raises(sqlite3.Error) as other:
+        con.execute("SELECT * FROM missing")
+    assert not limits.is_full(other.value)
+    assert not limits.is_full(OSError(28, "No space left on device"))
+    con.close()
