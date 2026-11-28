@@ -476,3 +476,29 @@ Reading chosen for the owner's "is upload/download okay?": moving a
 whole drive on and off the host (import, download), which is where his
 message asked it. Files inside a volume are limited by size, not
 switched off. Said in the pull request.
+
+Done, part 1 (pull request #28, 22:33 UTC): the four settings, the API's
+refusals, GET /policy and the page. 318 manager tests (31 new), the full
+suite 752 passed and 3 skipped here; script/policy_check.py is new (18
+checks, desktop and phone) and the four older browser checks pass.
+Pull request #13 was brought up to main first, at the owner's word, and
+is green; it is his to merge.
+
+Decided while building, each stated in the pull request:
+- `nobody` refuses an admin too, and `admins` without a configured
+  admin stops the start (config.check, so the launcher prints it).
+- GET /policy answers for whoever asks: {who, allowed} per setting.
+- The upload limit is read from Content-Length and covers the page's
+  two upload routes; a chunked upload to a limited host is a 411.
+- `policy` is now a reserved S3 bucket name.
+
+Found: the New volume dialog opened once per page load (a `showCreate`
+flag nothing reset; it is in 0.4.0). Fixed in the same pull request,
+with a changelog entry of its own and a check in script/ui_check.py.
+
+Learned: `ruff format <path>` formats a file that pyproject excludes
+when the path is named, so never name a file under script/ to it. An
+entry's name is in the explorer's markup once per layout, so a browser
+check needs `:visible`. Werkzeug's test client always sends a
+Content-Length; a chunked request is `HTTP_TRANSFER_ENCODING: chunked`
+with `wsgi.input_terminated`.
