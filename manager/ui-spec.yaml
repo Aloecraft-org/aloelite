@@ -9,7 +9,8 @@
 # disagree with this file, this file has drifted, which
 # manager/test_ui_spec.py exists to prevent: every region id named here is
 # in the template, every utility bar mode here is in the script, every badge
-# here is on the page, and no retired word is shown to a person.
+# here is on the page, every policy answer here is asked by the page, and no
+# retired word is shown to a person.
 #
 # Not here yet: version history, Trash, the SQLite explorer, Local Client
 # drives and access control. Each gets its section when it is built.
@@ -198,6 +199,33 @@ people:
       When a request is answered "sign in required" the page drops what it
       was showing and returns to the sign-in pane.
     - A volume attached while signed in lists the user's name under "Who is attached".
+
+# ----------------------------------------------------------------------------
+# Host policy. The page asks GET /policy (api-spec.yaml: policy) once it
+# knows who is using it, and again after a sign-in.
+# ----------------------------------------------------------------------------
+host_policy:
+  rule: >
+    What the host does not let this person do is not offered: the entry is
+    hidden, never shown and refused. The server refuses it all the same.
+  hides:
+    create_drive: >
+      "A new drive" in the New volume dialog and "Create your first
+      volume". "New volume" stays while there is a drive to add a volume to.
+    import_drive: >
+      "Import a drive" in the New menu, and the offer to import an aloelite
+      file that was dropped into a folder.
+    download_drive: >
+      "Download the drive" in a drive's three-dot menu.
+  limits:
+    max_upload_size: >
+      A file larger than the host takes in one upload is not sent. The page
+      says how large the file is and what the limit is.
+  says_why:
+    id: noCreate
+    what: >
+      With no drive yet and none to be created by this person, the rail
+      says whether an admin can.
 
 # ----------------------------------------------------------------------------
 # Events. The page shows what the server recorded; api-spec.yaml (events)

@@ -21,6 +21,7 @@ Endpoints:
   GET    /volumes/<id>/export     checkpoint + stream the .sqlite
   POST   /volumes/<id>/checkpoint wal_checkpoint(TRUNCATE)
   GET    /events                  what was done here, and by whom (events.py)
+  GET    /policy                  what the host lets the caller do (config.py)
   GET    /                        the Drive Manager web UI (manager/ui)
   GET    /admin                   where the UI used to live; redirects to /
 
@@ -51,7 +52,8 @@ from aloelite._sqlite import sqlite3
 
 from . import errors as merr
 from . import httprange
-from .config import Config
+from .config import Config, human_size
+from .config import check as check_config
 from .config import load as load_config
 from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry
 from .engine.store import FilesystemRecord, VolumeRecord, VolumeStore
@@ -75,6 +77,19 @@ def _default_root() -> str:
 ALOELITE_ROOT = _default_root()
 HOST_MNT_PREFIX = "/mnt/aloelite"  # host-visible path consumers bind-mount
 _STREAM_CHUNK = 1 << 20
+
+# The host's "who may do this" settings (manager/config.py), each with the
+# words its refusal ends in. GET /policy reports them under the name after
+# the dot. What each one guards:
+#   policy.create_drive    POST /volumes without fs_id
+#   policy.import_drive    POST /filesystems/import
+#   policy.download_drive  GET /filesystems/<fid>/export, GET /volumes/<vid>/export
+# policy.max_upload_size guards POST /volumes/<vid>/files/upload and the import.
+_POLICY_WHO = {
+    "policy.create_drive": "create a drive",
+    "policy.import_drive": "import a drive",
+    "policy.download_drive": "download a drive",
+}
 
 # Text-ish extensions that an inline (preview) download must serve as
 # text/plain. mimetypes.guess_type is actively wrong for a preview here: it
@@ -217,6 +232,7 @@ def create_app(
     # it lives in memory, which is what a test wants and never what
     # manager/__main__.py passes.
     config = config or load_config()
+    check_config(config)  # ConfigError: a setting this start cannot honour
     state = state or open_state(":memory:")
     users = Users(state, admin=config.admin, session_days=config.get("session.days"))
     app.config["USERS"] = users
@@ -225,6 +241,44 @@ def create_app(
     session_seconds = int(config.get("session.days")) * 86400
     events = Events(state, keep=config.get("events.keep"))
     app.config["EVENTS"] = events
+
+    # -- what the host allows --------------------------------------------------
+    # The policy.* settings are asked for on each request, never copied here,
+    # so one that is flagged `runtime` can change under a running drive
+    # manager once there is a page for it.
+    def _may(name: str) -> bool:
+        who = config.get(name)
+        if who == "everyone":
+            return True
+        return who == "admins" and bool(g.get("user") and g.user.admin)
+
+    def _refused(name: str):
+        """The 403 for something the host does not let this caller do, or
+        None when it does."""
+        if _may(name):
+            return None
+        only = "lets only admins" if config.get(name) == "admins" else "lets nobody"
+        return jsonify(error=f"this host {only} {_POLICY_WHO[name]}"), 403
+
+    def _upload_too_large():
+        """The refusal for a request body past policy.max_upload_size, or
+        None. It reads the request's own Content-Length, so nothing of an
+        oversized body is read; a request that does not say how large it is
+        cannot be held to the limit and is refused for that."""
+        limit = config.get("policy.max_upload_size")
+        if not limit:
+            return None
+        length = request.content_length
+        if length is None:
+            return jsonify(
+                error="this host limits uploads, so a request has to say how "
+                "large it is (Content-Length)"
+            ), 411
+        if length > limit:
+            return jsonify(
+                error=f"larger than this host takes in one upload ({human_size(limit)})"
+            ), 413
+        return None
 
     # Endpoints reachable without a session: the page (it holds the sign-in
     # form), its assets, liveness, and the session routes themselves.
@@ -359,6 +413,10 @@ def create_app(
         name = body.get("name")
         encrypted = bool(body.get("encrypted", False))
         pin = body.get("pin")
+        if body.get("fs_id") is None:
+            # no drive named: this volume would get a new one
+            if (err := _refused("policy.create_drive")) is not None:
+                return err
         if not name:
             return jsonify(error="name is required"), 400
         if encrypted and not pin:
@@ -704,6 +762,8 @@ def create_app(
         rec = _require(vid)
         if rec is None:
             return jsonify(error="no such volume"), 404
+        if (err := _refused("policy.download_drive")) is not None:
+            return err
         if (err := _client_guard(rec)) is not None:
             return err
         fsr = store.get_fs(rec.fs_id)
@@ -1039,6 +1099,8 @@ def create_app(
     @app.post("/volumes/<vid>/files/upload")
     def upload_file(vid):
         # multipart form: field 'file'; ?path= is the target directory
+        if (err := _upload_too_large()) is not None:
+            return err
         rec = _require(vid)
         if rec is not None and rec.frontend == FRONTEND_DIRECT:
             return _direct_upload(rec)
@@ -1171,6 +1233,8 @@ def create_app(
         fsr = store.get_fs(fid)
         if fsr is None:
             return jsonify(error="no such filesystem"), 404
+        if (err := _refused("policy.download_drive")) is not None:
+            return err
         resp = _export_response(fsr.sqlite_path, _export_name(fsr.display_name), fid)
         _note("drive.downloaded", fsr=fsr)
         return resp
@@ -1181,6 +1245,10 @@ def create_app(
         volumes are labeled from enc_mode (readable without a PIN); unlocking
         happens later. The file lands under a fresh fs_id; display_name comes
         from the upload filename."""
+        if (err := _refused("policy.import_drive")) is not None:
+            return err
+        if (err := _upload_too_large()) is not None:
+            return err
         f = request.files.get("file")
         if f is None or not f.filename:
             return jsonify(error="multipart field 'file' is required"), 400
@@ -1401,6 +1469,19 @@ def create_app(
             user=args.get("user") or None,
         )
         return jsonify(events=rows, next=nxt, kinds=event_labels()), 200
+
+    # -- host policy -----------------------------------------------------------
+    @app.get("/policy")
+    def policy():
+        """What the host lets the caller do, so a client need not offer what
+        would be refused. `allowed` is the answer for whoever is asking;
+        `who` is the host's setting. A limit that is not set is null."""
+        out: dict = {
+            name.split(".", 1)[1]: {"who": config.get(name), "allowed": _may(name)}
+            for name in _POLICY_WHO
+        }
+        out["max_upload_size"] = config.get("policy.max_upload_size") or None
+        return jsonify(out), 200
 
     @app.get("/health")
     def health():

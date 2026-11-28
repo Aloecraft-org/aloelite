@@ -331,6 +331,22 @@ def run(page):
           and page.locator("#expFilter").is_enabled())
 
 
+    # the New volume dialog opens every time it is asked for, not only the
+    # first time in a page load
+    opened = []
+    for _ in range(2):
+        page.locator("#newMenu").click()
+        page.wait_for_timeout(300)
+        page.get_by_role("link", name="New volume").click()
+        page.wait_for_timeout(900)
+        dialog = page.locator("#createModal")
+        opened.append(dialog.is_visible())
+        if opened[-1]:
+            dialog.get_by_role("button", name="Cancel").click()
+            page.wait_for_timeout(700)
+    check("New volume: the dialog opens a second time", opened == [True, True])
+
+
 def run_phone(page):
     """The columns fold away below md; the data must not go with them."""
     page.goto(f"{BASE}/")

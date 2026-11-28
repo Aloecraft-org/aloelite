@@ -547,6 +547,7 @@ docker run -d --privileged \
 | `PATCH` | `/users/<name>` | Change a password or the admin role |
 | `DELETE` | `/users/<name>` | Remove a user (admins) |
 | `GET` | `/events` | What was done through the manager and by whom, newest first (`?before=`, `?kind=`, `?volume=`) |
+| `GET` | `/policy` | What the host lets the caller do |
 | `GET` | `/health` | Preflight results and warnings |
 | `GET` | `/` | The Drive Manager web UI |
 | `GET` | `/admin` | Redirects to `/` (where the UI used to live) |
@@ -633,6 +634,18 @@ admin:
 ```
 
 The admin adds and removes users in the web UI. Every signed-in user can use every volume (an encrypted one still asks each browser for its PIN), and the username is recorded on each engine mount as its principal. Sign-in off loopback requires TLS, for the reason WebDAV does. WebDAV and S3 keep their own credentials. `manager/config.py` lists every setting and its environment variable.
+
+**Host policy.** Whoever runs the drive manager decides what its clients may do, in the same file:
+
+```yaml
+policy:
+  create_drive: admins     # everyone (the default), admins or nobody
+  import_drive: admins
+  download_drive: nobody
+  max_upload_size: 2G      # one upload: a file into a volume, or a drive being imported
+```
+
+The API refuses what the policy rules out, and the web UI does not offer it. Adding a volume to a drive that exists is not creating a drive. `admins` needs sign-in. The upload limit does not cover WebDAV, S3 or a FUSE mount.
 
 **Events.** The drive manager records what is done through it (sign-ins, and drives and volumes being created, attached, mounted, renamed, downloaded or deleted) with the signed-in user's name, and shows it on the Events page. It does not see changes to single files, or anything done through a FUSE mount, WebDAV or S3.
 

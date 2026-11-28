@@ -27,14 +27,14 @@ def load_host_config():
     """The host's settings: $ALOELITE_CONFIG if set, else drive-manager.yaml
     in the data root if there is one, then the environment over either. A
     file that cannot be honoured stops the start rather than being half-read."""
-    from .config import CONFIG_ENV, ConfigError, default_path, load
+    from .config import CONFIG_ENV, ConfigError, check, default_path, load
 
     path = os.environ.get(CONFIG_ENV) or None
     if path is None and os.path.exists(default_path(ALOELITE_ROOT)):
         path = default_path(ALOELITE_ROOT)
     try:
         config = load(path)
-        config.admin  # resolve now: a bad admin entry is a start-up error
+        check(config)  # now: a setting that cannot be honoured stops the start
     except ConfigError as e:
         print(f"error: {e}", file=sys.stderr)
         raise SystemExit(2) from e

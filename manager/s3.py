@@ -81,6 +81,7 @@ RESERVED_BUCKETS = frozenset(
         "events",
         "filesystems",
         "health",
+        "policy",
         "s3",
         "session",
         "static",

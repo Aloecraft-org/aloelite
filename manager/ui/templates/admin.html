@@ -309,8 +309,11 @@
       <li><a class="dropdown-item" href="#" :class="expReady ? '' : 'disabled'"
              @click.prevent="skOpen()">New sketch</a></li>
       <li><hr class="dropdown-divider"></li>
-      <li><a class="dropdown-item" href="#" @click.prevent="newVolume()">New volume</a></li>
-      <li>
+      <!-- The two below are what the host's policy can rule out (GET
+           /policy). An entry that would be refused is not offered. -->
+      <li x-show="canNewVolume">
+        <a class="dropdown-item" href="#" @click.prevent="newVolume()">New volume</a></li>
+      <li x-show="can('import_drive')">
         <label class="dropdown-item mb-0">
           Import a drive
           <input type="file" hidden accept=".sqlite,.fs,.aloe,application/octet-stream"
@@ -324,8 +327,12 @@
   <div x-show="fss.length === 0 && apiOk" x-cloak class="text-center text-muted py-4">
     <div class="fs-4 mb-1">&#128190;</div>
     <div class="mb-2">Nothing here yet.</div>
-    <button class="btn btn-sm btn-primary" @click="newVolume()">Create your first volume</button>
-    <div class="small mt-2">…or import a drive (an aloelite file) you already have.</div>
+    <button class="btn btn-sm btn-primary" x-show="can('create_drive')"
+            @click="newVolume()">Create your first volume</button>
+    <div class="small mt-2" x-show="can('create_drive') && can('import_drive')">…or import a drive (an aloelite file) you already have.</div>
+    <div class="small mt-2" x-show="!can('create_drive') && can('import_drive')">Import a drive (an aloelite file) with <strong>+ New</strong>.</div>
+    <div class="small mt-2" id="noCreate" x-show="!can('create_drive')"
+         x-text="policy?.create_drive?.who === 'admins' ? 'On this host only an admin can create a drive.' : 'This host does not let anyone create a drive.'"></div>
   </div>
 
   <!-- drives (one aloelite file each), each with its volumes -->
@@ -340,8 +347,9 @@
           <ul class="dropdown-menu dropdown-menu-end" style="font-size:.85rem;">
             <li><a class="dropdown-item" href="#" @click.prevent="addVolume(f)">Add a volume</a></li>
             <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename the drive</a></li>
-            <li><a class="dropdown-item" href="#" @click.prevent="downloadFs(f)"
-                   title="Download the drive as one file — take it with you">Download the drive</a></li>
+            <li x-show="can('download_drive')">
+              <a class="dropdown-item" href="#" @click.prevent="downloadFs(f)"
+                 title="Download the drive as one file — take it with you">Download the drive</a></li>
           </ul>
         </div>
       </div>
@@ -456,7 +464,8 @@
   <!-- nothing open -->
   <div x-show="page === 'files' && !expVol && apiOk" x-cloak class="text-center text-muted" style="margin-top:18vh;">
     <div class="fs-1 mb-2">&#128193;</div>
-    <div>Choose a volume, or create one with <strong>+ New</strong>.</div>
+    <div x-show="canNewVolume">Choose a volume, or create one with <strong>+ New</strong>.</div>
+    <div x-show="!canNewVolume">There is no volume to open yet.</div>
     <button type="button" class="btn btn-sm btn-outline-secondary mt-3 only-phone"
             data-bs-toggle="offcanvas" data-bs-target="#rail">Show drives and volumes</button>
   </div>
@@ -845,7 +854,10 @@
         <div x-show="fss.length" class="mb-3">
           <label class="form-label small" for="newDrive">Drive</label>
           <select class="form-select form-select-sm" id="newDrive" x-model="newFsId">
-            <option value="">A new drive</option>
+            <!-- x-if, not x-show: a hidden <option> is still offered on iOS -->
+            <template x-if="can('create_drive')">
+              <option value="">A new drive</option>
+            </template>
             <template x-for="f in fss" :key="f.id">
               <option :value="f.id" x-text="f.display_name"></option>
             </template>
