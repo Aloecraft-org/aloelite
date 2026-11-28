@@ -19,30 +19,7 @@ change to pick it up — the reasons are the useful part.
 
 ---
 
-## 1. HTTP Range support on download
-
-**The single highest-value item on this list.**
-
-`_direct_download` (`manager/api.py`) streams a whole file with a fixed
-`Content-Length` and no `Accept-Ranges`, so the server cannot answer a `206`.
-Browsers need range responses to seek in media, which is why the preview path
-currently pulls audio and video wholly into a `blob:` URL before playing: a
-blob lives in memory, so the browser serves its own ranges and the scrubber
-works. That trick costs RAM proportional to the file and is guarded by a size
-confirm at 64 MB.
-
-Range support would replace the trick with the real thing, and pays for
-itself elsewhere: resumable downloads, `curl -C -`, and clients that probe
-with a ranged request before committing to a transfer.
-
-The engine side already has the necessary shape — `open_read` returns a
-descriptor and the streaming loop reads bounded chunks — so this is mostly
-request parsing, response headers, and honest handling of multi-range and
-unsatisfiable-range requests.
-
-**Blocked on:** nothing. This is ready whenever someone wants it.
-
-## 2. Pan and zoom in the sketch pad
+## 1. Pan and zoom in the sketch pad
 
 Shipped: pointer/stylus input with pressure, colours, pen width, grid and dot
 backgrounds, undo, and SVG output. Not shipped: pinch-zoom and pan.
@@ -58,7 +35,7 @@ when they wanted detail.
 **Blocked on:** deciding whether the pad is a throwaway jotter (current
 framing, and pan/zoom is out of character for it) or a real canvas.
 
-## 3. Re-editable sketches
+## 2. Re-editable sketches
 
 A saved sketch is an SVG: a real, interoperable image that previews through
 the existing image path and stays scalable. What it is not is *re-openable* —
@@ -70,10 +47,10 @@ the SVG as a private metadata element, or a sketch-native extension with the
 SVG generated on save. The sidecar is simplest; embedding keeps it one file,
 which matters more in a filesystem.
 
-**Blocked on:** item 2 — if the pad is not going to grow, re-editing may not
+**Blocked on:** item 1 — if the pad is not going to grow, re-editing may not
 be worth the format complexity.
 
-## 4. CodeMirror 6, and the build-step decision
+## 3. CodeMirror 6, and the build-step decision
 
 These are one decision, not two.
 
@@ -96,7 +73,7 @@ happens, do the bundler properly: `manager/ui/static` is package data shipped in
 the wheel, so build output has to be either committed or generated at package
 time, and the release path must not require a Node toolchain.
 
-## 5. Splitting `admin.html` further
+## 4. Splitting `admin.html` further
 
 The Alpine component moved out to `manager/ui/static/admin.js`, which was free —
 it contained no Jinja, so it lifted verbatim. The template is now markup plus
@@ -110,7 +87,7 @@ or several `Alpine.data()` registrations.
 **Trigger:** the markup passing roughly a thousand lines, or two people
 routinely editing different modals at once.
 
-## 6. Office and rich-text formats
+## 5. Office and rich-text formats
 
 - **`.docx`** — `mammoth.js` converts to HTML and would be a genuinely useful
   *read-only* preview through the existing sandboxed iframe.
@@ -123,7 +100,7 @@ routinely editing different modals at once.
 **Position:** previews yes, editing no. If the goal is rich text, that is what
 the markdown editor is for.
 
-## 7. Image editing
+## 6. Image editing
 
 Crop, rotate, resize and annotate need no library — Canvas plus
 `toBlob()` through the existing upload is a few hundred lines.
@@ -138,7 +115,7 @@ library, and anything with layers and filters (tui.image-editor, filerobot) is
 **Blocked on:** deciding whether lossy-with-a-warning is acceptable, or
 whether it has to be lossless to ship at all.
 
-## 8. Mermaid diagrams
+## 7. Mermaid diagrams
 
 Wanted, and not close to viable: 83 MB unpacked, ESM-only, with d3, katex,
 cytoscape and roughjs underneath. Nothing about that survives contact with

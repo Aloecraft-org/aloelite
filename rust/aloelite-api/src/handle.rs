@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use aloelite_core::ops::{self, MountOptions};
-use aloelite_core::types::{FdId, NodeId, VolumeId};
+use aloelite_core::types::{FdId, NodeId, Ownership, VolumeId};
 use aloelite_core::{Db, Descriptor, FsError};
 use serde::Serialize;
 
@@ -189,6 +189,14 @@ fn engine_op<S: Surface>(
 ) -> Result<S::Out, FsError> {
     let mnt = || a.mount();
     let path = || a.str("path");
+    // the optional uid/gid/mode a create op stamps on its node
+    let owner = || -> Result<Ownership, FsError> {
+        Ok(Ownership {
+            uid: a.opt_int("uid")?,
+            gid: a.opt_int("gid")?,
+            mode: a.opt_int("mode")?,
+        })
+    };
     Ok(match op {
         // -- session -------------------------------------------------------
         "create_volume" => {
@@ -218,12 +226,21 @@ fn engine_op<S: Surface>(
             )?;
             S::unit()
         }
+        "set_default_retention" => {
+            ops::set_default_retention(db, &a.volume("volume")?, a.opt_int("keep")?)?;
+            S::unit()
+        }
+        "set_retention_on_delete" => {
+            ops::set_retention_on_delete(db, &a.volume("volume")?, a.int("keep")?)?;
+            S::unit()
+        }
         "list_volumes" => S::record(&ops::list_volumes(db)?),
         "resolve_volume_name" => S::record(&resolve_volume_name(db, &a.str("name")?)?),
         "mount" => {
             let at = a.opt_str("at")?;
             let pin = a.opt_bytes("pin")?;
             let principal = a.opt_str("principal")?;
+            let holder = a.opt_str("holder")?;
             let opts = MountOptions {
                 at: at.as_deref().unwrap_or("/"),
                 ttl_ms: a.opt_int("ttl_ms")?,
@@ -231,6 +248,7 @@ fn engine_op<S: Surface>(
                 access: a.access("access")?,
                 principal: principal.as_deref(),
                 allow_overlap: a.opt_bool("allow_overlap")?.unwrap_or(false),
+                holder: holder.as_deref(),
             };
             S::record(&ops::mount(db, &a.volume("volume")?, &opts)?)
         }
@@ -246,12 +264,13 @@ fn engine_op<S: Surface>(
             a.opt_bool("include_unmounted")?.unwrap_or(false),
         )?),
         // -- structural ----------------------------------------------------
-        "create_container" => S::record(&ops::create_container(db, &mnt()?, &path()?)?),
+        "create_container" => S::record(&ops::create_container(db, &mnt()?, &path()?, owner()?)?),
         "create_entry" => S::record(&ops::create_entry(
             db,
             &mnt()?,
             &path()?,
             a.opt_bytes("data")?.as_deref(),
+            owner()?,
         )?),
         "write_all" => {
             ops::write_all(db, &mnt()?, &path()?, &a.bytes("data")?)?;
@@ -269,6 +288,11 @@ fn engine_op<S: Surface>(
             a.uint("offset")?,
             &a.bytes("data")?,
         )?),
+        "write_ranges" => {
+            let owned = a.ranges("ranges")?;
+            let ranges: Vec<(u64, &[u8])> = owned.iter().map(|(o, d)| (*o, d.as_slice())).collect();
+            S::record(&ops::write_ranges(db, &mnt()?, &path()?, &ranges)?)
+        }
         "link" => {
             ops::link(db, &mnt()?, &a.str("from")?, &a.str("to")?)?;
             S::unit()
@@ -279,6 +303,7 @@ fn engine_op<S: Surface>(
             &path()?,
             a.node_type("type")?,
             &a.opt_bytes("data")?.unwrap_or_default(),
+            owner()?,
         )?),
         "set_owner" => {
             ops::set_owner(
@@ -328,6 +353,14 @@ fn engine_op<S: Surface>(
         }
         "remove" => {
             ops::remove(db, &mnt()?, &path()?)?;
+            S::unit()
+        }
+        "purge" => {
+            ops::purge(db, &mnt()?, &path()?)?;
+            S::unit()
+        }
+        "purge_by_id" => {
+            ops::purge_by_id(db, &mnt()?, &a.node("node")?)?;
             S::unit()
         }
         "remove_recursive" => {

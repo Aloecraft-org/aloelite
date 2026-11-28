@@ -335,6 +335,183 @@ def test_era2_file_materialises_placement_names_on_open(tmp_path: Path):
     db.close()
 
 
+# The era-3 `volume` table, and the swap that puts a file's volumes into it.
+_ERA3_VOLUME_COLUMNS = (
+    "volume_id, root_node_id, name, created_at, api_version, chunk_size, "
+    "wm_ts, wm_seq, enc_mode, wrapped_key, wrap_nonce"
+)
+_ERA3_VOLUME_SWAP = f"""
+CREATE TABLE volume_era3 (
+  volume_id    TEXT    PRIMARY KEY,
+  root_node_id TEXT    UNIQUE REFERENCES node (node_id),
+  name         TEXT,
+  created_at   INTEGER NOT NULL,
+  api_version  INTEGER NOT NULL DEFAULT 1,
+  chunk_size   INTEGER NOT NULL DEFAULT 1048576,
+  wm_ts        INTEGER NOT NULL DEFAULT 0,
+  wm_seq       INTEGER NOT NULL DEFAULT 0,
+  enc_mode     TEXT    NOT NULL DEFAULT 'none'
+                       CHECK (enc_mode IN ('none', 'convergent', 'random')),
+  wrapped_key  BLOB,
+  wrap_nonce   BLOB
+) STRICT;
+INSERT INTO volume_era3 ({_ERA3_VOLUME_COLUMNS})
+  SELECT {_ERA3_VOLUME_COLUMNS} FROM volume;
+DROP TABLE volume;
+ALTER TABLE volume_era3 RENAME TO volume;
+"""
+
+# The era-3 `mount` table (no holder), swapped in the same way.
+_ERA3_MOUNT_COLUMNS = (
+    "mount_id, volume_id, mount_point, state, expires_at, created_at, N_m, "
+    "access, principal"
+)
+_ERA3_MOUNT_SWAP = f"""
+CREATE TABLE mount_era3 (
+  mount_id    TEXT    PRIMARY KEY,
+  volume_id   TEXT    NOT NULL REFERENCES volume (volume_id),
+  mount_point TEXT    NOT NULL REFERENCES node (node_id),
+  state       TEXT    NOT NULL DEFAULT 'new'
+                      CHECK (state IN ('new', 'active', 'unmounted')),
+  expires_at  INTEGER,
+  created_at  INTEGER NOT NULL,
+  N_m         BLOB    NOT NULL,
+  access      TEXT    NOT NULL DEFAULT 'rw',
+  principal   TEXT
+) STRICT;
+INSERT INTO mount_era3 ({_ERA3_MOUNT_COLUMNS})
+  SELECT {_ERA3_MOUNT_COLUMNS} FROM mount;
+DROP TABLE mount;
+ALTER TABLE mount_era3 RENAME TO mount;
+"""
+
+
+def test_era3_file_gains_the_volume_retention_columns_on_open(tmp_path: Path):
+    """Era 3 -> 4 on a file in genuine era-3 shape: no volume.retention_keep,
+    no volume.retention_on_delete, no mount.holder, and none of the views
+    that read them.
+
+    Reopening must add both columns with their defaults (no default policy, a
+    recycle bin on delete), rebuild the views, and leave content readable and
+    prunable under the new rules.
+    """
+    p = tmp_path / "era3.fs"
+    db = _open(p)
+    vol = ops.create_volume(db, "v", 4).id
+    mid = ops.mount(db, vol, "/", ttl_ms=60_000)
+    ops.create_entry(db, mid, "/f", b"0000")
+    ops.write_all(db, mid, "/f", b"1111")
+    ops.write_all(db, mid, "/f", b"2222")
+    c = db.connection
+    # Rebuild `volume` in its era-3 shape. Not ALTER TABLE DROP COLUMN: at the
+    # SQLite floor (3.45) dropping the last column of a table whose DDL
+    # carries comments fails. The derived objects go first so nothing names
+    # the table while it is swapped; the reopen rebuilds every one of them.
+    derived = c.execute(
+        "SELECT type, name FROM sqlite_master WHERE type IN ('view', 'trigger')"
+    ).fetchall()
+    for kind, name in derived:
+        c.execute(f'DROP {kind} "{name}"')
+    c.execute("PRAGMA foreign_keys = OFF")
+    c.executescript(_ERA3_VOLUME_SWAP)
+    c.executescript(_ERA3_MOUNT_SWAP)
+    c.execute("PRAGMA foreign_keys = ON")
+    c.execute("PRAGMA user_version = 3")
+    db.close()
+
+    for _ in range(2):  # the second pass is the crash-rerun: stamp wound back
+        db = _open(p)
+        assert _user_version(db) == SCHEMA_ERA
+        info = ops.list_volumes(db)[0]
+        assert (info.retention, info.retention_on_delete) == (None, 1)
+        assert ops.list_mounts(db, vol)[0].holder is None  # the era-3 row
+        mid = ops.mount(db, vol, "/", ttl_ms=60_000, allow_overlap=True, holder="h")
+        assert ops.mount_info(db, mid).holder == "h"
+        assert ops.read_all(db, mid, "/f") == b"2222"
+        assert ops.prune_content(db).versions_pruned == 0  # no default: keep all
+        db.connection.execute("PRAGMA user_version = 3")
+        db.close()
+
+    db = _open(p)
+    ops.set_default_retention(db, vol, 1)
+    assert ops.prune_content(db).versions_pruned == 2
+    db.close()
+
+
+def test_era4_file_gains_commit_records_and_reads_as_before(tmp_path: Path):
+    """Era 4 -> 5: full manifests stay as they are, every version gets its
+    content_commit record, rows above the committed pointer go, and the next
+    writes are deltas on top."""
+    p = tmp_path / "era4.fs"
+    db = _open(p)
+    vol = ops.create_volume(db, "v", 4).id
+    mid = ops.mount(db, vol, "/", ttl_ms=60_000)
+    ops.create_entry(db, mid, "/f", b"0000aa")
+    ops.write_all(db, mid, "/f", b"1111bbbbc")
+    ops.create_entry(db, mid, "/empty", b"")
+    ops.create_entry(db, mid, "/cut", b"xxxx")
+    ops.truncate(db, mid, "/cut", 0)  # committed at version 2 with no chunks
+    nid = ops.stat(db, mid, "/f").id
+    c = db.connection
+    # an era-4 writer that died mid-stream left rows at committed + 1
+    c.execute(
+        "INSERT INTO content_version (content_id, version, chunk_index, chunk_hash) "
+        "SELECT content_id, 3, chunk_index, chunk_hash FROM content_version "
+        "WHERE content_id = ? AND version = 1",
+        (nid,),
+    )
+    fresh_shape = c.execute("PRAGMA table_info(content_commit)").fetchall()
+    c.execute("DROP TABLE content_commit")
+    c.execute("DROP INDEX content_version_position")
+    c.execute("PRAGMA user_version = 4")
+    db.close()
+
+    for _ in range(2):  # the second pass is the crash-rerun: stamp wound back
+        db = _open(p)
+        c = db.connection
+        assert _user_version(db) == SCHEMA_ERA
+        assert c.execute("PRAGMA table_info(content_commit)").fetchall() == fresh_shape
+        commits = c.execute(
+            "SELECT version, size, chunks FROM content_commit "
+            "WHERE content_id = ? ORDER BY version",
+            (nid,),
+        ).fetchall()
+        assert [tuple(r) for r in commits] == [(1, 6, 2), (2, 9, 3)]
+        cut = ops.stat(db, mid, "/cut").id
+        assert c.execute(
+            "SELECT version, size, chunks FROM content_commit "
+            "WHERE content_id = ? ORDER BY version",
+            (cut,),
+        ).fetchall()[-1][:] == (2, 0, 0)
+        orphans = c.execute(
+            "SELECT count(*) FROM content_version WHERE content_id = ? AND version > 2",
+            (nid,),
+        ).fetchone()[0]
+        assert orphans == 0
+        mid = ops.mount(db, vol, "/", ttl_ms=60_000, allow_overlap=True)
+        assert ops.read_all(db, mid, "/f") == b"1111bbbbc"
+        assert ops.read_all(db, mid, "/empty") == b""
+        assert ops.read_all(db, mid, "/cut") == b""
+        assert ops.verify(db, mid).problems == []
+        c.execute("PRAGMA user_version = 4")
+        db.close()
+
+    db = _open(p)
+    mid = ops.mount(db, vol, "/", ttl_ms=60_000, allow_overlap=True)
+    ops.write_range(db, mid, "/f", 5, b"Z")  # version 3: one row, not three
+    rows = db.connection.execute(
+        "SELECT chunk_index FROM content_version WHERE content_id = ? AND version = 3",
+        (nid,),
+    ).fetchall()
+    assert [r[0] for r in rows] == [1]
+    assert ops.read_all(db, mid, "/f") == b"1111bZbbc"
+    ops.set_default_retention(db, vol, 1)
+    ops.prune_content(db)
+    assert ops.read_all(db, mid, "/f") == b"1111bZbbc"
+    assert ops.verify(db, mid).problems == []
+    db.close()
+
+
 def test_era3_guard_refuses_a_null_placement_name(tmp_path: Path):
     """The backstop for anything inserting outside create_edge."""
     from aloelite._sqlite import sqlite3 as sq
@@ -391,6 +568,7 @@ def test_create_templates_thread_host_created_at(tmp_path: Path):
             "n_m": b"0123456789abcdef",
             "access": "rw",
             "principal": None,
+            "holder": None,
         },
     )
     row = db.connection.execute(

@@ -115,3 +115,355 @@ needs no change.
 
 Learned: the session clone's origin/main was stale (b4ea3be); fetch main
 before branching.
+
+## 2026-11-28 postgres benchmark suite
+
+Plan: the owner asked directly for benchmarks, Postgres first, outside
+the roadmap (I0 Seed still active). One PR on claude/project-thread-j1p9cd:
+a `postgres` suite in a new `apps` group (bench/suites/apps.py) that runs
+a real cluster with PGDATA on each mount and ext4, reports tps, latency,
+space amplification before and after prune, and pg_amcheck after a
+daemon SIGKILL; `fuse_session(allow_other=)`; doc/BENCHMARKS.md section;
+PostgreSQL install step in benchmark.yml.
+
+Done: smoke run here as root, ext4 and rust-fuse in both modes, all
+pg_amcheck clean. Python daemon measured only with a local, uncommitted
+fix (below).
+
+Learned: (1) default retention (NULL, keep all) makes a PGDATA volume
+grow ~27x in a minute, and prune + VACUUM returns none of it; keep-last-1
+brings it to 0.74x. (2) the Python daemon ignores ctx.uid on mkdir/create
+and mounts with default_permissions, so a root daemon serving another
+uid via allow_other breaks initdb; the Rust daemon also records its own
+uid but has no default_permissions. (3) a SIGKILLed daemon's mount row
+blocks a remount for MOUNT_TTL_MS (5 min); the suite retires it and
+prunes. (4) aloelite-fuse exits 1 with EINVAL after an external
+`fusermount3 -u`. (5) non-root FUSE mounts fail in the cloud container;
+CI runs non-root and is untested here.
+
+## 2026-11-28 one version per fsync (issue #15 follow-up, item 1)
+
+Plan: the owner picked item 1 of three proposed in the thread: batch a
+file's dirty extents into one transaction and version. Add `write_ranges`
+to mount-api.yaml, both engines, the api table (Value::items for the
+browser and plug-in surfaces) and both conformance runners, with three
+scenarios; switch both daemons' flush to it; re-run the postgres suite.
+Stacked on PR #14's branch; it goes out as its own PR once #14 merges.
+
+Done: all of the above. Overlay unit tests in both daemons assert 200
+scattered writes + one flush = one version. A refused flush now keeps
+the extents buffered (it used to commit some and lose the rest in Rust).
+
+Measured (smoke, rust-fuse, before -> after): `pgbench -i` 34 s -> 4.2 s
+plain, 71 s -> 3.9 s convergent; space 27.6x -> 10.2x plain, 24.8x ->
+7.4x convergent. TPC-B unchanged (~1 fsync per transaction already
+meant one version per transaction); that cost is item 3 (in-place or
+delta manifests, smaller chunks). The Python daemon still cannot be
+measured as root (#15).
+
+Added on the owner's ask, same PR (#16): `--chunk-size SIZE` on both
+daemons and both CLIs (a global there, like the pin flags; cli.yaml
+updated). Refused where no volume is created and for an existing volume
+of another size (CV-1). Measured on postgres, rust-fuse plain: 1M 121
+tps / 10.2x, 64K 194 tps / 2.6x, 16K 64 tps / 2.2x; the 16K loss is
+the per-version full manifest copy (CV-4). Also in #16: a token for
+setup-geckodriver, whose anonymous release lookup was rate-limited.
+
+## 2026-11-28 volume retention default, retention on delete, purge
+
+Plan: the owner's direction in the thread, after the CV-6 discussion. He
+writes CV-6r1 himself (doc/REQUIREMENTS.md is his alone): a retention
+policy on the entry, or a volume default, or neither, and with neither
+every version is kept; enforced only by pruning. Plus a volume integer
+`retention_on_delete` (-1 everything, 0 nothing, N last N; default 1),
+a `purge()` that destroys a deleted entry and overrides the setting, and
+both settings exposed together so a volume can turn retention off for
+something like postgres. He approved schema era 4 in 0.5.0 on a decision
+card. Steps: schema + era-4 migration; Python engine; spec; Rust port;
+conformance scenarios; CLI and both daemons; periodic prune in the
+daemons, since retention acts only at a prune; re-run the postgres suite.
+
+Done: `volume.retention_keep` and `volume.retention_on_delete`; views
+`effective_retention` and `purgeable_node`, `retained_version` rewritten
+over them; `set_default_retention`, `set_retention_on_delete`, `purge`,
+`purge_by_id` in both engines, mount-api.yaml and the api table;
+conformance/scenarios/purge.yaml; `--retention`, `--retention-on-delete`
+on both CLIs (`volume create`, new `volume set`, a new file) and both
+daemons; `rm --purge`; `--prune-every SECONDS` on both daemons, default
+0. bench: $ALOELITE_BENCH_FUSE_ARGS passes daemon flags.
+
+Choices the owner has seen and not objected to: the entry's policy beats
+the volume default; settings act at prune and only purge is immediate;
+"deleted" means no active placement left, so a hardlinked file is not;
+existing volumes take retention_on_delete = 1.
+
+Found on the way: `prune_content_versions` used a row-value NOT IN, which
+SQLite answers with a scan of the retained list per manifest row. 102,400
+rows took 3.7 s; as NOT EXISTS, 0.38 s. With `--prune-every 2` the old
+form made initdb on a 64K volume take 42 s.
+
+Not done, and why: an rw handle on a file that is unlinked while open
+reads through a path that no longer resolves, so with retention_on_delete
+= 0 a prune can take the node from under it. Flushing such a handle
+already failed before this change (overlays are path-addressed). A read
+descriptor holds a lock and is spared.
+
+For the owner: CV-6r1 is his to write; PI-7 (archived placements are
+retained), TX-3 and OP-5 read as contradicted by retention_on_delete = 0
+and purge, and need his revision or his word that they stand.
+
+## 2026-11-28 issue #15: the three daemon bugs
+
+Plan: the owner asked directly for issue #15, outside the roadmap (I0
+Seed still active). One branch, claude/project-thread-9x8lfm, no PR
+until the owner says so. (1) Ownership on create: `create_container`,
+`create_entry`, `create_special` take optional uid/gid/mode in
+mount-api.yaml and both engines (set in the same transaction), a
+conformance scenario for it, and both daemons pass the caller's
+uid/gid (setgid-directory gid inheritance included) and always record
+the mode; mkdir stops writing the era-1 `mode` metadata. Rust daemon
+mounts with default_permissions like pyfuse3 does. (2) Stale mount row
+after SIGKILL: a design choice, put to the owner as a decision card;
+nothing schema-side starts before the answer, because the era-4 thread
+is changing the schema. (3) `aloelite-fuse` exit 1 after an external
+unmount: fuser 0.18's `is_mounted` reads POLLERR backwards, so teardown
+umounts a path that is no longer mounted (EINVAL), and could unmount an
+unrelated filesystem mounted there since; fuser 0.19 fixes it upstream.
+Move to fuser 0.19 (new Owner argument feeds (1)) and add a test.
+
+Answer: the owner picked "record daemon host and pid" for (2). The era-4
+thread (PR #17, claude/project-thread-j1p9cd) asked me to add the column on
+top of its branch, so this branch is based on it.
+
+Done: (1) and (3) in bc40251, (2) in the next commit. Holder format and
+the retire rule live in mount-api.yaml `mount.holder`; aloelite/holder.py
+and rust/aloelite-fuse/src/holder.rs implement it. Liveness is judged only
+for the same boot_id AND pid namespace inode (the pair names one pid
+space), via kill(pid, 0) == ESRCH or a changed /proc starttime; anything
+else is left to the lease, so a live daemon in another container is never
+evicted. Verified here as root: initdb as postgres on both daemons with
+--allow-other; kill -9 then remount for all four py/rs pairings; exit 0
+after fusermount3 -u, relative mountpoint included. bench drops
+`_reap_dead_mounts` and the `reap_p50_ms` detail.
+
+Learned: fuser 0.18's `is_mounted` returns true on POLLERR (backwards);
+0.19 (2026-11-20) fixes it and adds `Owner` to the create callbacks.
+`sql/` is a symlink to `aloelite/sql/`. Not run here: WASI and browser
+targets (no wasm32 target or wasi-sdk installed).
+
+Next: the owner says when to open the PR; it targets PR #17's branch
+until that merges.
+
+## 2026-11-28 delta manifests (CV-4r1), schema era 5
+
+Plan: the owner committed CV-4r1 to doc/REQUIREMENTS.md himself (5f22de2)
+and asked for it to be built, outside the roadmap (I0 Seed still active).
+He then asked for the branch to sit on claude/project-thread-9x8lfm (the
+issue #15 work), so this is main + those two commits + this one. Steps:
+(1) schema era 5: `content_version` rows become per-version deltas, a
+`content_commit` table records each committed version's size and chunk
+count, a position index resolves a chunk in one seek; (2) Python engine;
+(3) Rust port; (4) tests in both plus shared conformance scenarios;
+(5) rerun the commit profile and the Postgres bench; (6) docs, changelog.
+
+Design, as built:
+- Position i of version V = the row with the greatest version <= V at
+  (content_id, i), for i < chunks(V). chunks(V) lives in `content_commit`,
+  written only by two triggers on `content`, so neither engine can commit
+  without it. Version 0 (the empty birth state) has no record.
+- Writers no longer carry anything: `next_version` is committed + 1 and a
+  direct writer stages only the positions it rebuilds. Every growth path
+  already rebuilt from the prior EOF chunk to the new end, which is the
+  invariant that stops rows beyond an old shrink from resurfacing.
+- Streams stage at `staging_version` (above 2^62) and close renumbers
+  (`promote_staged`). Staging at committed + 1, as before, would let a dead
+  writer's rows be inherited by the next commit of that number.
+- An append stream whose base moved mid-stream (same mount writing through
+  its own lock) writes its prefix out with `copy_chunk_refs_range`, the
+  only remaining caller.
+- Prune never moves rows. Retention is keep-last-N, so retained versions
+  are the run from `retention_floor.floor` to committed; a row below the
+  floor goes if a later row at its position exists at or below the floor,
+  or its position is past the floor's chunk count. This differs from what
+  I first described to the owner (folding rows upward); told him.
+- `versions_pruned` still counts manifest rows deleted.
+- Migration: delete rows above committed, create and fill `content_commit`
+  from the full manifests. Old manifests are valid deltas as they stand.
+
+Learned: SQLite refuses a correlated column in LIMIT/OFFSET ("no such
+column"), so the N-th highest version is a window rank, not OFFSET keep-1.
+A recursive CTE yields rows FIFO and CROSS JOIN pins it as the outer loop,
+which is what lets `read_chunks` return chunks in order with no ORDER BY
+sorting the payloads. An era-1 file has no `content_version` table, so the
+era-5 step returns early there.
+
+Done: both engines, 638 Python tests, 257 Rust tests, 108 conformance
+scenarios (4 new). Commit profile, 8 KiB write, Python engine, synchronous
+FULL: 64K chunks 16 MiB file 7.0 -> 1.0 ms, 64 MiB 32 -> 0.94 ms; 16K
+chunks 16 MiB 30 -> 0.8 ms; 1M chunks unchanged (the chunk rewrite
+dominates). Postgres smoke bench, TPC-B tps before -> after: 1M 121 ->
+115; 64K 194 -> 574 (rust-fuse), 602 (fuse); 16K 64 -> 835, 693; 64K with
+retention 1 and a prune every 5 s 185 -> 795, 656. The Python daemon cell
+now runs as root (issue #15 fixes are under this branch).
+
+Learned: with no sqlite_stat1 the planner drives the prune from a full
+manifest scan; CROSS JOIN pins the entry-first order. A stale release
+daemon showed it as a 2 s stall per prune in the bench, so rebuild
+`--release` after any template change before benchmarking.
+
+Next: PR targets claude/project-thread-9x8lfm until that merges. Not run
+here: WASI and browser targets. Requirements text the owner may want to
+look at is in the PR body.
+
+## 2026-11-28 manager UI: explorer as the page (prototype)
+
+Plan: the owner asked in the project thread for three things after a
+survey of comparable web file managers: an issue for the mount 500, a
+design doc, and a prototype of the left-rail layout on a branch. Outside
+I0 Seed; the owner's direct ask is the authority. Nothing touches
+lockstep.
+1. Issue for `POST /volumes/<id>/mount` answering 500 without
+   `mode: direct` where FUSE is unavailable.
+2. Design doc as a Claude Doc outside the repo (the owner reads it
+   there; no documentation file is created here).
+3. One draft pull request on claude/project-thread-wwekkv: rework
+   `manager/ui/templates/admin.html` and `manager/ui/static/admin.js` in
+   place so the explorer is the page, with volumes in a left rail. No
+   new routes. Scope: folder in the URL hash, one "+ New" menu, PIN
+   prompt in place of the unlock modal, multi-select with a bulk
+   toolbar, a details panel from the listing's fields, grid view.
+   `script/browser_check.py` and `script/ui_check.py` follow the new
+   markup and are run locally in Chromium.
+
+Done: issue #20; the design doc (Claude Doc, linked in the project
+thread); the prototype on claude/project-thread-wwekkv, in place in
+admin.html and admin.js, scope as planned, plus an upload tray. Both
+browser checks follow the new markup and pass locally in Chromium
+(browser_check.py 8 of 8, ui_check.py 26 of 26), `pytest manager` passes
+(176), and a scratch Playwright script covered the new behaviour: deep
+link, reload, back, row and multi selection, bulk move, download and
+delete, grid thumbnails (direct and blob), the PIN pane, the phone
+layout. A 0.5.0 `changed` entry.
+
+Learned: Alpine calls a component's `init()` itself, so `x-init="init()"`
+on the same element ran it twice; harmless until init() subscribed to
+`hashchange`, then every deep link mounted twice and one answered 500.
+Flask caches templates outside debug, so a template edit needs a manager
+restart to show. The Mount API has no verb that lists an entry's
+versions, reads an older one, or lists or restores deleted entries, so
+version history and Trash in the UI need engine work in both engines
+first. `ruff format --check .` flags the same five files as main.
+
+Next: the owner reviews the draft pull request and the doc's open
+questions. The scratch Playwright script is not committed; folding its
+checks into script/ui_check.py is the follow-up if the layout is kept.
+
+## 2026-11-28 manager UI: the owner's answers
+
+Plan: the owner answered the design doc's open questions in the thread.
+Record them in the doc (several users with per-volume grants; "drive"
+for an aloelite file; three-dot menu; no-build-step stays the default;
+versions and Trash are worth new verbs; phone is critical and the rail
+becomes a drawer; pastes undecided; plus a SQLite explorer and a
+client-only wasm mode as new scope). In the prototype, same branch and
+pull request: say "drive" in the page, make the rail a drawer on a
+phone, and make several volumes in one drive practical.
+
+Done: the doc has Decisions, Added scope, a parked utility-bar idea and
+four new open questions. admin.html and admin.js: UI labels say drive
+(routes unchanged), the rail is a bootstrap responsive offcanvas that
+opens by itself while no volume is open, the New volume dialog always
+shows the drive select and starts on the open volume's drive.
+browser_check.py 8 of 8, ui_check.py 28 of 28, `pytest manager` 176.
+
+Next: the owner decides how far "drive" goes (API, CLI, docs), and the
+access-control design is its own piece of work before any code.
+
+## 2026-11-28 manager UI: "in use" badge
+
+Plan: the owner finds the "open elsewhere" badge clunky. Same branch and
+pull request: the badge says "in use" with an info mark and a tooltip
+that explains it (hover or focus, so a tap works on a phone). Update
+script/browser_check.py to match.
+
+Done: admin.html splits the badge in two (open or FUSE; in use with a
+bootstrap tooltip). browser_check.py 8 of 8, ui_check.py all pass.
+
+Next: the owner decides whether pull request #21 merges as the base for
+the drive manager roadmap proposed in the thread.
+
+## 2026-11-28 drive manager: batch, steps 1 to 4
+
+Plan: the owner agreed the roadmap in the thread and asked for a branch
+on top of pull request #21, through step 4 (events) preferably. He also
+asked for attach and detach as the verbs for an engine mount (an
+aloelite mount is not necessarily a lock), and for "who created this"
+to be tracked for later without a schema change. Started 20:23 UTC;
+limits.run_minutes is 60, so stop at the first step boundary after it.
+
+Steps, in order. Each is a pull request stacked on the one before:
+1. claude/project-thread-wwekkv-1, on claude/project-thread-wwekkv
+   (pull request #21). The page is named Drive Manager and is served at
+   `/` (`/admin` redirects). Attach and detach wording. The top bar's
+   filter becomes a utility bar with a paste mode that saves to the
+   volume's /pastes folder, as the Pastes dialog already does.
+   manager/ui-spec.yaml starts the web UI spec, held to the template by
+   a test.
+2. claude/project-thread-wwekkv-2, on -1. Range on
+   GET /volumes/<vid>/files/download for both frontends; the preview
+   plays media from the route.
+3. claude/project-thread-wwekkv-3, on -2. Users: a config file with the
+   admin's credentials, users kept in the manager's own database, a
+   session cookie, admin-only user routes, sign-in and a Users page,
+   and the username as the engine mount's principal. Off unless an
+   admin is configured.
+4. claude/project-thread-wwekkv-4, on -3. Events: kinds declared once,
+   stored in the manager's database, GET /events paged, an Events page.
+
+Also: an issue to track created_by; the design doc shrinks to the
+decisions and a pointer to the spec.
+
+Done (stopped at 21:23 UTC, the step boundary after the limit):
+- Step 1, pull request #22. 187 manager tests; browser_check and
+  ui_check (32) pass.
+- Step 2, pull request #24. 200 tests; the media checks (B4) pass.
+  doc/ROADMAP.md lost its Range item.
+- Step 3, pull request #25. 257 tests; users_check (18) passes on
+  desktop and phone. Two commits followed the first: statedb.py imported
+  the stdlib sqlite3 instead of aloelite._sqlite (found while writing
+  step 4's except clause; nothing here has pysqlite3, so no test could
+  have shown it), and the README's route table gained the session and
+  user routes.
+- Step 4, pull request #26. 286 tests; events_check (16) is new and
+  passes on desktop and phone, ui_check gained 4 for sign-in off.
+- Issue #23 tracks created_by. The design doc is down to the decisions,
+  the roadmap and three open points, and points at manager/ui-spec.yaml.
+
+Decided while building, each stated in its pull request:
+- A failed sign-in is not an event; the pause it starts is, and only
+  for an account that exists. Anyone can fail a sign-in, so recording
+  each would let them push the real history out of events.keep rows.
+- Changes to single files are not events. One line each to add.
+- manager.started is an event: a restart ends every attachment with no
+  volume.detached, and nothing else would say so.
+- Events.note logs a history that cannot be written and does not fail
+  the request; an undeclared kind still raises.
+- No client address is stored.
+
+Not checked: CI. It runs only for pull requests into main, so #22, #24,
+#25 and #26 get none until each is retargeted as the one below merges.
+The Rust and conformance suites were not run; nothing under rust/,
+aloelite/ or conformance/ changed.
+
+Next:
+- The owner merges #21, #22, #24, #25, #26 in that order; each needs
+  its base changed to main after the one below lands.
+- Step 5 (host policy, a volume's Info card), then step 6 (how a drive
+  is exposed, starting with one process per FUSE mount). Step 7 waits
+  for the access control conversation and the K_u or K_v decision in
+  doc/ENCRYPTION.md.
+- Worth proposing: a ruff banned-api rule for a direct `import sqlite3`
+  outside aloelite/_sqlite.py, tests and bench, so the binding rule is
+  checked instead of remembered.
+- doc/volume_manager.md and doc/csi_driver.md still say Volume Manager.
+  They describe the provisioner, so the rename there is the owner's call.

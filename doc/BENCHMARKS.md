@@ -317,9 +317,9 @@ domain-separated by volume id, so identical plaintext cannot produce
 identical addresses. This is the property `doc/ENCRYPTION.md` claims, and
 `dedup_across_volumes` is where it gets measured.
 
-**Cheap versions of large files.** `write_range` carries every untouched
-chunk into the new version by reference, so an edit costs the chunk it
-touched, not the file it was in. Measured on a 64 MiB file with 1 MiB
+**Cheap versions of large files.** A version records only the chunks it
+changes (CV-4r1), so an edit costs the chunk it touched, not the file it
+was in. Measured on a 64 MiB file with 1 MiB
 chunks: a 1-byte edit adds 1.07 MB (1.02 chunks), a 4 KiB edit adds the same,
 and a 1 MiB edit straddling a boundary adds 2.11 MB (2.02 chunks). The floor
 is the chunk, and it does not move with file size.
@@ -585,6 +585,65 @@ database; the file does not shrink until `VACUUM` rewrites it. Measured on a
 volume churned through four versions of 64 MiB: prune freed 202 MB of pages,
 and the file stayed at 269 MB until `VACUUM` (399 ms) brought it to 68 MB.
 The suite reports the two separately for exactly this reason.
+
+**A database's data directory on a mount, under default retention.**
+`postgres` runs a real PostgreSQL 16 cluster with PGDATA on the mount and
+fsync on: initdb, `pgbench -i -s 1`, 5 s of the TPC-B-like mix with two
+clients, then a SIGKILL of the daemon mid-load. One smoke-scale run, one
+4-vCPU host:
+
+| | ext4 | `rust-fuse` plain | `rust-fuse` convergent |
+|---|---|---|---|
+| `pgbench -i` | 0.17 s | 4.2 s | 3.9 s |
+| TPC-B tps | 2,681 | 121 | 83 |
+| TPC-B p99 | 1.6 ms | 29 ms | 45 ms |
+| read-only tps | 31,590 | 32,540 | 31,070 |
+| host bytes per PGDATA byte | 1.00 | 10.2 | 7.4 |
+| the same after keep-last-1 + VACUUM | | 0.75 | 0.74 |
+| pg_amcheck findings after the kill | 0 | 0 | 0 |
+
+Reads are free, because the server's own buffer cache answers them. Writes
+pay 22 to 34x in tps, and `pgbench -i` about 25x. A flush or fsync commits
+one version of the file, however many ranges it carries. TPC-B fsyncs about
+once per transaction, so each transaction still costs one version and one
+rewritten 1 MiB chunk. Retention is per entry, and its default is NULL,
+which keeps every superseded version (CV-6). So a 73 MB cluster grew to
+550 to 750 MB within a minute, and prune followed by VACUUM returned none of
+it. Setting keep-last-1 on every file and pruning again brought the same
+volume under PGDATA's own size. After the kill, recovery was clean on every
+frontend.
+
+Chunk size is the first knob. A chunk is rewritten whole when any byte in
+it changes, and a database changes 8 KiB at a time. The same run on plain
+volumes made with `--chunk-size`, on both daemons:
+
+| chunk size | TPC-B tps, `rust-fuse` | TPC-B tps, `fuse` | host bytes per PGDATA byte |
+|---|---|---|---|
+| 1M (default) | 115 | 111 | 9.7 |
+| 64K | 574 | 602 | 3.5 |
+| 16K | 835 | 693 | 1.8 |
+
+Smaller is better down to the database's own page. A version records only
+the chunks it changes (CV-4r1), so a commit costs the chunks it touches and
+nothing for the rest of the file, however many chunks that is.
+
+Retention is the second. The 64K run with `--retention 1
+--retention-on-delete 0 --prune-every 5` on the daemon, which keeps one
+version of each file and prunes the volume every five seconds:
+
+| | TPC-B tps | host bytes per PGDATA byte | the same after VACUUM |
+|---|---|---|---|
+| `rust-fuse` | 795 | 2.4 | 0.70 |
+| `fuse` | 656 | 2.0 | 0.70 |
+
+A prune frees pages inside the file and does not shrink it. So the file
+settles at the live data plus whatever is written between two prunes. The
+sweep costs nothing measurable: neither daemon ran slower with it than
+without, one run each, and the slowest transaction was 72 ms.
+
+The suite runs postgres as another user only when the harness is root.
+Both daemons then record the calling uid and gid as the owner of each node,
+and the kernel enforces the modes (`default_permissions`).
 
 ## The measured rows
 

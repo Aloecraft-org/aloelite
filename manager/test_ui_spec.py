@@ -1,0 +1,153 @@
+"""
+manager/ui-spec.yaml is held to the page it describes, the way
+test_api_spec.py holds api-spec.yaml to the routes.
+
+The spec is only useful while it is true. These tests fail when the template
+or the script stops matching it: a region whose id is gone, a utility bar
+mode in one place and not the other, a badge the page no longer shows, or a
+retired word in front of a person.
+"""
+
+from __future__ import annotations
+
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+
+import pytest
+import yaml
+
+from manager.api import create_app
+from manager.engine.store import JsonVolumeStore
+from manager.events import KINDS as _EVENT_KINDS
+
+_HERE = Path(__file__).resolve().parent
+_SPEC = yaml.safe_load((_HERE / "ui-spec.yaml").read_text())
+_TEMPLATE = (_HERE / _SPEC["meta"]["files"]["template"]).read_text()
+_SCRIPT = (_HERE / _SPEC["meta"]["files"]["script"]).read_text()
+
+# Attributes whose value a person reads (or hears), and the Alpine bindings
+# that compute one. A bound value is an expression, so only its string
+# literals count.
+_SHOWN_ATTRS = {"title", "placeholder", "aria-label", "alt"}
+_BOUND_ATTRS = {"x-text", "x-html"} | {":" + a for a in _SHOWN_ATTRS}
+_LITERAL = re.compile(r"'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`")
+
+
+class _Shown(HTMLParser):
+    """Collects what the template puts in front of a person."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self._skip += 1
+        for name, value in attrs:
+            if not value:
+                continue
+            if name in _SHOWN_ATTRS:
+                self.out.append(value)
+            elif name in _BOUND_ATTRS:
+                self.out += [a or b for a, b in _LITERAL.findall(value)]
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self._skip -= 1
+
+    def handle_data(self, data):
+        if not self._skip and data.strip():
+            self.out.append(data)
+
+
+def _shown_by_template() -> list[str]:
+    parser = _Shown()
+    parser.feed(_TEMPLATE)
+    return parser.out
+
+
+def _sentences_in_script() -> list[str]:
+    """String literals a person may be shown: the ones with a space in them.
+    A literal without one is an id, a key or a route, not a sentence. Read a
+    line at a time with comments dropped, so an apostrophe in a comment
+    cannot pair with a quote on another line."""
+    out = []
+    for line in _SCRIPT.splitlines():
+        code = re.sub(r"(^|\s)//.*$", "", line)
+        for a, b in _LITERAL.findall(code):
+            text = a or b
+            if " " in text and not text.startswith("/"):
+                out.append(text)
+    return out
+
+
+def _event_phrases() -> list[str]:
+    """The Events page prints these as the server sends them."""
+    return [text for kind in _EVENT_KINDS.values() for text in (kind.label, kind.text)]
+
+
+def test_every_region_is_in_the_template():
+    for region in _SPEC["regions"]:
+        assert f'id="{region["id"]}"' in _TEMPLATE, (
+            f"ui-spec.yaml names region {region['name']!r} with id "
+            f"{region['id']!r}, which admin.html does not have"
+        )
+
+
+def test_utility_bar_modes_match_the_script():
+    block = re.search(r"utilModes:\s*\{(.*?)\n    \},", _SCRIPT, re.S)
+    assert block, "admin.js no longer declares utilModes"
+    in_script = set(re.findall(r"^\s*(\w+):\s*\{", block.group(1), re.M))
+    in_spec = set(_SPEC["utility_bar"]["modes"])
+    assert in_script == in_spec
+    for mode, entry in _SPEC["utility_bar"]["modes"].items():
+        assert f'id="{entry["input"]}"' in _TEMPLATE, f"{mode}: no such input"
+        assert f"setUtil('{mode}')" in _TEMPLATE, f"{mode}: not in the mode menu"
+
+
+def test_every_page_address_is_routed_by_the_script():
+    """A `#/<page>` address in the spec is one _applyHash knows."""
+    route = re.search(r"match\(/\^#\\/\(([a-z|]+)\)\$/\)", _SCRIPT)
+    assert route, "admin.js no longer routes page addresses in _applyHash"
+    routed = set(route.group(1).split("|"))
+    in_spec = {u[2:] for u in _SPEC["urls"] if re.fullmatch(r"#/[a-z]+", u)}
+    assert routed == in_spec
+
+
+def test_the_events_page_has_its_filters_and_pager():
+    for name in _SPEC["events"]["filters"]:
+        assert f'id="{name}"' in _TEMPLATE, f"no filter with id {name!r}"
+    for button in ("evNewer", "evOlder"):
+        assert f'id="{button}"' in _TEMPLATE, f"no pager button with id {button!r}"
+
+
+def test_every_badge_is_on_the_page():
+    shown = " ".join(_shown_by_template())
+    for state, entry in _SPEC["volume_states"].items():
+        if entry["badge"]:
+            assert entry["badge"] in shown, f"{state}: badge text not on the page"
+
+
+@pytest.mark.parametrize("word", _SPEC["vocabulary"]["retired"])
+def test_no_retired_word_is_shown(word):
+    pattern = re.compile(rf"\b{re.escape(word)}", re.I)
+    for where, texts in (
+        ("admin.html", _shown_by_template()),
+        ("admin.js", _sentences_in_script()),
+        ("events.py", _event_phrases()),
+    ):
+        hits = [t.strip()[:80] for t in texts if pattern.search(t)]
+        assert not hits, f"{where} shows the retired word {word!r}: {hits}"
+
+
+def test_the_page_is_served_where_the_spec_says(tmp_path):
+    store = JsonVolumeStore(str(tmp_path / "store.json"))
+    try:
+        app = create_app(store, supervisor=None, aloelite_root=str(tmp_path))
+        r = app.test_client().get(_SPEC["meta"]["served_at"])
+        assert r.status_code == 200
+        assert f"<title>{_SPEC['meta']['title']}</title>" in r.data.decode()
+    finally:
+        store.close()

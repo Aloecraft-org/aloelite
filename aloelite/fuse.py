@@ -42,8 +42,8 @@ a rising offset and rebuilding the listing per call made a scan cost one
 listing per call.
 
 Writes buffer only the touched byte ranges, reads overlay them on ranged reads
-of committed content, and flush/fsync/ release commit each coalesced extent as
-one atomic engine write_range (unchanged chunks carried by reference). Memory
+of committed content, and flush/fsync/release commit every coalesced extent together
+as one atomic engine write_ranges (unchanged chunks carried by reference). Memory
 is bounded by dirty bytes, never file size. A non-sequential write on a
 *streaming* handle (O_WRONLY|O_TRUNC path) still returns ENOTSUP; open the file
 O_RDWR for random access instead.
@@ -62,6 +62,7 @@ import trio
 
 import aloelite.errors as aloe_errors
 from aloelite.aloelite import Aloelite
+from aloelite.holder import identity, retire_dead
 from aloelite.types import NodeType, Whence, WriteMode
 
 
@@ -80,10 +81,10 @@ _DIRTY_FLUSH = 32 << 20  # flush a rw handle once dirty bytes reach this
 
 
 class _OpenFile:
-    """Random-access state backed by write_range: buffers only DIRTY byte
+    """Random-access state backed by write_ranges: buffers only DIRTY byte
     extents (sorted, non-overlapping), overlays them on ranged reads of the
-    committed content, and flushes each coalesced extent as one atomic
-    write_range. Memory is bounded by dirty bytes, never file size.
+    committed content, and flushes all of them as one atomic write_ranges
+    (one version). Memory is bounded by dirty bytes, never file size.
 
     Keyed BY INODE and shared by every rw file handle open on that inode
     (refcounted; AloeFuse._files owns the registry). Per-fh instances lost
@@ -152,11 +153,16 @@ class _OpenFile:
         self.size = new_size
 
     def flush(self) -> None:
-        for lo, b in self.extents:
-            self.m.write_range(self.path, lo, bytes(b))
+        # Every dirty extent lands in ONE write_ranges: one transaction and
+        # one new content version per flush/fsync, however scattered the
+        # writes were. One write_range per extent made a version (and a
+        # durable SQLite commit, and a rebuilt chunk) per extent, which is
+        # what made a database's checkpoint cost thousands of commits.
+        if self.extents:
+            self.m.write_ranges(self.path, [(lo, bytes(b)) for lo, b in self.extents])
         self.extents = []
         self.dirty = 0
-        # an extension past committed EOF is realized by write_range; a pure
+        # an extension past committed EOF is realized by write_ranges; a pure
         # ftruncate-style grow with no bytes is handled in truncate()
         # Idempotent: a second flush (another fh's RELEASE) is a no-op.
 
@@ -326,6 +332,26 @@ class AloeFuse(pyfuse3.Operations):
         self._fh += 1
         return self._fh
 
+    def _live_attr(self, inode: int, info) -> pyfuse3.EntryAttributes:
+        """_attr with the size open handles have not yet committed laid over
+        it. Every reply that carries attributes goes through here: the kernel
+        takes the size in a LOOKUP (or readdir) reply as authoritative just as
+        it does a GETATTR one, so a lookup that reported only committed bytes
+        shrank the kernel's i_size under an open writer, and a reader opened
+        after the 1s entry timeout was cut short."""
+        a = self._attr(inode, info)
+        for h in self._open.values():
+            if h.get("inode") == inode and h.get("mode") == "a":
+                a.st_size += len(h["buf"])
+        for h in self._open.values():
+            if h.get("inode") == inode and h.get("mode") == "w":
+                a.st_size = max(a.st_size, h["pos"])
+        of = self._files.get(inode)
+        if of is not None:
+            a.st_size = max(a.st_size, of.size)
+        a.st_blocks = (a.st_size + 511) // 512
+        return a
+
     def _attr(self, inode: int, info) -> pyfuse3.EntryAttributes:
         a = pyfuse3.EntryAttributes()
         a.st_ino = inode
@@ -361,23 +387,7 @@ class AloeFuse(pyfuse3.Operations):
     # -- lookups ------------------------------------------------------------
     async def getattr(self, inode, ctx=None):
         try:
-            a = self._attr(inode, self.m.stat_by_id(self._n[inode]))
-            extra = sum(
-                len(h["buf"])
-                for h in self._open.values()
-                if h.get("mode") == "a" and h.get("inode") == inode
-            )
-            if extra:
-                a.st_size += extra
-                a.st_blocks = (a.st_size + 511) // 512
-            for h in self._open.values():
-                if h.get("inode") == inode and h.get("mode") == "w":
-                    a.st_size = max(a.st_size, h["pos"])
-            of = self._files.get(inode)
-            if of is not None:
-                a.st_size = max(a.st_size, of.size)
-            a.st_blocks = (a.st_size + 511) // 512
-            return a
+            return self._live_attr(inode, self.m.stat_by_id(self._n[inode]))
         except KeyError:
             raise pyfuse3.FUSEError(errno.ENOENT)
         except Exception as e:
@@ -392,7 +402,7 @@ class AloeFuse(pyfuse3.Operations):
             info = self.m.stat(f"{base}/{nm}")
         except Exception as e:
             raise _wrap(e)
-        return self._attr(self._remember(info.id), info)
+        return self._live_attr(self._remember(info.id), info)
 
     async def access(self, inode, mode, ctx):
         # Single-user mount, world-rw modes in getattr: everything present is
@@ -440,7 +450,7 @@ class AloeFuse(pyfuse3.Operations):
                 continue
             ino = self._register(e.node)
             if not pyfuse3.readdir_reply(
-                token, os.fsencode(e.name), self._attr(ino, info), i + 1
+                token, os.fsencode(e.name), self._live_attr(ino, info), i + 1
             ):
                 break
 
@@ -448,15 +458,33 @@ class AloeFuse(pyfuse3.Operations):
         self._dirs.pop(fh, None)
 
     # -- create / delete ----------------------------------------------------
+    def _ownership(self, parent_inode: int, ctx, mode: int, is_dir: bool) -> dict:
+        """What a new node under the parent is owned by: the caller's uid, and
+        the caller's gid unless the parent is setgid, in which case the
+        parent's gid (and a new directory inherits the setgid bit) -- the rule
+        the kernel applies on a local filesystem and leaves to a FUSE one.
+        The umask is applied here too; doing it twice is harmless if the
+        kernel already did. The mode is always recorded, so the bits the
+        caller asked for are the bits it gets back. The kernel enforces them
+        (pyfuse3's default_permissions), which is why a node owned by the
+        daemon's uid instead locked a non-root caller out of its own tree.
+        The Rust daemon's Inner::ownership is the same rule."""
+        perms = mode & 0o7777 & ~ctx.umask
+        gid = ctx.gid
+        parent = self.m.stat_by_id(self._n[parent_inode])
+        if _mode_bits(parent, 0o777) & st_mod.S_ISGID:
+            gid = parent.gid if parent.gid is not None else os.getgid()
+            if is_dir:
+                perms |= st_mod.S_ISGID
+        return {"uid": ctx.uid, "gid": gid, "mode": perms}
+
     async def mkdir(self, parent_inode, name, mode, ctx):
         base = self._path(parent_inode).rstrip("/")
         path = f"{base}/{os.fsdecode(name)}"
         try:
-            node = self.m.create_container(path)
-            perms = mode & 0o7777
-            if perms and perms != 0o777:
-                self.m.set_metadata(path, {"mode": format(perms, "o")})
-            return self._attr(self._remember(node), self.m.stat_by_id(node))
+            owner = self._ownership(parent_inode, ctx, mode, is_dir=True)
+            node = self.m.create_container(path, **owner)
+            return self._live_attr(self._remember(node), self.m.stat_by_id(node))
         except Exception as e:
             raise _wrap(e)
 
@@ -464,10 +492,8 @@ class AloeFuse(pyfuse3.Operations):
         base = self._path(parent_inode).rstrip("/")
         path = f"{base}/{os.fsdecode(name)}"
         try:
-            node = self.m.create_entry(path, b"")
-            perms = mode & 0o7777
-            if perms and perms != 0o666:
-                self.m.set_owner(path, mode=perms)
+            owner = self._ownership(parent_inode, ctx, mode, is_dir=False)
+            node = self.m.create_entry(path, b"", **owner)
             ino = self._remember(node)
             fh = self._next_fh()
             acc = flags & os.O_ACCMODE
@@ -498,7 +524,7 @@ class AloeFuse(pyfuse3.Operations):
         except Exception as e:
             raise _wrap(e)
         fi = pyfuse3.FileInfo(fh=fh)
-        return (fi, self._attr(ino, self.m.stat_by_id(node)))
+        return (fi, self._live_attr(ino, self.m.stat_by_id(node)))
 
     async def symlink(self, parent_inode, name, target, ctx):
         base = self._path(parent_inode).rstrip("/")
@@ -507,10 +533,13 @@ class AloeFuse(pyfuse3.Operations):
             # era 2: first-class symlink type; the content is the target.
             # (Era-1 files used an entry + NODE-6 'symlink' metadata flag,
             # which _attr still honors on read.)
+            # a symlink's permission bits are never consulted; record none
+            owner = self._ownership(parent_inode, ctx, 0, is_dir=False)
+            owner["mode"] = None
             node = self.m.create_special(
-                path, NodeType.SYMLINK, os.fsencode(os.fsdecode(target))
+                path, NodeType.SYMLINK, os.fsencode(os.fsdecode(target)), **owner
             )
-            return self._attr(self._remember(node), self.m.stat_by_id(node))
+            return self._live_attr(self._remember(node), self.m.stat_by_id(node))
         except Exception as e:
             raise _wrap(e)
 
@@ -519,7 +548,7 @@ class AloeFuse(pyfuse3.Operations):
         base = self._path(new_parent_inode).rstrip("/")
         try:
             self.m.hardlink(self._path(inode), f"{base}/{os.fsdecode(new_name)}")
-            return self._attr(inode, self.m.stat_by_id(self._n[inode]))
+            return self._live_attr(inode, self.m.stat_by_id(self._n[inode]))
         except Exception as e:
             raise _wrap(e)
 
@@ -532,16 +561,14 @@ class AloeFuse(pyfuse3.Operations):
         base = self._path(parent_inode).rstrip("/")
         path = f"{base}/{os.fsdecode(name)}"
         try:
+            owner = self._ownership(parent_inode, ctx, mode, is_dir=False)
             if st_mod.S_ISFIFO(mode):
-                node = self.m.create_special(path, NodeType.FIFO)
+                node = self.m.create_special(path, NodeType.FIFO, **owner)
             elif st_mod.S_ISSOCK(mode):
-                node = self.m.create_special(path, NodeType.SOCKET)
+                node = self.m.create_special(path, NodeType.SOCKET, **owner)
             else:  # S_IFREG (or unspecified): mknod can make regular files
-                node = self.m.create_entry(path, b"")
-            perms = mode & 0o7777
-            if perms:
-                self.m.set_owner(path, mode=perms)
-            return self._attr(self._remember(node), self.m.stat_by_id(node))
+                node = self.m.create_entry(path, b"", **owner)
+            return self._live_attr(self._remember(node), self.m.stat_by_id(node))
         except Exception as e:
             raise _wrap(e)
 
@@ -812,7 +839,7 @@ class AloeFuse(pyfuse3.Operations):
                 # (sh redirects: open, dup2 to stdout, close the original).
                 # So the handle must survive: convert to a random-access
                 # rw handle over the just-committed state; later writes
-                # land as atomic write_ranges, later flushes flush extents.
+                # buffer as extents, and each flush lands them as one write_ranges.
                 h["w"].close()
                 h["of"] = self._openfile(h["inode"], h["path"])
                 h["mode"] = "rw"
@@ -863,16 +890,31 @@ for _name in dir(AloeFuse):
 del _name, _fn
 
 
-def _find_or_create_volume(fs, name, pin=None, create=False):
+class ChunkSizeFixed(Exception):
+    """--chunk-size named a size the existing volume does not have (CV-1)."""
+
+
+def _find_or_create_volume(fs, name, pin=None, create=False, chunk_size=None):
+    """The volume's id, creating it when asked. `chunk_size` (CV-1) applies
+    only to a volume this call creates: it is immutable afterwards, so asking
+    for a size an existing volume does not have is refused, not ignored."""
     for v in fs.list_volumes():
         if v.name == name:
+            have = fs.db.chunk_size_of(v.id)
+            if chunk_size is not None and chunk_size != have:
+                raise ChunkSizeFixed(
+                    f"volume {name!r} already exists with chunk size {have}; "
+                    "chunk size is fixed when a volume is created"
+                )
             return v.id
     if not create:
         raise aloe_errors.NotFound(
             f"no volume named {name!r} — run 'aloelite -f FILE' to see "
             "volumes, or pass --create to bootstrap one"
         )
-    return fs.create_volume(name, pin=pin).id
+    if chunk_size is None:
+        return fs.create_volume(name, pin=pin).id
+    return fs.create_volume(name, chunk_size, pin=pin).id
 
 
 def _read_pin(args) -> bytes | None:
@@ -898,10 +940,42 @@ async def _watch_stop(stop_event, interval: float = 0.2) -> None:
 
 # The daemon's engine mount carries a ttl and renews it while alive (ACC-3),
 # so a crashed daemon's mount row EXPIRES instead of blocking the volume's
-# rw-per-subtree admission (D-4) forever. Same trio loop as the handlers, so
+# rw-per-subtree admission (D-4) forever. A crash on this same host is caught
+# sooner, by the holder check in fuse_main (aloelite/holder.py); the lease is
+# what ends a holder that check cannot judge. Same trio loop as the handlers, so
 # the shared connection is never used concurrently.
 _MOUNT_TTL_MS = 300_000
 _RENEW_EVERY_S = 60.0
+
+
+def _apply_retention(fs, vol_id, retention, retention_on_delete) -> None:
+    """Set the volume's retention settings a mount asked for. Each is a
+    count, -1 for "all", or None to leave the setting as it is."""
+    if retention is not None:
+        fs.set_default_retention(vol_id, None if retention == -1 else retention)
+    if retention_on_delete is not None:
+        fs.set_retention_on_delete(vol_id, retention_on_delete)
+
+
+def _prune_once(fs, vol_id) -> None:
+    """One retention sweep of the mounted volume: nodes, then content. An
+    entry being written is skipped by the engine (its lock), and so is a
+    deleted one somebody still holds a lock on."""
+    fs.prune(vol_id)
+    fs.prune_content(vol_id)
+
+
+async def _prune_periodically(fs, vol_id, interval: float) -> None:
+    while True:
+        await trio.sleep(interval)
+        try:
+            _prune_once(fs, vol_id)
+        except Exception:
+            import logging
+
+            logging.getLogger("aloelite.fuse").exception(
+                "periodic prune failed; the next tick retries"
+            )
 
 
 async def _renew_mount(mount, interval: float = _RENEW_EVERY_S) -> None:
@@ -924,6 +998,10 @@ async def fuse_main(
     debug: bool = False,
     create: bool = False,
     access: str = "rw",
+    chunk_size: int | None = None,
+    retention: int | None = None,
+    retention_on_delete: int | None = None,
+    prune_every: float = 0,
 ) -> None:
     """Mount one Aloelite volume at `mountpoint` and serve FUSE until the mount
     is torn down (external `fusermount3 -uz`, or `stop_event` being set).
@@ -935,12 +1013,24 @@ async def fuse_main(
 
     The spec's `trio.run(fuse_main, sqlite_path, volume_name, mountpoint, pin)`
     works directly; pass stop_event/allow_other/debug via functools.partial.
+
+    `retention` and `retention_on_delete` set the volume's two retention
+    settings before mounting (a count, -1 for "all", None to leave it), and
+    `prune_every` > 0 enforces them every that many seconds while mounted.
+    Nothing prunes otherwise: retention acts only at a prune.
     """
     fs = Aloelite(sqlite_path)
     try:
-        vol_id = _find_or_create_volume(fs, volume_name, pin=pin, create=create)
+        vol_id = _find_or_create_volume(
+            fs, volume_name, pin=pin, create=create, chunk_size=chunk_size
+        )
+        _apply_retention(fs, vol_id, retention, retention_on_delete)
+        # A daemon that died without unmounting (SIGKILL, OOM) leaves its row
+        # admitted until the lease runs out; retire the ones whose holder is
+        # provably gone, then record this process as the new holder (#15).
+        retire_dead(fs, vol_id)
         mount = fs.mount(
-            vol_id, pin=pin, access=access, ttl_ms=_MOUNT_TTL_MS
+            vol_id, pin=pin, access=access, ttl_ms=_MOUNT_TTL_MS, holder=identity()
         ).__enter__()
         try:
             ops = AloeFuse(mount)
@@ -960,6 +1050,8 @@ async def fuse_main(
             try:
                 async with trio.open_nursery() as nursery:
                     nursery.start_soon(_renew_mount, mount)
+                    if prune_every > 0:
+                        nursery.start_soon(_prune_periodically, fs, vol_id, prune_every)
                     if stop_event is not None:
                         nursery.start_soon(_watch_stop, stop_event)
                     await pyfuse3.main()
@@ -1020,6 +1112,33 @@ A bare --pin (no SECRET) prompts on your terminal; place it last.
         action="store_true",
         help="create the volume if it does not exist (off by default)",
     )
+    ap.add_argument(
+        "--chunk-size",
+        metavar="SIZE",
+        help="chunk size of the volume --create makes: bytes, or with a K or "
+        "M suffix (64K). Default 1M. Fixed for the life of the volume; "
+        "smaller suits files rewritten in place, such as databases",
+    )
+    ap.add_argument(
+        "--retention",
+        metavar="KEEP",
+        help="set the volume's default content retention before mounting: "
+        "the last KEEP versions of each file, or 'all'. Enforced by a prune",
+    )
+    ap.add_argument(
+        "--retention-on-delete",
+        metavar="KEEP",
+        help="set what a prune keeps of a deleted file before mounting: its "
+        "last KEEP versions, 0 for nothing, or 'all'",
+    )
+    ap.add_argument(
+        "--prune-every",
+        metavar="SECONDS",
+        type=int,
+        default=0,
+        help="prune the volume every SECONDS while mounted, which is what "
+        "enforces retention. Default 0: never",
+    )
     ap.add_argument("--debug", action="store_true")
     ap.add_argument(
         "--ro",
@@ -1045,6 +1164,53 @@ A bare --pin (no SECRET) prompts on your terminal; place it last.
         print(
             f"aloefuse: {args.db}: no such file (pass --create with -v "
             "NAME to bootstrap one)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    chunk_size = None
+    if args.chunk_size is not None:
+        from aloelite.sizes import parse_size
+
+        if not args.create:
+            print("aloefuse: --chunk-size only applies with --create", file=sys.stderr)
+            sys.exit(1)
+        try:
+            chunk_size = parse_size(args.chunk_size)
+        except ValueError as e:
+            print(f"aloefuse: --chunk-size: {e}", file=sys.stderr)
+            sys.exit(1)
+    retention = retention_on_delete = None
+    for flag, text, least in [
+        ("--retention", args.retention, 1),
+        ("--retention-on-delete", args.retention_on_delete, 0),
+    ]:
+        if text is None:
+            continue
+        from aloelite.sizes import parse_keep
+
+        try:
+            keep = parse_keep(text)
+        except ValueError as e:
+            print(f"aloefuse: {flag}: {e}", file=sys.stderr)
+            sys.exit(1)
+        if -1 < keep < least:
+            print(
+                f"aloefuse: {flag}: must be at least {least}, or 'all'", file=sys.stderr
+            )
+            sys.exit(1)
+        if flag == "--retention":
+            retention = keep
+        else:
+            retention_on_delete = keep
+    if args.prune_every < 0:
+        print("aloefuse: --prune-every: must not be negative", file=sys.stderr)
+        sys.exit(1)
+    if args.ro and (
+        retention is not None or retention_on_delete is not None or args.prune_every
+    ):
+        print(
+            "aloefuse: --retention, --retention-on-delete and --prune-every "
+            "change the volume and cannot be used with --ro",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -1091,6 +1257,10 @@ A bare --pin (no SECRET) prompts on your terminal; place it last.
         debug=args.debug,
         create=args.create,
         access="ro" if args.ro else "rw",
+        chunk_size=chunk_size,
+        retention=retention,
+        retention_on_delete=retention_on_delete,
+        prune_every=args.prune_every,
     )
     try:
         trio.run(runner)
@@ -1105,7 +1275,7 @@ A bare --pin (no SECRET) prompts on your terminal; place it last.
                 raise rest
         print("\naloefuse: interrupted; unmounted cleanly", file=sys.stderr)
         sys.exit(130)
-    except aloe_errors.NotFound as e:
+    except (aloe_errors.NotFound, aloe_errors.MountConflict, ChunkSizeFixed) as e:
         print(f"aloefuse: {e}", file=sys.stderr)
         sys.exit(1)
     except aloe_errors.BadKey:

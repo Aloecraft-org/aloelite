@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Mapping
 from typing import Any
 
 from . import crypto
@@ -44,6 +45,7 @@ from .errors import (
     NotFound,
     ReadOnlyMount,
     Unsupported,
+    VolumeMismatch,
     WouldCycle,
 )
 from .models import (
@@ -305,6 +307,37 @@ def list_volumes(db: Db) -> list[VolumeInfo]:
     return [VolumeInfo.from_row(r) for r in db.all("resolution.list_volumes")]
 
 
+def set_default_retention(db: Db, volume: VolumeId, keep: int | None) -> None:
+    """Set the volume's default content-retention policy (CV-6r1): keep the
+    last `keep` versions of every entry that has no policy of its own, the
+    committed one counted first. None clears the default, and such entries
+    keep every version again. An entry's own set_retention always wins.
+    Like every retention setting it changes nothing until the next
+    prune_content."""
+    if keep is not None and keep < 1:
+        raise ValueError("keep must be at least 1, or None for no default")
+    with db.txn():
+        if not db.rowcount(
+            "mutation.set_volume_retention_keep", {"volume": volume, "keep": keep}
+        ):
+            raise NotFound("no such volume", volume=volume)
+
+
+def set_retention_on_delete(db: Db, volume: VolumeId, keep: int) -> None:
+    """Set what a prune keeps of a DELETED entry (one with no active
+    placement left): -1 everything, 0 nothing, N its last N versions. The
+    default, 1, keeps the bytes it had when it was deleted. With 0 the next
+    prune removes the node itself, so nothing of it is recoverable; remove
+    still destroys nothing by itself, and purge is the immediate form."""
+    if keep < -1:
+        raise ValueError("keep must be -1 (everything), 0 (nothing) or a count")
+    with db.txn():
+        if not db.rowcount(
+            "mutation.set_volume_retention_on_delete", {"volume": volume, "keep": keep}
+        ):
+            raise NotFound("no such volume", volume=volume)
+
+
 def mount(
     db: Db,
     volume: VolumeId,
@@ -315,6 +348,7 @@ def mount(
     access: str = "rw",
     principal: str | None = None,
     allow_overlap: bool = False,
+    holder: str | None = None,
 ) -> MountId:
     """Open a mount on a volume, anchored at `at` (relative to the
     volume root). Returns the durable MountId.
@@ -363,6 +397,7 @@ def mount(
                 "n_m": n_m,
                 "access": access,
                 "principal": principal,
+                "holder": holder,
             },
         )
 
@@ -549,23 +584,61 @@ def path_of(db: Db, mount: MountId, node: NodeId) -> str:
 # ===========================================================================
 # Structural
 # ===========================================================================
-def create_container(db: Db, mount: MountId, path: str) -> NodeId:
+def create_container(
+    db: Db,
+    mount: MountId,
+    path: str,
+    *,
+    uid: int | None = None,
+    gid: int | None = None,
+    mode: int | None = None,
+) -> NodeId:
+    """uid/gid/mode, when given, are recorded in the create's own transaction
+    (NODE-4), so the node is never visible without its owner; None leaves the
+    column NULL. The same three keywords on create_entry/create_special."""
     with db.txn():
         m = _require_mount(db, mount, write=True)
         parent, name = resolve_parent(db, m.mount_point, path)
         _require_name(name)
         node = _new_node(db, m, type=NodeType.CONTAINER, name=name)
+        _stamp_owner(db, node, uid, gid, mode)
         _link(db, m, parent, node)
     return node
 
 
+def _stamp_owner(
+    db: Db, node: NodeId, uid: int | None, gid: int | None, mode: int | None
+) -> None:
+    """A create's ownership on the node it just made; nothing to write when
+    no field is given."""
+    if uid is None and gid is None and mode is None:
+        return
+    db.rowcount(
+        "mutation.set_owner",
+        {
+            "node": node,
+            "uid": uid,
+            "gid": gid,
+            "mode": mode & 0o7777 if mode is not None else None,
+        },
+    )
+
+
 def _create_entry_internal(
-    db: Db, mount: MountId, path: str, data: bytes | None = None
+    db: Db,
+    mount: MountId,
+    path: str,
+    data: bytes | None = None,
+    *,
+    uid: int | None = None,
+    gid: int | None = None,
+    mode: int | None = None,
 ) -> NodeId:
     m = _require_mount(db, mount, write=True)
     parent, name = resolve_parent(db, m.mount_point, path)
     _require_name(name)
     node = _new_node(db, m, type=NodeType.ENTRY, name=name)
+    _stamp_owner(db, node, uid, gid, mode)
     # Establish content at creation. Uniform chunking: empty => version 0 / zero
     # chunks; with data => version 1 staged. create_content + stage_chunks are
     # INSERTs, so they do NOT bump modified_at (a fresh file keeps
@@ -576,10 +649,19 @@ def _create_entry_internal(
 
 
 def create_entry(
-    db: Db, mount: MountId, path: str, data: bytes | None = None
+    db: Db,
+    mount: MountId,
+    path: str,
+    data: bytes | None = None,
+    *,
+    uid: int | None = None,
+    gid: int | None = None,
+    mode: int | None = None,
 ) -> NodeId:
     with db.txn():
-        return _create_entry_internal(db, mount, path, data)
+        return _create_entry_internal(
+            db, mount, path, data, uid=uid, gid=gid, mode=mode
+        )
 
 
 def write_all(db: Db, mount: MountId, path: str, data: bytes) -> None:
@@ -607,19 +689,19 @@ def write_all(db: Db, mount: MountId, path: str, data: bytes) -> None:
 def append(db: Db, mount: MountId, path: str, data: bytes) -> int:
     """Atomically append `data` to an entry and return the new size.
 
-    Bounded-memory and bounded-cost: the prior version's full leading chunks are
-    carried forward BY REFERENCE (copy_chunk_refs_range — no data copy), and only
-    the old partial final chunk + the new bytes are re-chunked and staged. Each
+    Bounded-memory and bounded-cost: the new version records only the chunks
+    it changes (CV-4r1) -- the old partial final chunk and the new bytes, which
+    are re-chunked and staged. Every full leading chunk is taken from the prior
+    version with no row written for it. Each
     call is its own atomic commit (one new version, committed-pointer swap), which
     is what makes it safe to call repeatedly for append-mostly files (logs, mbox):
     every commit is immediately visible to readers and to /export, and a crash
     loses only the uncommitted in-flight batch, never prior commits.
 
-    Cost per call is O(full_chunk_count) ref-copies (a single INSERT..SELECT) plus
-    O(len(partial_tail) + len(data)) staging. With the 1 MiB default chunk size and
-    FUSE-side batching this is cheap for logs and per-message mail files. Each call
-    creates a new version; run prune_content (or set_retention keep=N) periodically
-    on hot append files to bound manifest growth.
+    Cost per call is O(len(partial_tail) + len(data)) staging, whatever the
+    size of the entry. Each call creates a new version; run prune_content (or
+    set_retention keep=N) periodically on hot append files so the superseded
+    tail chunks are reclaimed.
     """
     if not data:
         m = _require_mount(db, mount, write=True)
@@ -643,18 +725,6 @@ def append(db: Db, mount: MountId, path: str, data: bytes) -> int:
         new_version = db.alloc_version(found.node)
         full = size // cs
         partial = size % cs
-        # carry the unchanged full leading chunks forward by reference
-        if full > 0:
-            db.run(
-                "mutation.copy_chunk_refs_range",
-                {
-                    "node": found.node,
-                    "dst_version": new_version,
-                    "src_version": src_version,
-                    "lo": 0,
-                    "hi": full - 1,
-                },
-            )
         # rebuild from the old partial tail + new data, re-chunked from index `full`
         tail = b""
         if partial > 0:
@@ -680,24 +750,41 @@ def append(db: Db, mount: MountId, path: str, data: bytes) -> int:
 def write_range(db: Db, mount: MountId, path: str, offset: int, data: bytes) -> int:
     """Atomically overwrite bytes [offset, offset+len(data)) of an entry,
     extending it (zero-filling any gap) when the range passes EOF. Returns
-    the new size.
+    the new size. The one-range case of write_ranges, which documents the
+    chunk accounting.
 
-    Bounded memory and bounded cost: full chunks strictly before the touched
-    window are carried into the new version BY REFERENCE (prefix), as are
-    full chunks strictly after it (suffix — chunk alignment is preserved
-    because an in-place overwrite never shifts bytes). Only the window is
-    read, patched, re-chunked, and staged. The window extends down to the
-    chunk containing the prior EOF when writing at/past it, so a short final
-    chunk is always rebuilt, preserving the uniform-chunks-except-last
-    invariant the ranged reader depends on.
-
-    Each call is one atomic commit = one new content version. Hot
-    random-write entries should carry set_retention(keep=N) and see periodic
-    prune_content (CV-6/CV-7) to bound manifest growth.
+    Each call is one atomic commit = one new content version. A caller with
+    several ranges to land together (a FUSE flush) should pass them to
+    write_ranges, which commits them as ONE version.
     """
-    if offset < 0:
-        raise ValueError("negative offset")
-    if not data:
+    return write_ranges(db, mount, path, [(offset, data)])
+
+
+def write_ranges(db: Db, mount: MountId, path: str, ranges) -> int:
+    """Atomically overwrite several byte ranges of an entry as ONE new
+    content version, as if write_range had been applied to each in order.
+    Returns the new size.
+
+    `ranges` is a sequence of (offset, data) pairs, or of {offset, data}
+    mappings (the spec's shape). Later ranges win where they overlap. Empty
+    data contributes nothing; with nothing to write the entry is untouched
+    and its size is returned.
+
+    Bounded cost: a chunk is rebuilt only if a range touches it, or if it
+    lies between the prior EOF chunk and the new end (a short final chunk
+    is rebuilt and a gap zero-fills). Every other chunk is left to the
+    prior version: the new one writes no row for it (CV-4r1), so the cost
+    does not depend on the size of the entry. Rebuilt chunks are read,
+    patched and staged one at a time, so memory is one chunk plus the
+    ranges themselves, however far apart they are. Chunk alignment is
+    preserved (an overwrite never shifts bytes), which keeps the
+    uniform-chunks-except-last invariant the ranged reader depends on.
+
+    Hot random-write entries should still carry set_retention(keep=N) and
+    see periodic prune_content (CV-6/CV-7) so superseded chunks are reclaimed.
+    """
+    pairs = _ranges(ranges)
+    if not pairs:
         m = _require_mount(db, mount, write=True)
         found = resolve(db, m.mount_point, path)
         if found.type is NodeType.CONTAINER:
@@ -716,53 +803,34 @@ def write_range(db: Db, mount: MountId, path: str, offset: int, data: bytes) -> 
         cs = db.chunk_size_of(m.volume)
         meta = db.read_content_meta(found.node)
         src_version, size = meta if meta is not None else (0, 0)
-        end = offset + len(data)
-        new_size = max(size, end)
+        new_size = max(size, max(off + len(d) for off, d in pairs))
         new_version = db.alloc_version(found.node)
-
-        lo = offset // cs
-        hi = (end - 1) // cs
-        # The window reaches down to the chunk containing the prior EOF when
-        # writing at/past it (rebuild a short final chunk; zero-fill a gap).
-        window_lo = min(lo, size // cs)
         src_last = (size - 1) // cs if size > 0 else -1
 
-        if window_lo > 0:
-            db.run(
-                "mutation.copy_chunk_refs_range",
-                {
-                    "node": found.node,
-                    "dst_version": new_version,
-                    "src_version": src_version,
-                    "lo": 0,
-                    "hi": window_lo - 1,
-                },
-            )
-        if src_last > hi:
-            db.run(
-                "mutation.copy_chunk_refs_range",
-                {
-                    "node": found.node,
-                    "dst_version": new_version,
-                    "src_version": src_version,
-                    "lo": hi + 1,
-                    "hi": src_last,
-                },
-            )
+        # depth: which chunks are rebuilt, as merged [lo, hi] index runs
+        spans = [(off // cs, (off + len(d) - 1) // cs) for off, d in pairs]
+        if new_size > size:
+            # rebuild from the chunk holding the prior EOF to the new end
+            spans.append((size // cs, (new_size - 1) // cs))
+        rebuild = _merge_spans(spans)
 
-        base = window_lo * cs
-        buf = bytearray()
-        win_src_hi = min(hi, src_last)
-        if win_src_hi >= window_lo:
-            rows = db.read_chunk_range(found.node, src_version, window_lo, win_src_hi)
-            buf = bytearray(b"".join(d for _, d in rows))
-        if offset - base > len(buf):
-            buf.extend(b"\x00" * (offset - base - len(buf)))
-        buf[offset - base : end - base] = data
-        index = window_lo
-        for chunk in split_chunks(bytes(buf), cs):
-            db.stage_chunk(found.node, new_version, index, chunk)
-            index += 1
+        # depth: rebuild touched chunks one at a time
+        for lo, hi in rebuild:
+            for index in range(lo, hi + 1):
+                start = index * cs
+                length = min(cs, new_size - start)
+                buf = bytearray(length)
+                if index <= src_last:
+                    rows = db.read_chunk_range(found.node, src_version, index, index)
+                    if rows:
+                        old = rows[0][1][:length]
+                        buf[: len(old)] = old
+                stop = start + length
+                for off, d in pairs:
+                    s, e = max(off, start), min(off + len(d), stop)
+                    if s < e:
+                        buf[s - start : e - start] = d[s - off : e - off]
+                db.stage_chunk(found.node, new_version, index, bytes(buf))
         db.rowcount(
             "mutation.update_content",
             {
@@ -775,11 +843,37 @@ def write_range(db: Db, mount: MountId, path: str, offset: int, data: bytes) -> 
     return new_size
 
 
+def _ranges(ranges) -> list[tuple[int, bytes]]:
+    """Normalise write_ranges input to non-empty (offset, bytes) pairs."""
+    out = []
+    for r in ranges:
+        if isinstance(r, Mapping):
+            off, data = r["offset"], r["data"]
+        else:
+            off, data = r
+        if off < 0:
+            raise ValueError("negative offset")
+        if data:
+            out.append((int(off), bytes(data)))
+    return out
+
+
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Sorted, merged chunk-index runs; touching runs fold into one."""
+    out: list[tuple[int, int]] = []
+    for lo, hi in sorted(spans):
+        if out and lo <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
 def truncate(db: Db, mount: MountId, path: str, size: int) -> None:
-    """Atomically set an entry's size. Shrink carries full leading chunks by
-    reference and trims the boundary chunk; grow zero-fills (rebuilding only
-    the prior short final chunk). One new version per call; no-op when the
-    size is unchanged."""
+    """Atomically set an entry's size. Shrink trims the boundary chunk and
+    writes nothing else (the new version's chunk count hides the rest); grow
+    zero-fills, rebuilding only the prior short final chunk. One new version
+    per call; no-op when the size is unchanged."""
     if size < 0:
         raise ValueError("negative size")
     with db.txn():
@@ -799,34 +893,12 @@ def truncate(db: Db, mount: MountId, path: str, size: int) -> None:
         new_version = db.alloc_version(found.node)
         if size < cur:
             full = size // cs
-            if full > 0:
-                db.run(
-                    "mutation.copy_chunk_refs_range",
-                    {
-                        "node": found.node,
-                        "dst_version": new_version,
-                        "src_version": src_version,
-                        "lo": 0,
-                        "hi": full - 1,
-                    },
-                )
             rem = size % cs
             if rem:
                 rows = db.read_chunk_range(found.node, src_version, full, full)
                 db.stage_chunk(found.node, new_version, full, rows[0][1][:rem])
         else:
             full = cur // cs
-            if full > 0:
-                db.run(
-                    "mutation.copy_chunk_refs_range",
-                    {
-                        "node": found.node,
-                        "dst_version": new_version,
-                        "src_version": src_version,
-                        "lo": 0,
-                        "hi": full - 1,
-                    },
-                )
             tail = b""
             if cur % cs:
                 rows = db.read_chunk_range(found.node, src_version, full, full)
@@ -905,7 +977,15 @@ def link(db: Db, mount: MountId, src: str, dst: str) -> None:
 
 
 def create_special(
-    db: Db, mount: MountId, path: str, type: NodeType, data: bytes = b""
+    db: Db,
+    mount: MountId,
+    path: str,
+    type: NodeType,
+    data: bytes = b"",
+    *,
+    uid: int | None = None,
+    gid: int | None = None,
+    mode: int | None = None,
 ) -> NodeId:
     """Create a symlink/fifo/socket leaf (era 2 / D-3). `data` is the symlink
     target; fifo/socket carry an empty content row (the kernel owns their
@@ -917,6 +997,7 @@ def create_special(
         parent, name = resolve_parent(db, m.mount_point, path)
         _require_name(name)
         node = _new_node(db, m, type=type, name=name)
+        _stamp_owner(db, node, uid, gid, mode)
         _put_initial_content(db, m, node, data)
         _link(db, m, parent, node)
     return node
@@ -1060,6 +1141,66 @@ def remove(db: Db, mount: MountId, path: str) -> None:
         )
         if not removed:
             raise NotFound("node has no active placement", node=found.node)
+
+
+def purge(db: Db, mount: MountId, path: str) -> None:
+    """remove, then destroy: the node and all of its content are gone when
+    this returns, whatever retention_on_delete says. Takes what remove takes
+    and refuses what it refuses (a lock held elsewhere, a non-empty
+    container). A node still reachable through another placement (a
+    hardlink) only loses this one, exactly as with remove: there is still a
+    file. Pool chunks are reclaimed by the next prune_content (CV-7)."""
+    with db.txn():
+        m = _require_mount(db, mount, write=True)
+        found = resolve(db, m.mount_point, path)
+        if db.scalar(
+            "validation.check_lock_held", {"node": found.node, "mount": mount}
+        ):
+            raise LockHeld(node=found.node)
+        _refuse_occupied(db, found.node, found.type)
+        parent, name = resolve_parent(db, m.mount_point, path)
+        removed = db.rowcount(
+            "mutation.archive_placement",
+            {"parent": parent, "node": found.node, "name": name},
+        )
+        if not removed:
+            raise NotFound("node has no active placement", node=found.node)
+        if not db.scalar("validation.has_active_placement", {"node": found.node}):
+            _destroy(db, found.node)
+
+
+def purge_by_id(db: Db, mount: MountId, node: NodeId) -> None:
+    """purge, naming the node itself: the way to destroy an entry that is
+    already deleted and so has no path. On a node that is still placed it
+    detaches every placement first. The node must belong to the mount's
+    volume, and a volume root is refused."""
+    with db.txn():
+        m = _require_mount(db, mount, write=True)
+        row = db.one("resolution.get_node", {"node": node})
+        if row is None:
+            raise NotFound(node=node)
+        if row["volume_id"] != m.volume:
+            raise VolumeMismatch(node=node)
+        if any(v.root == node for v in list_volumes(db)):
+            raise Unsupported("a volume root cannot be purged", node=node)
+        if db.scalar("validation.check_lock_held", {"node": node, "mount": mount}):
+            raise LockHeld(node=node)
+        _refuse_occupied(db, node, NodeType(row["type"]))
+        db.rowcount("mutation.archive_placements_of", {"node": node})
+        _destroy(db, node)
+
+
+def _refuse_occupied(db: Db, node: NodeId, type_: NodeType) -> None:
+    if type_ is NodeType.CONTAINER:
+        if db.scalar("validation.check_empty", {"container": node}):
+            raise NotEmpty(node=node)
+
+
+def _destroy(db: Db, node: NodeId) -> None:
+    """Hard removal of a node with no active placement (inside the caller's
+    transaction): its placement records, then the row; content cascades."""
+    db.rowcount("mutation.purge_edges_of", {"node": node})
+    db.rowcount("mutation.purge_node", {"node": node})
 
 
 def remove_recursive(db: Db, mount: MountId, path: str) -> None:
@@ -1515,6 +1656,9 @@ def open_write(
 def prune(db: Db, volume: VolumeId | None = None) -> PruneReport:
     with db.txn():
         locks = db.rowcount("maintenance.prune_locks")
+        # retention_on_delete = 0: deleted nodes lose their placement records
+        # here, which makes them volatile for the sweep on the next line
+        db.rowcount("maintenance.prune_deleted_edges", {"volume": volume})
         nodes = db.rowcount("maintenance.prune_nodes", {"volume": volume})
     return PruneReport(nodes_pruned=nodes, locks_pruned=locks)
 
@@ -1542,6 +1686,7 @@ def prune_content(db: Db, volume: VolumeId | None = None) -> ContentPruneReport:
     """
     with db.txn():
         versions = db.rowcount("maintenance.prune_content_versions", {"volume": volume})
+        db.rowcount("maintenance.prune_content_commits", {"volume": volume})
         chunks = db.rowcount("maintenance.prune_content_chunks")
     return ContentPruneReport(versions_pruned=versions, chunks_pruned=chunks)
 
@@ -1568,9 +1713,15 @@ def verify(db: Db, mount: MountId, *, deep: bool = False) -> VerifyReport:
         per_node.setdefault((r["node_id"], r["version"]), []).append(r)
 
     seen_chunks: set[str] = set()
-    for (node, version), refs in per_node.items():
+    for (node, version), all_refs in per_node.items():
+        # one row with a NULL chunk_index = a committed version with no
+        # manifest row at all (legitimate only when it has zero chunks)
+        refs = [r for r in all_refs if r["chunk_index"] is not None]
         idxs = [r["chunk_index"] for r in refs]
-        if idxs != [*range(len(idxs))]:
+        chunks = all_refs[0]["chunks"]
+        if chunks is None:
+            problems.append(f"no-commit-record node={node} v={version}")
+        elif idxs != [*range(chunks)]:
             problems.append(f"gap node={node} v={version} indexes={idxs}")
         total = 0
         for r in refs:
@@ -1579,9 +1730,10 @@ def verify(db: Db, mount: MountId, *, deep: bool = False) -> VerifyReport:
                 continue
             total += r["chunk_length"]
             seen_chunks.add(r["chunk_hash"])
-        if total != refs[0]["size"]:
+        if total != all_refs[0]["size"]:
             problems.append(
-                f"size-mismatch node={node} manifest={refs[0]['size']} chunks={total}"
+                f"size-mismatch node={node} manifest={all_refs[0]['size']} "
+                f"chunks={total}"
             )
 
     if deep:
@@ -1617,6 +1769,8 @@ __all__ = [
     "create_volume",
     "change_pin",
     "list_volumes",
+    "set_default_retention",
+    "set_retention_on_delete",
     "mount",
     "unmount",
     "renew_mount",
@@ -1632,12 +1786,15 @@ __all__ = [
     "create_entry",
     "write_all",
     "write_range",
+    "write_ranges",
     "truncate",
     "rename",
     "set_metadata",
     "set_mtime",
     "move",
     "remove",
+    "purge",
+    "purge_by_id",
     "remove_recursive",
     "copy",
     "pack",

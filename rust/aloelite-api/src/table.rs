@@ -34,6 +34,14 @@ pub const OPS: &[Op] = &[
         args: &["volume", "old_pin", "new_pin"],
     },
     Op {
+        name: "set_default_retention",
+        args: &["volume", "keep"],
+    },
+    Op {
+        name: "set_retention_on_delete",
+        args: &["volume", "keep"],
+    },
+    Op {
         name: "list_volumes",
         args: &[],
     },
@@ -47,6 +55,7 @@ pub const OPS: &[Op] = &[
             "access",
             "principal",
             "allow_overlap",
+            "holder",
         ],
     },
     Op {
@@ -68,11 +77,11 @@ pub const OPS: &[Op] = &[
     // -- structural --------------------------------------------------------
     Op {
         name: "create_container",
-        args: &["mount", "path"],
+        args: &["mount", "path", "uid", "gid", "mode"],
     },
     Op {
         name: "create_entry",
-        args: &["mount", "path", "data"],
+        args: &["mount", "path", "data", "uid", "gid", "mode"],
     },
     Op {
         name: "write_all",
@@ -91,12 +100,16 @@ pub const OPS: &[Op] = &[
         args: &["mount", "path", "offset", "data"],
     },
     Op {
+        name: "write_ranges",
+        args: &["mount", "path", "ranges"],
+    },
+    Op {
         name: "link",
         args: &["mount", "from", "to"],
     },
     Op {
         name: "create_special",
-        args: &["mount", "path", "type", "data"],
+        args: &["mount", "path", "type", "data", "uid", "gid", "mode"],
     },
     Op {
         name: "set_owner",
@@ -149,6 +162,14 @@ pub const OPS: &[Op] = &[
     Op {
         name: "remove",
         args: &["mount", "path"],
+    },
+    Op {
+        name: "purge",
+        args: &["mount", "path"],
+    },
+    Op {
+        name: "purge_by_id",
+        args: &["mount", "node"],
     },
     Op {
         name: "remove_recursive",

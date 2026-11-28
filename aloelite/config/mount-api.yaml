@@ -67,7 +67,9 @@ enums:
 # ----------------------------------------------------------------------------
 records:
   VolumeInfo:
-    { id: VolumeId, name: "string?", root: "NodeId?", api_version: int, created_at: Timestamp }
+    { id: VolumeId, name: "string?", root: "NodeId?", api_version: int, created_at: Timestamp,
+      retention: "int?", retention_on_delete: int,
+      note: "retention is the volume's default keep-last-N (CV-6r1), null when it has none. retention_on_delete is what a prune keeps of a deleted entry: -1 everything, 0 nothing, N its last N versions; 1 unless set." }
   NodeInfo:
     { id: NodeId, type: NodeType, name: string, created_at: Timestamp,
       modified_at: Timestamp, volume: "VolumeId?", size: "int?",
@@ -82,7 +84,8 @@ records:
   MountInfo:
     { id: MountId, volume: VolumeId, mount_point: NodeId, mount_path: Path,
       state: MountState, expires_at: "Timestamp?", created_at: Timestamp,
-      note: "mount_path is the mount point's volume-absolute path, recomputed on read" }
+      holder: "string?",
+      note: "mount_path is the mount point's volume-absolute path, recomputed on read; holder as mount was given it" }
   LockInfo:
     { id: LockId, mount: MountId, node: NodeId, expires_at: "Timestamp?" }
   Anomaly:
@@ -91,7 +94,7 @@ records:
     { nodes_pruned: int, locks_pruned: int }
   ContentPruneReport:
     { versions_pruned: int, chunks_pruned: int,
-      note: "CV-7: superseded/aborted manifest versions dropped, and pool chunks reclaimed because no retained version referenced them" }
+      note: "CV-7: versions_pruned counts the manifest rows dropped -- those of superseded versions that no retained version still reads, and those of aborted writes. A version records only the chunks it changes (CV-4r1), so dropping one can leave rows behind and count less than its length. chunks_pruned counts pool chunks reclaimed because no surviving row referenced them" }
   VerifyReport:
     { entries_checked: int, chunks_checked: int, problems: [string],
       note: "empty problems = clean; the returns type of maintenance.verify" }
@@ -159,13 +162,37 @@ operations:
       flags:   { mutates: true, atomic: true, locks: false }
       raises:  [not_found, encryption_required, bad_key]
       note:    "PIN rotation: unwrap K_v with old K_u, re-wrap under new K_u (fresh N_wrap). K_v immutable; EncryptionRequired on 'none', BadKey on wrong old pin. Live mounts unaffected."
+    set_default_retention:
+      params:  { fs: FsHandle, volume: VolumeId, keep: "int?" }
+      returns: void
+      flags:   { mutates: true, atomic: true, locks: false }
+      raises:  [not_found]
+      note: >
+        CV-6r1: the volume's default content-retention policy. An entry with
+        no policy of its own (set_retention) keeps its last `keep` versions,
+        the committed one counted first; keep must be at least 1. null clears
+        the default, and such entries keep every version again. An entry's
+        own policy always wins. Nothing is removed until the next
+        prune_content.
+    set_retention_on_delete:
+      params:  { fs: FsHandle, volume: VolumeId, keep: int }
+      returns: void
+      flags:   { mutates: true, atomic: true, locks: false }
+      raises:  [not_found]
+      note: >
+        What a prune keeps of a DELETED entry, one with no active placement
+        left, whatever the entry's own policy was: -1 everything, 0 nothing,
+        N its last N versions. A new volume has 1: the bytes the entry had
+        when it was deleted, and none of its history. With 0 the next prune
+        removes the node itself and nothing of it is recoverable. remove
+        never destroys anything by itself under any setting; purge does.
     list_volumes:
       params:  { fs: FsHandle }
       returns: [VolumeInfo]
     mount:
       params:  { fs: FsHandle, volume: VolumeId, at: "Path?", ttl_ms: "int?",
                  pin: "bytes?", access: "string?", principal: "string?",
-                 allow_overlap: "bool?" }
+                 allow_overlap: "bool?", holder: "string?" }
       returns: MountId
       flags:   { mutates: true, atomic: true, locks: false }
       raises:  [not_found, mount_conflict, bad_key, encryption_required]
@@ -185,7 +212,17 @@ operations:
         cipher is connection-scoped every later operation re-checks it
         against its volume: mounting a second volume replaces the cipher,
         so a stale mount on the first now fails with encryption_required
-        rather than reading ciphertext as plaintext.
+        rather than reading ciphertext as plaintext. Era 4: holder names the
+        process holding the mount; the engine stores it and never reads it.
+        Both FUSE daemons write `linux boot=<boot_id> pidns=<pid namespace
+        inode> pid=<pid> start=<starttime> host=<hostname>` (boot_id from
+        /proc/sys/kernel/random/boot_id, the namespace from /proc/self/ns/pid,
+        starttime field 22 of /proc/<pid>/stat), and before mounting each
+        unmounts every mount on the volume whose holder has the same boot and
+        pid namespace as itself and is provably gone: kill(pid, 0) fails with
+        ESRCH, or the pid now belongs to a process with another starttime. A
+        holder they cannot judge (another host, boot or namespace, or none)
+        is left to its lease.
     unmount:
       params:  { mount: MountId }
       returns: void
@@ -209,15 +246,22 @@ operations:
   # --- structural (path-first, all atomic + mutating) ----------------------
   structural:
     create_container:
-      params:  { mount: MountId, path: Path }
+      params:  { mount: MountId, path: Path, uid: "int?", gid: "int?", mode: "int?" }
       returns: NodeId
       flags:   { mutates: true, atomic: true, locks: false, addr: path }
       raises:  [not_found, not_a_container, nameless, mount_invalid]
+      note: >
+        uid/gid/mode, when given, are recorded on the new node in the same
+        transaction as the create (NODE-4), so it is never visible without
+        its owner; null leaves a column null, which hosts read as their
+        process defaults. mode is masked to 07777. A FUSE daemon passes the
+        caller's ids here.
     create_entry:
-      params:  { mount: MountId, path: Path, data: "Bytes?" }
+      params:  { mount: MountId, path: Path, data: "Bytes?", uid: "int?", gid: "int?", mode: "int?" }
       returns: NodeId
       flags:   { mutates: true, atomic: true, locks: false, addr: path }
       raises:  [not_found, not_a_container, nameless, mount_invalid]
+      note:    "uid/gid/mode as for create_container"
     write_all:
       params:  { mount: MountId, path: Path, data: Bytes }
       returns: void
@@ -230,9 +274,9 @@ operations:
       flags:   { mutates: true, atomic: true, locks: true, addr: path }
       raises:  [not_found, not_an_entry, lock_held, mount_invalid]
       note: >
-        atomically append and return the new size. One new version per call;
-        the prior version's full leading chunks are carried BY REFERENCE and
-        only the partial tail is rebuilt (CV-1/CV-4).
+        atomically append and return the new size. One new version per call,
+        which records only the rebuilt partial tail and the new chunks; the
+        full leading chunks stay with the prior version (CV-1/CV-4r1).
     truncate:
       params:  { mount: MountId, path: Path, size: int }
       returns: void
@@ -251,6 +295,19 @@ operations:
         in-place overwrite of [offset, offset+len), zero-filling any gap past
         EOF; returns the new size. Chunk alignment is preserved (an overwrite
         never shifts bytes), so untouched chunks either side carry by reference.
+    write_ranges:
+      params:  { mount: MountId, path: Path, ranges: "list[{offset: int, data: Bytes}]" }
+      returns: int
+      flags:   { mutates: true, atomic: true, locks: true, addr: path }
+      raises:  [not_found, not_an_entry, lock_held, mount_invalid]
+      note: >
+        several write_range overwrites landed as ONE commit and ONE new
+        content version, as if applied in order (later ranges win where they
+        overlap); returns the new size. Only chunks a range touches, plus the
+        prior EOF chunk and any zero-filled gap when the entry grows, are
+        rebuilt; every other chunk carries by reference. An empty list, or
+        ranges with no bytes, leaves the entry untouched. This is what a POSIX
+        frontend's fsync maps to: one durability point, one version.
     link:
       params:  { mount: MountId, "from": Path, to: Path }
       returns: void
@@ -263,7 +320,7 @@ operations:
         own name). Containers refused -- PI-1 keeps the container graph a
         tree. nlink is the derived count of active placements.
     create_special:
-      params:  { mount: MountId, path: Path, type: NodeType, data: bytes }
+      params:  { mount: MountId, path: Path, type: NodeType, data: bytes, uid: "int?", gid: "int?", mode: "int?" }
       returns: NodeId
       flags:   { mutates: true, atomic: true, locks: false, addr: path }
       raises:  [not_found, nameless, unsupported, mount_invalid]
@@ -271,7 +328,7 @@ operations:
         create a symlink (data = target bytes), fifo, or socket leaf (era 2,
         D-3). container/entry are refused -- use create_container /
         create_entry. fifo/socket carry an empty content row; the kernel owns
-        their rendezvous semantics.
+        their rendezvous semantics. uid/gid/mode as for create_container.
     set_owner:
       params:  { mount: MountId, path: Path, uid: "int?", gid: "int?", mode: "int?" }
       returns: void
@@ -371,6 +428,21 @@ operations:
         detach a leaf or empty container: archive active edge; node becomes
         detached, not yet purged (OP-5). Refuses a non-empty container with
         not_empty.
+    purge:
+      params:  { mount: MountId, path: Path }
+      returns: void
+      flags:   { mutates: true, atomic: true, locks: true, addr: path }
+      raises:  [not_found, not_empty, lock_held, volume_mismatch, unsupported, mount_invalid]
+      note: >
+        remove, then destroy: the node and all of its content are gone when
+        this returns, whatever the volume's retention_on_delete says. Takes
+        what remove takes and refuses what it refuses. A node still reachable
+        through another placement (a hardlink) only loses this one, as with
+        remove. purge_by_id names the node itself, which is how an entry
+        that is already deleted is destroyed; on a node still placed it
+        detaches every placement first, it raises volume_mismatch for a node
+        of another volume, and unsupported for a volume root. Pool chunks
+        are reclaimed by the next prune_content (CV-7).
     remove_recursive:
       params:  { mount: MountId, path: Path }
       returns: void
@@ -555,7 +627,7 @@ operations:
       params:  { fs: FsHandle, volume: "VolumeId?" }
       returns: PruneReport
       flags:   { mutates: true, atomic: true }
-      note:    "lazy sweep: volatile nodes (PI-3) + invalid locks (ACC-10)"
+      note:    "lazy sweep: volatile nodes (PI-3) + invalid locks (ACC-10), and the deleted nodes of a volume whose retention_on_delete is 0"
     prune_content:
       params:  { fs: FsHandle, volume: "VolumeId?" }
       returns: ContentPruneReport
@@ -563,7 +635,9 @@ operations:
       note: >
         CV-7 companion to prune: drop superseded/aborted manifest versions
         beyond each entry's retention policy, then reclaim pool chunks no
-        retained version still references.
+        retained version still references. The policy in force is the
+        entry's own, else its volume's default, else keep everything; for a
+        deleted entry it is the volume's retention_on_delete.
     verify:
       params:  { fs: FsHandle, mount: MountId, deep: "bool = false" }
       returns: VerifyReport
@@ -583,7 +657,7 @@ id_variants:
     reaching hidden same-name siblings (NODE-5) and for callers that already
     hold a resolved id. Same returns, same raises minus not_found-by-path.
   applies_to:
-    [stat, list, read_all, move, copy, rename, remove, remove_recursive,
+    [stat, list, read_all, move, copy, rename, remove, purge, remove_recursive,
      pack, unpack, open_read, open_write]
   # path_of is deliberately absent: it is already id-addressed (flags.addr: id),
   # taking a NodeId and returning the Path. There is no path-first form of it to

@@ -813,17 +813,9 @@ def _committed(db, nid):
 
 
 def _chunk_lengths(db, nid):
-    return [
-        r[0]
-        for r in db.connection.execute(
-            "SELECT cc.length FROM content_version cv "
-            "JOIN content_chunk cc ON cc.chunk_hash=cv.chunk_hash "
-            "WHERE cv.content_id=? "
-            "AND cv.version=(SELECT version FROM content WHERE node_id=?) "
-            "ORDER BY cv.chunk_index",
-            (nid, nid),
-        ).fetchall()
-    ]
+    pool = db.connection.execute("SELECT chunk_hash, length FROM content_chunk")
+    lengths = dict(pool.fetchall())
+    return [lengths[h] for h in _hashes(db, nid, _committed(db, nid))]
 
 
 def _pool_count(db):
@@ -882,13 +874,35 @@ def test_shared_chunk_immutability(db, chunky):
 
 
 def _hashes(db, nid, version):
+    """The chunk at every position of `version`, resolved through the delta
+    manifest by hand (CV-4r1): the latest row at or below the version, for
+    each position inside the version's chunk count."""
+    c = db.connection
+    row = c.execute(
+        "SELECT chunks FROM content_commit WHERE content_id=? AND version=?",
+        (nid, version),
+    ).fetchone()
+    out = []
+    for i in range(row[0] if row else 0):
+        out.append(
+            c.execute(
+                "SELECT chunk_hash FROM content_version WHERE content_id=? "
+                "AND chunk_index=? AND version<=? ORDER BY version DESC LIMIT 1",
+                (nid, i, version),
+            ).fetchone()[0]
+        )
+    return out
+
+
+def _rows(db, nid, version):
+    """The positions `version` itself wrote a manifest row for."""
     return [
         r[0]
         for r in db.connection.execute(
-            "SELECT chunk_hash FROM content_version WHERE content_id=? AND version=? "
-            "ORDER BY chunk_index",
+            "SELECT chunk_index FROM content_version WHERE content_id=? "
+            "AND version=? ORDER BY chunk_index",
             (nid, version),
-        ).fetchall()
+        )
     ]
 
 
@@ -904,6 +918,7 @@ def test_write_range_midfile_carries_prefix_and_suffix(db, chunky):
     h1, h2 = _hashes(db, nid, v1), _hashes(db, nid, v2)
     assert h2[0] == h1[0] and h2[2:] == h1[2:]  # prefix + suffix by reference
     assert h2[1] != h1[1]  # only the window re-chunked
+    assert _rows(db, nid, v2) == [1]  # and only it got a manifest row
     assert _pool_count(db) == pool_before + 1  # one new pool row
 
 
@@ -997,7 +1012,8 @@ def test_crash_atomicity_stage_without_swap(db, chunky):
     committed_before = _committed(db, nid)
     vol = ops.mount_info(db, chunky).volume
 
-    v = db.alloc_version(nid)
+    v = db.alloc_staging(nid)
+    assert v > 1 << 62  # nowhere near a number a commit will take
     with db.txn():
         db.stage_chunks(nid, v, vol, b"NEWDATA!")  # staged, NOT committed
 
@@ -1271,6 +1287,212 @@ def test_read_handle_does_not_serve_a_superseded_version(db, mount):
         assert r.read(-1) == b"B" * 100
 
 
+# --------------------------------------------------------------------------
+# Volume retention settings (CV-6r1), retention on delete, purge
+# --------------------------------------------------------------------------
+def _versions(db, nid):
+    return [
+        r[0]
+        for r in db.connection.execute(
+            "SELECT version FROM content_commit WHERE content_id=? ORDER BY version",
+            (nid,),
+        )
+    ]
+
+
+def _node_exists(db, nid):
+    return bool(
+        db.connection.execute(
+            "SELECT count(*) FROM node WHERE node_id=?", (nid,)
+        ).fetchone()[0]
+    )
+
+
+def _vol(db, mount):
+    return ops.mount_info(db, mount).volume
+
+
+def _rewrite(db, mount, path, times):
+    for i in range(times):
+        ops.write_all(db, mount, path, bytes([65 + i]) * 4)
+
+
+def test_volume_default_retention_governs_entries_without_their_own(db, chunky):
+    vol = _vol(db, chunky)
+    ops.create_entry(db, chunky, "/plain", b"0000")
+    ops.create_entry(db, chunky, "/own", b"0000")
+    ops.set_retention(db, chunky, "/own", 3)
+    _rewrite(db, chunky, "/plain", 5)
+    _rewrite(db, chunky, "/own", 5)
+    plain, own = _nid(db, chunky, "/plain"), _nid(db, chunky, "/own")
+
+    # no default: an entry without a policy keeps everything, as before
+    ops.prune_content(db)
+    assert _versions(db, plain) == [1, 2, 3, 4, 5, 6]
+    assert _versions(db, own) == [4, 5, 6]
+
+    # with one, it applies to the entry that has none and not to the other
+    ops.set_default_retention(db, vol, 1)
+    info = next(v for v in ops.list_volumes(db) if v.id == vol)
+    assert (info.retention, info.retention_on_delete) == (1, 1)
+    ops.prune_content(db)
+    assert _versions(db, plain) == [6]
+    assert _versions(db, own) == [4, 5, 6]
+    assert ops.read_all(db, chunky, "/plain") == b"EEEE"
+
+    # cleared, history accumulates again
+    ops.set_default_retention(db, vol, None)
+    _rewrite(db, chunky, "/plain", 2)
+    ops.prune_content(db)
+    assert _versions(db, plain) == [6, 7, 8]
+
+
+def test_no_policy_removes_current_content(db, chunky):
+    # keep-0 on a placed entry is floored at the committed version: no policy
+    # may be read as permission to delete what the file holds now.
+    ops.create_entry(db, chunky, "/f", b"0000")
+    _rewrite(db, chunky, "/f", 2)
+    ops.set_retention(db, chunky, "/f", 0)
+    ops.prune_content(db)
+    assert _versions(db, _nid(db, chunky, "/f")) == [3]
+    assert ops.read_all(db, chunky, "/f") == b"BBBB"
+
+
+def test_volume_retention_settings_validate(db, chunky):
+    vol = _vol(db, chunky)
+    with pytest.raises(ValueError):
+        ops.set_default_retention(db, vol, 0)
+    with pytest.raises(ValueError):
+        ops.set_retention_on_delete(db, vol, -2)
+    with pytest.raises(errors.NotFound):
+        ops.set_default_retention(db, "no-such-volume", 1)
+    with pytest.raises(errors.NotFound):
+        ops.set_retention_on_delete(db, "no-such-volume", 0)
+
+
+@pytest.mark.parametrize(
+    "setting, kept",
+    [(None, [6]), (1, [6]), (3, [4, 5, 6]), (-1, [1, 2, 3, 4, 5, 6])],
+)
+def test_retention_on_delete_decides_what_a_deleted_entry_keeps(
+    db, chunky, setting, kept
+):
+    """None is a volume nobody configured: the default is 1, a recycle bin.
+    The entry's own keep-everything policy stops applying once it is deleted."""
+    vol = _vol(db, chunky)
+    if setting is not None:
+        ops.set_retention_on_delete(db, vol, setting)
+    ops.create_entry(db, chunky, "/f", b"0000")
+    _rewrite(db, chunky, "/f", 5)
+    nid = _nid(db, chunky, "/f")
+    ops.remove(db, chunky, "/f")
+    assert _versions(db, nid) == [1, 2, 3, 4, 5, 6]  # remove destroys nothing
+    ops.prune(db)
+    ops.prune_content(db)
+    assert _versions(db, nid) == kept
+    assert _node_exists(db, nid)  # still in the graveyard, recoverable
+
+
+def test_retention_on_delete_zero_purges_deleted_nodes_at_prune(db, chunky):
+    vol = _vol(db, chunky)
+    ops.set_retention_on_delete(db, vol, 0)
+    ops.create_entry(db, chunky, "/gone", b"0000")
+    ops.create_entry(db, chunky, "/stays", b"1111")
+    ops.create_container(db, chunky, "/d")
+    ops.create_container(db, chunky, "/d/sub")
+    ops.create_entry(db, chunky, "/d/sub/deep", b"2222")
+    ops.link(db, chunky, "/stays", "/alias")
+    gone, deep = _nid(db, chunky, "/gone"), _nid(db, chunky, "/d/sub/deep")
+    d, stays = _nid(db, chunky, "/d"), _nid(db, chunky, "/stays")
+
+    ops.remove(db, chunky, "/gone")
+    ops.remove_recursive(db, chunky, "/d")
+    ops.remove(db, chunky, "/alias")  # one of two placements: not a delete
+    assert _node_exists(db, gone)  # until a prune, remove destroyed nothing
+
+    report = ops.prune(db, vol)
+    assert report.nodes_pruned == 4  # /gone, /d, /d/sub, /d/sub/deep
+    assert not any(_node_exists(db, n) for n in (gone, deep, d))
+    assert _node_exists(db, stays)
+    assert ops.read_all(db, chunky, "/stays") == b"1111"
+    assert ops.prune_content(db, vol).chunks_pruned == 2
+    assert ops.health_check(db) == []
+
+
+def test_retention_on_delete_zero_spares_a_node_another_mount_holds_open(db, chunky):
+    vol = _vol(db, chunky)
+    ops.set_retention_on_delete(db, vol, 0)
+    ops.create_entry(db, chunky, "/f", b"0000")
+    nid = _nid(db, chunky, "/f")
+    lock = ops.lock(db, chunky, "/f")
+    ops.remove(db, chunky, "/f")  # the holder may unlink its own open file
+    ops.prune(db, vol)
+    assert _node_exists(db, nid)
+    ops.unlock(db, chunky, lock.id)
+    ops.prune(db, vol)
+    assert not _node_exists(db, nid)
+
+
+def test_purge_destroys_now_whatever_the_volume_keeps(db, chunky):
+    vol = _vol(db, chunky)
+    ops.set_retention_on_delete(db, vol, -1)
+    ops.create_entry(db, chunky, "/f", b"0000")
+    _rewrite(db, chunky, "/f", 3)
+    nid = _nid(db, chunky, "/f")
+    ops.purge(db, chunky, "/f")
+    assert not ops.exists(db, chunky, "/f")
+    assert not _node_exists(db, nid) and _versions(db, nid) == []
+    assert ops.prune_content(db, vol).chunks_pruned == 4  # CV-7 reclaims the pool
+    assert ops.health_check(db) == []
+
+
+def test_purge_refuses_what_remove_refuses_and_keeps_a_hardlinked_file(db, chunky):
+    ops.create_container(db, chunky, "/d")
+    ops.create_entry(db, chunky, "/d/f", b"0000")
+    with pytest.raises(errors.NotEmpty):
+        ops.purge(db, chunky, "/d")
+    with pytest.raises(errors.NotFound):
+        ops.purge(db, chunky, "/nope")
+    ops.link(db, chunky, "/d/f", "/alias")
+    nid = _nid(db, chunky, "/d/f")
+    ops.purge(db, chunky, "/d/f")  # one placement of two: only a remove
+    assert _node_exists(db, nid)
+    assert ops.read_all(db, chunky, "/alias") == b"0000"
+    ops.purge(db, chunky, "/alias")  # the last one: gone
+    assert not _node_exists(db, nid)
+    ops.purge(db, chunky, "/d")  # empty now
+    assert not ops.exists(db, chunky, "/d")
+
+
+def test_purge_by_id_reaches_an_entry_that_is_already_deleted(db, chunky):
+    vol = _vol(db, chunky)
+    ops.set_retention_on_delete(db, vol, -1)
+    ops.create_entry(db, chunky, "/f", b"0000")
+    nid = _nid(db, chunky, "/f")
+    ops.remove(db, chunky, "/f")
+    ops.prune(db)
+    assert _node_exists(db, nid)  # the graveyard: no path leads here
+    ops.purge_by_id(db, chunky, nid)
+    assert not _node_exists(db, nid)
+    with pytest.raises(errors.NotFound):
+        ops.purge_by_id(db, chunky, nid)
+
+    # a placed node loses every placement; a root and a foreign node are refused
+    ops.create_entry(db, chunky, "/g", b"1111")
+    ops.link(db, chunky, "/g", "/g2")
+    gid = _nid(db, chunky, "/g")
+    ops.purge_by_id(db, chunky, gid)
+    assert not ops.exists(db, chunky, "/g") and not ops.exists(db, chunky, "/g2")
+    root = next(v for v in ops.list_volumes(db) if v.id == vol).root
+    with pytest.raises(errors.Unsupported):
+        ops.purge_by_id(db, chunky, root)
+    other = ops.create_volume(db, "other")
+    om = ops.mount(db, other.id, "/", ttl_ms=60_000)
+    ops.create_entry(db, om, "/theirs", b"x")
+    with pytest.raises(errors.VolumeMismatch):
+        ops.purge_by_id(db, chunky, _nid(db, om, "/theirs"))
+
+
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -1284,3 +1506,129 @@ def test_read_handle_does_not_serve_a_superseded_version(db, mount):
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+
+# --------------------------------------------------------------------------
+# Delta manifests (CV-4r1)
+# --------------------------------------------------------------------------
+def test_delta_versions_write_only_changed_positions(db, chunky):
+    ops.create_entry(db, chunky, "/f", b"aaaabbbbccccdd")  # 4 positions
+    nid = _nid(db, chunky, "/f")
+    assert _rows(db, nid, 1) == [0, 1, 2, 3]
+    ops.append(db, chunky, "/f", b"EEEE")  # rebuilds the short tail, adds one
+    assert _rows(db, nid, 2) == [3, 4]
+    ops.truncate(db, chunky, "/f", 8)  # aligned shrink: no row at all
+    assert _rows(db, nid, 3) == []
+    assert ops.read_all(db, chunky, "/f") == b"aaaabbbb"
+    ops.truncate(db, chunky, "/f", 6)  # into a chunk: the boundary chunk
+    assert _rows(db, nid, 4) == [1]
+    with ops.open_write(db, chunky, "/f", ops.WriteMode.APPEND) as w:
+        w.write(b"XXXXXXYY")  # 6 + 8 = 14 bytes
+    assert _rows(db, nid, 5) == [1, 2, 3]
+    assert ops.read_all(db, chunky, "/f") == b"aaaabbXXXXXXYY"
+    assert ops.verify(db, chunky).problems == []
+
+
+def test_delta_shrink_then_grow_never_resurfaces_old_bytes(db, chunky):
+    ops.create_entry(db, chunky, "/f", b"aaaabbbbccccdddd")
+    ops.truncate(db, chunky, "/f", 4)
+    ops.truncate(db, chunky, "/f", 16)
+    assert ops.read_all(db, chunky, "/f") == b"aaaa" + bytes(12)
+    ops.truncate(db, chunky, "/f", 4)
+    assert ops.write_range(db, chunky, "/f", 13, b"Z") == 14
+    assert ops.read_all(db, chunky, "/f") == b"aaaa" + bytes(9) + b"Z"
+    ops.truncate(db, chunky, "/f", 4)
+    ops.append(db, chunky, "/f", b"12345")
+    assert ops.read_all(db, chunky, "/f") == b"aaaa12345"
+
+
+def test_delta_prune_keeps_what_the_floor_still_reads(db, chunky):
+    ops.create_entry(db, chunky, "/f", b"aaaabbbbccccdddd")  # v1
+    nid = _nid(db, chunky, "/f")
+    ops.write_range(db, chunky, "/f", 4, b"BBBB")  # v2: position 1
+    ops.write_range(db, chunky, "/f", 4, b"bbBB")  # v3: position 1 again
+    ops.truncate(db, chunky, "/f", 12)  # v4: no rows
+    want = {v: _hashes(db, nid, v) for v in (3, 4)}
+    ops.set_retention(db, chunky, "/f", 2)  # keeps v4 and v3
+    report = ops.prune_content(db)
+    assert _versions(db, nid) == [3, 4]
+    # v1's and v2's rows at position 1 are shadowed by v3's. Everything else
+    # of v1 is still read by v3, the floor, which is four chunks long.
+    assert report.versions_pruned == 2
+    assert _rows(db, nid, 1) == [0, 2, 3] and _rows(db, nid, 2) == []
+    assert {v: _hashes(db, nid, v) for v in (3, 4)} == want
+    assert ops.prune_content(db).versions_pruned == 0  # a second pass is a no-op
+    ops.set_retention(db, chunky, "/f", 1)  # the floor moves up to v4
+    assert ops.prune_content(db).versions_pruned == 1  # position 3: past v4's end
+    assert _versions(db, nid) == [4]
+    assert _rows(db, nid, 1) == [0, 2] and _rows(db, nid, 3) == [1]
+    assert ops.read_all(db, chunky, "/f") == b"aaaabbBBcccc"
+    assert ops.verify(db, chunky).problems == []
+
+
+def test_delta_abandoned_stream_is_never_inherited(db, chunky):
+    ops.create_entry(db, chunky, "/f", b"aaaabbbbcccc")
+    nid = _nid(db, chunky, "/f")
+    w = ops.open_write(db, chunky, "/f")
+    w.write(b"XXXXYYYYZZZZ")  # three full chunks staged
+    staged = db.connection.execute(
+        "SELECT min(version) FROM content_version WHERE content_id=? AND version>1",
+        (nid,),
+    ).fetchone()[0]
+    assert staged > 1 << 62
+    w.abort()
+    ops.write_range(db, chunky, "/f", 0, b"N")  # v2 touches position 0 only
+    assert ops.read_all(db, chunky, "/f") == b"Naaabbbbcccc"
+    ops.prune_content(db)
+    assert _rows(db, nid, staged) == []
+    assert ops.read_all(db, chunky, "/f") == b"Naaabbbbcccc"
+
+
+def test_delta_append_stream_pins_its_prefix_when_the_base_moves(db, chunky):
+    ops.create_entry(db, chunky, "/f", b"aaaabbbbcc")
+    w = ops.open_write(db, chunky, "/f", ops.WriteMode.APPEND)
+    w.write(b"DDEEEE")
+    ops.write_all(db, chunky, "/f", b"zzzzzzzzzzzzzzzzzzzz")  # same mount, mid-stream
+    w.close()
+    assert ops.read_all(db, chunky, "/f") == b"aaaabbbbccDDEEEE"
+    assert ops.verify(db, chunky).problems == []
+
+
+def test_delta_random_writes_match_a_plain_buffer(db, chunky):
+    import random
+
+    rng = random.Random(11)
+    ref = bytearray(b"seed")
+    ops.create_entry(db, chunky, "/f", bytes(ref))
+    for step in range(400):
+        op = rng.choice(["range"] * 3 + ["append", "truncate", "all", "stream"])
+        if op == "range":
+            off = rng.randrange(0, len(ref) + 6)
+            data = bytes(rng.randrange(1, 256) for _ in range(rng.randrange(1, 11)))
+            if off + len(data) > len(ref):
+                ref.extend(bytes(off + len(data) - len(ref)))
+            ref[off : off + len(data)] = data
+            ops.write_range(db, chunky, "/f", off, data)
+        elif op == "append":
+            data = bytes(rng.randrange(1, 256) for _ in range(rng.randrange(1, 11)))
+            ref.extend(data)
+            ops.append(db, chunky, "/f", data)
+        elif op == "truncate":
+            size = rng.randrange(0, len(ref) + 9)
+            ref[:] = ref[:size] + bytes(max(0, size - len(ref)))
+            ops.truncate(db, chunky, "/f", size)
+        elif op == "all":
+            ref[:] = bytes(rng.randrange(1, 256) for _ in range(rng.randrange(0, 30)))
+            ops.write_all(db, chunky, "/f", bytes(ref))
+        else:
+            data = bytes(rng.randrange(1, 256) for _ in range(rng.randrange(0, 14)))
+            mode = rng.choice([ops.WriteMode.APPEND, ops.WriteMode.TRUNCATE])
+            with ops.open_write(db, chunky, "/f", mode) as w:
+                w.write(data)
+            ref[:] = (ref if mode is ops.WriteMode.APPEND else b"") + data
+        assert ops.read_all(db, chunky, "/f") == bytes(ref), (step, op)
+        if step % 7 == 0:
+            ops.set_retention(db, chunky, "/f", rng.choice([None, 1, 1, 2, 3]))
+            ops.prune_content(db)
+            assert ops.read_all(db, chunky, "/f") == bytes(ref), (step, "prune")
+            assert ops.verify(db, chunky).problems == [], step

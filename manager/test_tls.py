@@ -194,6 +194,18 @@ def test_webdav_on_a_public_address_without_tls_is_refused(monkeypatch):
     assert exc.value.code == 2
 
 
+def test_sign_in_on_a_public_address_without_tls_is_refused(monkeypatch):
+    """The same guard for the same reason: a password at each sign-in and a
+    session cookie on every request after it."""
+    with pytest.raises(SystemExit) as exc:
+        entry._tls_context("0.0.0.0", users=True)
+    assert exc.value.code == 2
+    assert entry._tls_context("127.0.0.1", users=True) is None
+    assert entry._tls_context("0.0.0.0", users=False) is None
+    monkeypatch.setenv("ALOELITE_INSECURE", "1")
+    assert entry._tls_context("0.0.0.0", users=True) is None
+
+
 def test_loopback_webdav_without_tls_is_allowed(monkeypatch):
     monkeypatch.setenv("ALOELITE_WEBDAV", "1")
     assert entry._tls_context("127.0.0.1") is None

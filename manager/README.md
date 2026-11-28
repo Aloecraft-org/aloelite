@@ -1,4 +1,4 @@
-# manager — the volume manager, in three bounded pieces
+# manager — the drive manager, in three bounded pieces
 
 The manager grew from "a web page over the engine" into a product with
 distinct parts. This layout names them, because the boundaries are the
@@ -10,7 +10,13 @@ reimplements versus what it inherits verbatim**.
 manager/
   api-spec.yaml the HTTP contract, as data — the port's checklist
   api.py        the reference implementation of that contract
-  ui/           the HTML manager  — INHERITED verbatim (asset bundle)
+  config.py     the host's settings, each declared once
+  users.py      accounts, password hashes and sessions (sign-in)
+  events.py     the history of what was done, and by whom
+  statedb.py    the manager's own database (drive-manager.db), never a drive
+  httprange.py  entity tags and byte ranges, shared by api.py and dav.py
+  ui-spec.yaml  the web UI's spec, held to the page by test_ui_spec.py
+  ui/           the Drive Manager web UI — INHERITED verbatim (asset bundle)
   engine/       the Python-engine adapters — REPLACED per language
   errors.py     shared error vocabulary (api <-> engine)
   web.py        entrypoint: dev/standalone server (aloelite-web)
@@ -34,7 +40,8 @@ spec entry, or a spec entry for a route that no longer exists), so the
 contract cannot quietly rot. `doc/api_testing.md` documents exercising the
 surface by hand.
 
-**`ui/` — the HTML manager.** Templates plus vendored static assets
+**`ui/` — the Drive Manager web UI.** `ui-spec.yaml` describes the page and
+`test_ui_spec.py` holds the two to each other. Templates plus vendored static assets
 (Bootstrap, Alpine, marked, Prism, signature_pad — see
 `ui/static/VENDOR.md` for the no-build-step rationale). Deliberately
 language-agnostic: no Python beyond `ui/__init__.py` exposing

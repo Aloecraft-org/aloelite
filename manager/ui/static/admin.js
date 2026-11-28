@@ -9,31 +9,46 @@
 function app() {
   return {
     apiBase: '',   // empty = same origin; set to 'http://localhost:8080' for cross-origin dev
-    fss: [],       // filesystems, each with .volumes
+    fss: [],       // drives (the API's "filesystems"), each with .volumes
     log: [],
     loading: false,
     apiOk: false,
 
     showCreate: false,
-    newName: '', newEnc: false, newPin: '', newPin2: '', newFsId: '', newShowTarget: false,
+    newName: '', newEnc: false, newPin: '', newPin2: '', newFsId: '',
     createErr: '', creating: false,
 
     mountTarget: null,
     mountPin: '', mountPath: '', mountErr: '', mounting: false,
 
-    unlockTarget: null, unlockPin: '', unlockErr: '', unlocking: false,
+    // The PIN prompt lives in the page, where the files will be: expNeedPin
+    // says the open volume (expVol) is waiting for its PIN.
+    attachPin: '', attachErr: '', attaching: false,
 
     delTarget: null,
 
     expVol: null, expPath: '/', expEntries: [], expErr: '', expBusy: false,
+    expNeedPin: false,
     expDropHover: false,
+    // selection: entry names in the open folder. Exactly one selected entry
+    // is what the details column shows.
+    expSel: [],
+    // 'list' | 'grid', remembered per browser
+    expView: 'list',
+    // grid/details thumbnails for volumes that need the session header:
+    // path -> blob: URL ('' while loading or when not worth fetching)
+    _thumbs: {},
+    _THUMB_CAP: 4 * 1024 * 1024,
     // listing view state: filter text, sort column, sort direction (1 | -1)
     expQuery: '', expSort: 'name', expDir: 1,
     expUploads: [],
     toasts: [],
     pvName: '', pvUrl: '', pvKind: '', pvDoc: '', pvErr: '',
+    // the entry being previewed, and whether its media already fell back
+    // from streaming to a blob (pvMediaError)
+    _pvEntry: null, _pvFellBack: false,
     preflightWarnings: [],
-    _autoAttached: false,
+    _reopened: false,
     askTitle: '', askValue: '', askBtn: 'OK', askHint: '', _askResolve: null,
     cfTitle: '', cfBody: '', cfYes: 'OK', cfNo: 'Cancel', cfDanger: false, _cfResolve: null,
 
@@ -44,6 +59,30 @@ function app() {
     edView: 'edit', edLang: '',
     // paste bin: newest-first entries of the volume's /pastes folder
     pbText: '', pbEntries: [], pbBusy: false, pbErr: '',
+    // sign-in. usersOn: the host turned it on. me: who this browser is signed
+    // in as. needSignIn: it is on and nobody is, so only the sign-in pane shows.
+    usersOn: false, me: null, needSignIn: false, _started: false,
+    siName: '', siPass: '', siErr: '', siBusy: false,
+    // which page fills the main area: 'files' (the explorer), 'users' or
+    // 'events'. A page is a name here, a <section> in admin.html, and a place
+    // in _applyHash's pattern.
+    page: 'files',
+    users: [], usersErr: '', usersBusy: false,
+    // events: one page of the server's history, newest first. evBefore is
+    // the cursor this page was asked with (null: the newest page) and
+    // evTrail the cursors of the pages before it, which is how "Newer" goes
+    // back without the server counting rows. evNext asks for the next page.
+    events: [], evKinds: {}, evKind: '', evVolume: '',
+    evBefore: null, evTrail: [], evNext: null, evBusy: false, evErr: '',
+    nuName: '', nuPass: '', nuAdmin: false,
+    pwName: '', pwOwn: false, pwCur: '', pwNew: '', pwErr: '', pwBusy: false,
+    // utility bar (top bar): which mode its one input is in. A mode is an
+    // entry here plus a menu item and an input in admin.html.
+    utilMode: 'filter',
+    utilModes: {
+      filter: { label: 'Filter this folder', icon: '&#128269;' },
+      paste: { label: 'Paste bin', icon: '&#128203;' },
+    },
     // sketch pad
     skDir: '/', skBusy: false, skErr: '', skBg: 'grid', skSize: 3,
     skColor: '#212529',
@@ -114,13 +153,10 @@ function app() {
     },
 
     async init() {
-      for (const [id, sel] of [['askModal', '#askModal input'],
-                               ['unlockModal', '#unlockModal input']]) {
-        document.getElementById(id).addEventListener('shown.bs.modal', () => {
-          const i = document.querySelector(sel);
-          if (i) { i.focus(); if (i.select) i.select(); }
-        });
-      }
+      document.getElementById('askModal').addEventListener('shown.bs.modal', () => {
+        const i = document.querySelector('#askModal input');
+        if (i) { i.focus(); if (i.select) i.select(); }
+      });
       document.getElementById('askModal').addEventListener('hidden.bs.modal', () => {
         const r = this._askResolve; this._askResolve = null;
         const v = this._askOut ?? null; this._askOut = null;
@@ -146,13 +182,175 @@ function app() {
       // animating in; see skOpen.
       document.getElementById('skModal').addEventListener('shown.bs.modal',
         () => this._skInit());
+      try { this.expView = localStorage.getItem('aloe_view') === 'grid' ? 'grid' : 'list'; } catch {}
+      try { if (localStorage.getItem('aloe_util') === 'paste') this.utilMode = 'paste'; } catch {}
+      await this.loadSession();
+      if (!this.needSignIn) await this._start();
+      // reopen showCreate watcher so Alpine show/hide still works alongside BS modals
+      this.$watch('showCreate', v => v ? this._modal('createModal').show() : this._modal('createModal').hide());
+    },
+
+    // Everything that needs the API to answer: run at load, and again after
+    // a sign-in.
+    async _start() {
       await this.refresh();
+      if (!this._started) {
+        this._started = true;
+        // The open folder is in the URL, so reload, back/forward and
+        // bookmarks all land where the user was.
+        window.addEventListener('hashchange', () => { if (!this.needSignIn) this._applyHash(); });
+      }
+      this._applyHash();
+      if (!this.expVol && this.page === 'files') this._railShowIfPhone();
       try {
         const h = await this.api('GET', '/health');
         if (h.ok) this.preflightWarnings = h.data.warnings || [];
       } catch {}
-      // reopen showCreate watcher so Alpine show/hide still works alongside BS modals
-      this.$watch('showCreate', v => v ? this._modal('createModal').show() : this._modal('createModal').hide());
+    },
+
+    // -- sign-in ------------------------------------------------------------
+    async loadSession() {
+      try {
+        const r = await this.api('GET', '/session');
+        if (r.ok) {
+          this.usersOn = !!r.data.users; this.me = r.data.user;
+          this.needSignIn = this.usersOn && !this.me;
+        }
+      } catch { /* refresh() reports an unreachable API */ }
+    },
+
+    async signIn() {
+      this.siBusy = true; this.siErr = '';
+      try {
+        const r = await this.api('POST', '/session', { username: this.siName, password: this.siPass });
+        if (r.ok) {
+          this.me = r.data.user; this.usersOn = true; this.needSignIn = false;
+          this.siPass = '';
+          await this._start();
+        } else {
+          this.siErr = r.data?.error || `Could not sign in (${r.status}).`;
+        }
+      } catch { this.siErr = 'Could not reach API.'; }
+      this.siBusy = false;
+    },
+
+    async signOut() {
+      try { await this.api('DELETE', '/session'); } catch {}
+      this._signedOut();
+    },
+
+    // Nobody is signed in any more (signed out here, or the session ended):
+    // forget what was on the page and show the sign-in pane.
+    _signedOut() {
+      if (!this.usersOn) return;
+      this.me = null; this.needSignIn = true;
+      this.fss = []; this.users = []; this.events = []; this.page = 'files';
+      this.expVol = null; this.expEntries = []; this.expSel = []; this.expNeedPin = false;
+      this._railHide();
+      this.$nextTick(() => document.querySelector('#signInPane input')?.focus());
+    },
+
+    // -- pages other than the explorer --------------------------------------
+    showPage(page) {
+      if (page === 'users' && !this.me?.admin) page = 'files';
+      this.page = page;
+      this._railHide();
+      this._syncHash();
+      if (page === 'users') this.loadUsers();
+      if (page === 'events') this.loadEvents();
+    },
+
+    // -- events -------------------------------------------------------------
+    // where: 'first' (the newest page; also after a filter change), 'older',
+    // 'newer', or 'same' (ask for this page again).
+    async loadEvents(where = 'first') {
+      let before = null, trail = [];
+      if (where === 'older') { before = this.evNext; trail = [...this.evTrail, this.evBefore]; }
+      else if (where === 'newer') {
+        before = this.evTrail[this.evTrail.length - 1] ?? null;
+        trail = this.evTrail.slice(0, -1);
+      } else if (where === 'same') { before = this.evBefore; trail = this.evTrail; }
+      const q = new URLSearchParams();
+      if (before != null) q.set('before', before);
+      if (this.evKind) q.set('kind', this.evKind);
+      if (this.evVolume) q.set('volume', this.evVolume);
+      const qs = q.toString();
+      this.evBusy = true; this.evErr = '';
+      try {
+        const r = await this.api('GET', '/events' + (qs ? '?' + qs : ''));
+        if (r.ok) {
+          this.events = r.data.events; this.evNext = r.data.next;
+          this.evKinds = r.data.kinds; this.evBefore = before; this.evTrail = trail;
+        } else this.evErr = r.data?.error || `Could not load events (${r.status}).`;
+      } catch { this.evErr = 'Could not reach API.'; }
+      this.evBusy = false;
+    },
+
+    // every volume, for the Events filter: "drive / volume" when the names differ
+    get evVolumes() {
+      return this.fss.flatMap(f => f.volumes.map(v => ({
+        id: v.id,
+        label: f.display_name === v.name ? v.name : `${f.display_name} / ${v.name}`,
+      })));
+    },
+
+    // a volume's own history, from its menu
+    eventsFor(v) {
+      this.evVolume = v.id; this.evKind = '';
+      if (this.page === 'events') this.loadEvents(); else this.showPage('events');
+    },
+
+    async loadUsers() {
+      this.usersErr = '';
+      const r = await this.api('GET', '/users');
+      if (r.ok) this.users = r.data;
+      else this.usersErr = r.data?.error || `Could not load users (${r.status}).`;
+    },
+
+    async userAdd() {
+      this.usersBusy = true; this.usersErr = '';
+      const r = await this.api('POST', '/users',
+        { username: this.nuName, password: this.nuPass, admin: this.nuAdmin });
+      this.usersBusy = false;
+      if (r.ok) {
+        this.toast(`Added ${r.data.name}`);
+        this.nuName = ''; this.nuPass = ''; this.nuAdmin = false;
+        await this.loadUsers();
+      } else this.usersErr = r.data?.error || `Could not add the user (${r.status}).`;
+    },
+
+    async userSetAdmin(u, admin) {
+      const r = await this.api('PATCH', `/users/${encodeURIComponent(u.name)}`, { admin });
+      if (!r.ok) this.toast(r.data?.error || 'Could not change the role', false);
+      await this.loadUsers();
+    },
+
+    async userRemove(u) {
+      if (!await this.confirm(`Remove ${u.name}?`,
+        `${u.name} is signed out everywhere and can no longer sign in.`, 'Remove', true)) return;
+      const r = await this.api('DELETE', `/users/${encodeURIComponent(u.name)}`);
+      if (!r.ok) this.toast(r.data?.error || 'Could not remove the user', false);
+      else this.toast(`Removed ${u.name}`);
+      await this.loadUsers();
+    },
+
+    pwOpen(name) {
+      this.pwName = name; this.pwOwn = name === this.me?.name;
+      this.pwCur = ''; this.pwNew = ''; this.pwErr = '';
+      this._modal('pwModal').show();
+    },
+
+    async pwSave() {
+      this.pwBusy = true; this.pwErr = '';
+      const body = { password: this.pwNew };
+      if (this.pwOwn) body.current_password = this.pwCur;
+      const r = await this.api('PATCH', `/users/${encodeURIComponent(this.pwName)}`, body);
+      this.pwBusy = false;
+      if (r.ok) {
+        this._modal('pwModal').hide();
+        this.toast(this.pwOwn ? 'Password changed' : `Password set for ${this.pwName}`);
+        this.pwCur = ''; this.pwNew = '';
+      } else this.pwErr = r.data?.error || `Could not save (${r.status}).`;
     },
 
     addLog(msg) {
@@ -175,6 +373,8 @@ function app() {
       const r = await fetch(this.apiBase + path, opts);
       const ct = r.headers.get('content-type') || '';
       const data = ct.includes('application/json') ? await r.json() : null;
+      // the session ended under us (expired, or signed out in another tab)
+      if (r.status === 401 && data?.error === 'sign in required') this._signedOut();
       return { ok: r.ok, status: r.status, data };
     },
 
@@ -201,6 +401,12 @@ function app() {
               _busy: false,
             })),
           }));
+          // the records above are new objects: re-point the open volume at
+          // its fresh one, or close the explorer if the volume is gone
+          if (this.expVol) {
+            this.expVol = this._vol(this.expVol.id);
+            if (!this.expVol) this.closeExplorer();
+          }
         }
       } catch { this.apiOk = false; }
       this.loading = false;
@@ -224,74 +430,103 @@ function app() {
         this.addLog(`Created "${this.newName.trim()}"`);
         this._modal('createModal').hide();
         this.newName = ''; this.newEnc = false; this.newPin = ''; this.newPin2 = '';
-        this.newFsId = ''; this.newShowTarget = false;
+        this.newFsId = '';
         await this.refresh();
         if (m.ok) {
           const v = this._vol(vid);
           if (v) this.openExplorer(v);
+        } else if (this.newEnc) {
+          const v = this._vol(vid);
+          if (v) this._askPin(v);
         } else {
-          this.addLog(`Unlock after create failed: ${m.data?.error}`);
+          this.addLog(`Attach after create failed: ${m.data?.error}`);
         }
       } catch { this.createErr = 'Could not reach API.'; }
       this.creating = false;
     },
 
-    // -- Open / Lock (the simple path) -------------------------------------
-    async openVol(v) {
-      if (v.mounted) {
-        if (!this.attachedFor(v)) {
-          // "open elsewhere": this browser has no session -- the way in is
-          // the PIN, straight to the modal, no explorer flash
-          this.unlockTarget = v; this.unlockPin = ''; this.unlockErr = '';
-          this._modal('unlockModal').show();
-          return;
-        }
-        this.openExplorer(v); return;
-      }
-      if (v.encrypted) {
-        this.unlockTarget = v; this.unlockPin = ''; this.unlockErr = '';
-        this._modal('unlockModal').show();
-        return;
-      }
+    // -- Attach / Detach (the simple path) ----------------------------------
+    // Attach is this browser's connection to a volume: an engine mount of its
+    // own. Opening a volume attaches it; an encrypted one asks for the PIN.
+    // `path` is where to land inside the volume (the URL hash supplies it on
+    // a reload or a bookmark).
+    async openVol(v, path = '/') {
+      this._reopened = false;  // a user-initiated open gets one fresh retry
+      // Encrypted and not attached by THIS browser (nobody has it, or it is
+      // "in use" elsewhere): the way in is the PIN, asked for in the page.
+      if (v.encrypted && !this.attachedFor(v)) { this._askPin(v, path); return; }
+      if (v.mounted) { this.openExplorer(v, path); return; }
       v._busy = true;
       const r = await this.api('POST', `/volumes/${v.id}/mount`, { mode: 'direct' });
       v._busy = false;
-      if (r.ok) { await this.refresh(); const nv = this._vol(v.id); if (nv) this.openExplorer(nv); }
-      else this.addLog(`Open "${v.name}" failed: ${r.data?.error}`);
-    },
-
-    async doUnlock() {
-      const v = this.unlockTarget;
-      if (!v) return;
-      this.unlocking = true; this.unlockErr = '';
-      const r = await this.api('POST', `/volumes/${v.id}/mount`,
-        { mode: 'direct', pin: this.unlockPin });
-      this.unlocking = false;
-      if (r.ok) {
-        if (r.data?.token) this._setTok(v.id, r.data.token);
-        this._modal('unlockModal').hide();
-        this.unlockPin = '';
-        await this.refresh();
-        const nv = this._vol(v.id);
-        if (nv) this.openExplorer(nv);
-      } else {
-        this.unlockErr = r.data?.error || 'Unlock failed.';
+      if (r.ok) { await this.refresh(); const nv = this._vol(v.id); if (nv) this.openExplorer(nv, path); }
+      else {
+        this.addLog(`Attach "${v.name}" failed: ${r.data?.error}`);
+        this.toast(`Could not attach ${v.name}: ${r.data?.error || r.status}`, false);
       }
     },
 
-    async lockVol(v) {
+    _askPin(v, path = '/') {
+      this.expVol = v; this.expPath = path || '/'; this.expEntries = [];
+      this.expSel = []; this.expErr = '';
+      this.expNeedPin = true; this.attachPin = ''; this.attachErr = '';
+      this._railHide();
+      this._syncHash();
+      this.$nextTick(() => document.querySelector('#attachPane input')?.focus());
+    },
+
+    async doAttach() {
+      const v = this.expVol;
+      if (!v || !this.attachPin) return;
+      this.attaching = true; this.attachErr = '';
+      const r = await this.api('POST', `/volumes/${v.id}/mount`,
+        { mode: 'direct', pin: this.attachPin });
+      this.attaching = false;
+      if (r.ok) {
+        if (r.data?.token) this._setTok(v.id, r.data.token);
+        this.attachPin = '';
+        const path = this.expPath;
+        await this.refresh();
+        const nv = this._vol(v.id);
+        if (nv) this.openExplorer(nv, path);
+      } else {
+        this.attachErr = r.data?.error || 'Could not attach.';
+      }
+    },
+
+    async detachVol(v) {
       v._busy = true;
       const r = await this.api('DELETE', `/volumes/${v.id}/mount`);
       v._busy = false;
-      if (r.ok) { this._clearTok(v.id); this.addLog(`Locked "${v.name}"`); await this.refresh(); }
-      else this.addLog(`Lock "${v.name}" failed: ${r.data?.error}`);
+      if (r.ok) {
+        this._clearTok(v.id); this.addLog(`${v.frontend === 'fuse' ? 'Unmounted' : 'Detached'} "${v.name}"`);
+        if (this.expVol?.id === v.id) this.closeExplorer();
+        await this.refresh();
+      }
+      else this.addLog(`Detach "${v.name}" failed: ${r.data?.error}`);
     },
 
-    // -- filesystem actions -------------------------------------------------
+    // -- drive actions ------------------------------------------------------
+    // A drive is one aloelite file; the API calls it a filesystem.
     addVolume(f) { this.newFsId = f.id; this.showCreate = true; },
 
+    // "+ New > New volume": into the drive being looked at, when there is one.
+    newVolume() {
+      const cur = this.expVol && this.fss.find(f => f.volumes.some(v => v.id === this.expVol.id));
+      this.newFsId = cur ? cur.id : '';
+      this.showCreate = true;
+    },
+
+    // -- the rail as a drawer (phone) ---------------------------------------
+    // From md up the rail is a plain column and these do nothing visible.
+    _rail() { return bootstrap.Offcanvas.getOrCreateInstance(document.getElementById('rail')); },
+    _railHide() { this._rail().hide(); },
+    _railShowIfPhone() {
+      if (window.matchMedia('(max-width: 767.98px)').matches) this._rail().show();
+    },
+
     async renameFs(f) {
-      const name = await this.ask('Rename file', f.display_name, 'Rename');
+      const name = await this.ask('Rename drive', f.display_name, 'Rename');
       if (!name || name === f.display_name) return;
       const r = await this.api('PATCH', `/filesystems/${f.id}`, { display_name: name });
       if (!r.ok) this.addLog(`Rename failed: ${r.data?.error}`);
@@ -410,28 +645,66 @@ function app() {
     },
 
     // -- file explorer ------------------------------------------------------
-    openExplorer(v) {
-      this.expVol = v; this.expPath = '/'; this.expEntries = []; this.expErr = '';
-      this.expQuery = '';
-      this._autoAttached = false;  // one auto-attach attempt per open
-      this._modal('expModal').show();
+    openExplorer(v, path = '/') {
+      this.expVol = v; this.expPath = path || '/'; this.expEntries = []; this.expErr = '';
+      this.expQuery = ''; this.expSel = []; this.expNeedPin = false;
+      this._dropThumbs();
+      this._railHide();
+      this._syncHash();
       this.loadFiles();
     },
 
-    // Cookie mode, encrypted volume: unlocked server-side, but THIS browser
-    // has no session -- attaching means proving the PIN. Close the explorer
-    // FULLY before raising the PIN modal (bootstrap hide is async; showing
-    // during the transition stacks an empty explorer over the PIN field).
-    // Plain volumes never 401, so no silent-attach path is needed.
-    attachVol(v) {
-      this.unlockTarget = v; this.unlockPin = ''; this.unlockErr = '';
-      const el = document.getElementById('expModal');
-      el.addEventListener(
-        'hidden.bs.modal',
-        () => this._modal('unlockModal').show(),
-        { once: true },
-      );
-      this._modal('expModal').hide();
+    closeExplorer() {
+      this.expVol = null; this.expPath = '/'; this.expEntries = []; this.expErr = '';
+      this.expQuery = ''; this.expSel = []; this.expNeedPin = false;
+      this._dropThumbs();
+      this._syncHash();
+      this._railShowIfPhone();  // nothing open: the drawer is the way forward
+    },
+
+    // A volume is open AND this browser may use it: the file actions are live.
+    get expReady() { return !!this.expVol && !this.expNeedPin; },
+    // ...and its folder is what the page shows: the utility bar acts on that
+    // folder, so it rests while Users or Events is in its place.
+    get utilReady() { return this.expReady && this.page === 'files'; },
+
+    // -- the open folder, in the URL: #/v/<volume id>/<path> ----------------
+    _hash() {
+      if (this.page !== 'files') return '#/' + this.page;
+      if (!this.expVol) return '';
+      const segs = this.expPath.split('/').filter(Boolean).map(encodeURIComponent);
+      return '#/v/' + this.expVol.id + (segs.length ? '/' + segs.join('/') : '');
+    },
+
+    _syncHash() {
+      const h = this._hash();
+      if ((location.hash || '') === h) return;
+      if (h) location.hash = h;
+      // clearing: drop the fragment without leaving a bare '#' behind
+      else history.pushState(null, '', location.pathname + location.search);
+    },
+
+    // The hash changed under us (back/forward, a pasted link, first load):
+    // make the page agree with it. Our own _syncHash writes land here too and
+    // fall through as "already there".
+    _applyHash() {
+      const pg = (location.hash || '').match(/^#\/(users|events)$/);
+      if (pg) { if (this.page !== pg[1]) this.showPage(pg[1]); return; }
+      this.page = 'files';
+      const m = (location.hash || '').match(/^#\/v\/([^/]+)(\/.*)?$/);
+      if (!m) { if (this.expVol) this.closeExplorer(); return; }
+      let path = '/';
+      try {
+        path = '/' + (m[2] || '').split('/').filter(Boolean).map(decodeURIComponent).join('/');
+      } catch { /* malformed escape: land at the root */ }
+      const v = this._vol(m[1]);
+      if (!v) { this.closeExplorer(); return; }
+      if (this.expVol?.id === v.id) {
+        if (this.expPath !== path) { this.expPath = path; this.expQuery = ''; this.expSel = [];
+                                     if (this.expReady) this.loadFiles(); }
+        return;
+      }
+      this.openVol(v, path);
     },
 
     expJoin(name) {
@@ -446,7 +719,128 @@ function app() {
       return out;
     },
 
-    navTo(p) { this.expPath = p || '/'; this.expQuery = ''; this.loadFiles(); },
+    navTo(p) {
+      this.expPath = p || '/'; this.expQuery = ''; this.expSel = [];
+      this._dropThumbs();
+      this._syncHash();
+      this.loadFiles();
+    },
+
+    setView(m) {
+      this.expView = m;
+      try { localStorage.setItem('aloe_view', m); } catch {}
+    },
+
+    // Open an entry the way its name link does: into a folder, or a preview.
+    expOpen(e) {
+      if (e.type === 'dir') this.navTo(this.expJoin(e.name));
+      else if (this.canPreview(e.name)) this.expPreview(e);
+    },
+
+    // -- selection -----------------------------------------------------------
+    isSel(e) { return this.expSel.includes(e.name); },
+    selToggle(e) {
+      this.expSel = this.isSel(e) ? this.expSel.filter(n => n !== e.name)
+                                  : [...this.expSel, e.name];
+    },
+    selEntries() { return this.expEntries.filter(e => this.expSel.includes(e.name)); },
+    selAll() {
+      const rows = this.expRows();
+      return rows.length > 0 && rows.every(e => this.expSel.includes(e.name));
+    },
+    selToggleAll(on) { this.expSel = on ? this.expRows().map(e => e.name) : []; },
+    // Escape clears the selection -- unless a modal is up, whose Escape it is.
+    selEscape() {
+      if (this.expSel.length && !document.querySelector('.modal.show')) this.expSel = [];
+    },
+    // A click on the row itself (not on a link, button, menu or checkbox)
+    // selects just that entry; clicking the only selected entry clears it.
+    rowClick(ev, e) {
+      if (ev.target.closest('a, button, input, label, .dropdown-menu')) return;
+      this.expSel = (this.expSel.length === 1 && this.isSel(e)) ? [] : [e.name];
+    },
+    get expDetail() {
+      if (this.expSel.length !== 1) return null;
+      return this.expEntries.find(e => e.name === this.expSel[0]) || null;
+    },
+
+    async selDelete() {
+      const sel = this.selEntries();
+      if (!sel.length) return;
+      const what = sel.length === 1 ? sel[0].name : `${sel.length} items`;
+      const ok = await this.confirm('Delete?',
+        `${what}${sel.some(e => e.type === 'dir') ? ', and everything inside any folder,' : ''} ` +
+        'will be removed. This cannot be undone.', 'Delete', true);
+      if (!ok) return;
+      let failed = 0;
+      for (const e of sel) {
+        const r = await this.api('DELETE',
+          `/volumes/${this.expVol.id}/files?path=${encodeURIComponent(this.expJoin(e.name))}`);
+        if (!r.ok) failed++;
+      }
+      if (failed) this.toast(`${failed} of ${sel.length} could not be deleted`, false);
+      else this.toast(`Deleted ${what}`);
+      this.expSel = [];
+      this.loadFiles();
+    },
+
+    // One request per file: there is no route that bundles several.
+    async selDownload() {
+      for (const e of this.selEntries()) if (e.type === 'file') await this.expDownload(e);
+    },
+
+    async selMove() {
+      const sel = this.selEntries();
+      if (!sel.length) return;
+      const dir = await this.ask(`Move ${sel.length === 1 ? sel[0].name : sel.length + ' items'} to folder`,
+        this.expPath, 'Move',
+        'Absolute path of a folder inside this volume, e.g. /reports/2026. It must already exist.');
+      if (!dir) return;
+      const base = dir === '/' ? '' : dir.replace(/\/+$/, '');
+      if ((base || '/') === this.expPath) return;
+      let failed = 0;
+      for (const e of sel) {
+        const r = await this.api('POST', `/volumes/${this.expVol.id}/files/transfer`,
+          { op: 'move', src: this.expJoin(e.name), dst: base + '/' + e.name });
+        if (!r.ok) failed++;
+      }
+      if (failed) this.toast(`${failed} of ${sel.length} could not be moved`, false);
+      else this.toast(`Moved to ${base || '/'}`);
+      this.expSel = [];
+      this.loadFiles();
+    },
+
+    // -- thumbnails ----------------------------------------------------------
+    // An <img> cannot send the session header. Without a token the inline
+    // download URL is the thumbnail; with one, the image is fetched once and
+    // shown from a blob: URL, and only below _THUMB_CAP so a folder of large
+    // photos does not pull itself into memory.
+    thumbUrl(e) {
+      if (!e || e.type !== 'file' || !this._RE_IMG.test(e.name) || !this.expVol) return '';
+      if (!this._tok(this.expVol.id)) return this._fileUrl(this.expPath, e.name, true);
+      const key = this.expJoin(e.name);
+      if (key in this._thumbs) return this._thumbs[key];
+      this._thumbs[key] = '';
+      if ((e.size || 0) <= this._THUMB_CAP) {
+        const vid = this.expVol.id;
+        fetch(this._fileUrl(this.expPath, e.name, true), { headers: this._authHeaders(vid) })
+          .then(r => r.ok ? r.blob() : null)
+          .then(b => {
+            if (!b) return;
+            const url = URL.createObjectURL(b);
+            // the folder may have changed while this was in flight
+            if (this.expVol?.id === vid && key in this._thumbs) this._thumbs[key] = url;
+            else URL.revokeObjectURL(url);
+          })
+          .catch(() => {});
+      }
+      return '';
+    },
+
+    _dropThumbs() {
+      for (const u of Object.values(this._thumbs)) if (u) URL.revokeObjectURL(u);
+      this._thumbs = {};
+    },
 
     // -- listing view: filter + sort applied over the loaded folder ----------
     expSortBy(k) {
@@ -501,32 +895,35 @@ function app() {
       try {
         const r = await this.api('GET',
           `/volumes/${this.expVol.id}/files?path=${encodeURIComponent(this.expPath)}`);
-        if (r.ok) this.expEntries = r.data.slice();  // expRows() filters + sorts
+        if (r.ok) {
+          this.expEntries = r.data.slice();  // expRows() filters + sorts
+          // keep the selection across a reload, minus anything that is gone
+          const have = new Set(this.expEntries.map(e => e.name));
+          this.expSel = this.expSel.filter(n => have.has(n));
+        }
         else if (r.status === 401) {
-          // Unlocked (encrypted) volume, but this browser holds no session:
-          // route to the PIN modal once. The guard flag stops a failed
-          // attach from looping through here forever.
-          this.expEntries = [];
-          this._clearTok(this.expVol.id);  // token is stale or absent
-          if (!this._autoAttached) {
-            this._autoAttached = true;
-            this.expBusy = false;
-            this.attachVol(this.expVol);
-            return;
-          }
-          this.expErr = 'This browser has no session for this volume — unlock it.';
+          // Unlocked (encrypted) volume, but this browser holds no session,
+          // or the token it holds is stale: ask for the PIN in place.
+          this._clearTok(this.expVol.id);
+          this.expBusy = false;
+          this._askPin(this.expVol, this.expPath);
+          return;
         }
         else if (r.status === 409) {
-          // Session gone (e.g. manager restarted): route back into Open.
+          // Session gone (e.g. manager restarted): route back into Open, once.
           this.expEntries = [];
-          this._modal('expModal').hide();
-          await this.refresh();
-          const v = this._vol(this.expVol.id);
-          if (v) this.openVol(v);
+          if (this._reopened) this.expErr = r.data?.error || 'Volume is not mounted.';
+          else {
+            const id = this.expVol.id, path = this.expPath;
+            await this.refresh();
+            const v = this._vol(id);
+            if (v) { await this.openVol(v, path); this._reopened = true; }
+            return;
+          }
         }
         else { this.expEntries = []; this.expErr = r.data?.error || 'Failed to list files.'; }
       } catch { this.expErr = 'Could not reach API.'; }
-      this.expBusy = false;
+      finally { this.expBusy = false; }
     },
 
     async expMkdir() {
@@ -653,24 +1050,34 @@ function app() {
       }
 
       const url = this._fileUrl(this.expPath, e.name, true);
-      // Media ALWAYS goes through a blob, even on an unencrypted volume: the
-      // download endpoint sends no Accept-Ranges, so a <video> pointed at it
-      // cannot seek. A blob: URL is wholly in memory, so the browser serves
-      // its own ranges and the scrubber works -- at the cost of holding the
-      // file in RAM, hence the size guard in the caller.
-      const mustBlob = kind === 'audio' || kind === 'video' || !!this._tok(this.expVol.id);
-      if (mustBlob) {
-        if (!await this._pvSizeOk(e, kind)) return;
-        try {
-          const r = await fetch(url, { headers: this._authHeaders(this.expVol.id) });
-          if (!r.ok) { this.toast('Preview failed', false); return; }
-          this.pvUrl = URL.createObjectURL(await r.blob());
-        } catch { this.toast('Preview failed', false); return; }
+      const media = kind === 'audio' || kind === 'video';
+      // Media plays straight from the download route: it answers byte
+      // ranges, so the browser fetches what it plays and seeks without the
+      // file ever being held in memory. A media element cannot send the
+      // session header, so on an encrypted volume it rides the session
+      // cookie; pvMediaError falls back to a blob if that cookie is gone.
+      // Everything else on an encrypted volume is fetched with the header
+      // and shown from a blob.
+      this._pvEntry = e; this._pvFellBack = false;
+      if (!media && this._tok(this.expVol.id)) {
+        if (!await this._pvBlob(e, kind, url)) return;
       } else {
         this.pvUrl = url;
       }
       this.pvKind = kind;
       this._modal('pvModal').show();
+    },
+
+    // Load a file whole and point the preview at it. False when the person
+    // declined a large file or the fetch failed.
+    async _pvBlob(e, kind, url) {
+      if (!await this._pvSizeOk(e, kind)) return false;
+      try {
+        const r = await fetch(url, { headers: this._authHeaders(this.expVol.id) });
+        if (!r.ok) { this.toast('Preview failed', false); return false; }
+        this.pvUrl = URL.createObjectURL(await r.blob());
+        return true;
+      } catch { this.toast('Preview failed', false); return false; }
     },
 
     // Previewing pulls the whole file into memory; warn before doing that to
@@ -683,7 +1090,16 @@ function app() {
         'file into the browser.', 'Preview anyway');
     },
 
-    pvMediaError() {
+    async pvMediaError() {
+      // Streaming failed before a blob was tried. On an encrypted volume the
+      // likeliest cause is a missing session cookie (this browser still holds
+      // the token, which only a fetch can send), so load the file whole, once.
+      const e = this._pvEntry;
+      if (e && !this._pvFellBack && this.pvUrl && !this.pvUrl.startsWith('blob:')
+          && this.expVol && this._tok(this.expVol.id)) {
+        this._pvFellBack = true;
+        if (await this._pvBlob(e, this.pvKind, this._fileUrl(this.expPath, e.name, true))) return;
+      }
       this.pvErr = `${this.pvName} could not be decoded by this browser. ` +
         'Download it to play locally.';
     },
@@ -1116,9 +1532,18 @@ function app() {
       this._modal('skModal').hide();
     },
 
+    // -- utility bar ---------------------------------------------------------
+    setUtil(mode) {
+      this.utilMode = mode;
+      try { localStorage.setItem('aloe_util', mode); } catch {}
+      const id = mode === 'paste' ? 'utilPaste' : 'expFilter';
+      this.$nextTick(() => document.getElementById(id)?.focus());
+    },
+
     // -- paste bin (phone <-> desktop text drop; lives in /pastes) ----------
-    async openPastes() {
-      this.pbErr = ''; this.pbText = '';
+    // keepText: opened from the utility bar, whose input shares pbText.
+    async openPastes(keepText = false) {
+      this.pbErr = ''; if (!keepText) this.pbText = '';
       this._modal('pbModal').show();
       await this.pbRefresh();
     },
@@ -1163,10 +1588,13 @@ function app() {
         if (!r.ok) {
           const d = await r.json().catch(() => null);
           this.pbErr = d?.error || `save failed (${r.status})`;
+          // saved from the utility bar, the dialog that shows pbErr is closed
+          if (!document.getElementById('pbModal').classList.contains('show')) this.toast(this.pbErr, false);
         } else {
           this.pbText = '';
-          this.toast('Paste saved');
-          await this.pbRefresh();
+          this.toast('Paste saved to /pastes');
+          if (document.getElementById('pbModal').classList.contains('show')) await this.pbRefresh();
+          if (this.expPath === '/pastes') await this.loadFiles();
         }
       } catch { this.pbErr = 'Could not reach API.'; }
       this.pbBusy = false;
@@ -1221,9 +1649,9 @@ function app() {
         if (String.fromCharCode(...head) === magic) {
           // both outcomes are legitimate, so name them on the buttons rather
           // than making the user decode OK/Cancel
-          const imp = await this.confirm('That looks like an aloelite file',
-            `"${file.name}" is an aloelite filesystem. Import it as its own ` +
-            'filesystem, or store it as an ordinary file inside this volume?',
+          const imp = await this.confirm('That looks like a drive',
+            `"${file.name}" is an aloelite drive. Import it as its own ` +
+            'drive, or store it as an ordinary file inside this volume?',
             'Import it', false, 'Store as a file');
           if (imp) { await this._importFile(file); return; }
         }
@@ -1319,5 +1747,17 @@ function app() {
     },
 
     fmtTimeFull(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ''; },
+
+    // For a history: the time of day always, and the date unless it is today.
+    fmtWhen(ts) {
+      if (!ts) return '';
+      const d = new Date(ts * 1000), now = new Date();
+      const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      if (d.toDateString() === now.toDateString()) return time;
+      const date = d.toLocaleDateString([], d.getFullYear() === now.getFullYear()
+        ? { month: 'short', day: 'numeric' }
+        : { year: 'numeric', month: 'short', day: 'numeric' });
+      return `${date}, ${time}`;
+    },
   };
 }

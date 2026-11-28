@@ -12,7 +12,7 @@ migration rather than a compatible change.
 
 ## [0.5.0] - unreleased (prerelease)
 
-`v0.5.0` &middot; schema era `3`
+`v0.5.0` &middot; schema era `5`
 
 **The Mount API dispatch is a crate of its own.** `aloelite-wasm` held
 the only copy of the table that maps the spec's operation names onto
@@ -28,6 +28,92 @@ host path the manifest grants.
 
 ### Added
 
+- **The drive manager keeps a history of events, with an Events
+  page.** Signing in and out, adding and removing users, a changed
+  password or admin role, and a drive or volume being created,
+  imported, renamed, downloaded, attached, detached, mounted,
+  unmounted or deleted are each recorded with the signed-in user's
+  name, in the manager's own `drive-manager.db`. An event keeps the
+  volume's and the drive's name as it was, so the history still reads
+  after a rename or a delete. `GET /events` returns it newest first, a
+  page at a time (`before`, `limit`), filtered by `kind`, `volume`,
+  `drive` or `user`; the Events page in the web UI shows it with a
+  kind and a volume filter, and a volume's menu opens that volume's
+  own history. Every signed-in user may read it. Changes to single
+  files are not recorded, and neither is anything done through a FUSE
+  mount, WebDAV or S3. Repeated failed sign-ins are recorded once per
+  pause and only for an account that exists, so someone who is not
+  signed in cannot fill the history. It keeps the newest 100000
+  events (`events.keep`, `ALOELITE_EVENTS_KEEP`). A new kind of event
+  is one line in `manager/events.py` and one call where it happens.
+- **The drive manager has users and sign-in, off until the host names
+  an admin.** A settings file (`drive-manager.yaml` in the data
+  directory, or `aloelite-web --config PATH`) or the `ALOELITE_ADMIN_*`
+  environment variables name the admin and its password;
+  `aloelite-web --hash-password` prints the hash to put there. With an
+  admin configured, the web UI shows a sign-in pane and every JSON
+  route answers `401 {"error": "sign in required"}` without a session,
+  except the page, `/health` and the `/session` routes. The admin adds
+  and removes users, sets passwords and grants the admin role on a
+  Users page (`/users` routes); a user changes their own password
+  with the current one. Every signed-in user may use every volume, and
+  an encrypted volume still asks each browser for its PIN. A direct
+  attach records the username as the engine mount's principal, and
+  "Who is attached" lists it. Passwords are stored as scrypt hashes
+  and sessions as hashes of a random token, in the manager's own
+  `drive-manager.db`, never in a drive. Five failed sign-ins in a row
+  pause that username for a minute. Sign-in on a non-loopback address
+  without TLS is refused at start, as WebDAV already is. WebDAV and S3
+  keep their own credentials. Without an admin nothing changes.
+  `manager/config.py` declares every setting once, with its
+  environment variable and whether it may later be changed at
+  runtime.
+- **A volume has a default retention policy, and a setting for what
+  it keeps of a deleted entry. Schema era 4.** Retention was per entry
+  only, so a volume of files nobody had configured kept every version
+  of all of them. `set_default_retention(volume, keep)` gives entries
+  with no policy of their own a keep-last-N default; an entry's own
+  `set_retention` still wins, and with neither every version is kept,
+  as before. `set_retention_on_delete(volume, keep)` decides what a
+  prune leaves of an entry with no placement left: its last N
+  versions, `0` for nothing (the node itself is then swept), `-1` for
+  everything. Both are enforced only by pruning, and both are on
+  `VolumeInfo`. On the command line they are `--retention KEEP` and
+  `--retention-on-delete KEEP` (`KEEP` a count or `all`): with
+  `aloelite volume create`, the new `aloelite volume set`, a new
+  file's default volume, and on both `aloelite-fuse` daemons, which
+  set them before mounting. `aloelite volumes` shows them. Opening a
+  file migrates it to era 4 in place, and 0.4.x then refuses it.
+- **`purge`: remove an entry and destroy it at once.** `remove` only
+  detaches; what survives is the volume's business at the next prune.
+  `purge(path)` takes what `remove` takes, refuses what it refuses,
+  and leaves no node, version or xattr behind whatever the volume
+  retains. `purge_by_id(node)` reaches an entry that is already
+  deleted and so has no path. A hardlinked file only loses the one
+  name, because it is still a file. On the command line it is
+  `aloelite rm --purge`. Pool chunks go at the next `prune_content`,
+  since a chunk may be shared.
+- **`--prune-every SECONDS` on both `aloelite-fuse` daemons.** Retention
+  acts only at a prune, and nothing pruned a mounted volume. With this
+  flag the daemon sweeps its volume on a timer. The default is 0,
+  which never prunes.
+- **`--chunk-size SIZE` on `aloelite` and both `aloelite-fuse`
+  daemons.** It sets the chunk size (CV-1) of a volume the command
+  creates: `aloelite-fuse --create`, `aloelite volume create`, or the
+  default volume of a new file. SIZE is bytes or a binary `K`/`M`
+  count (`65536`, `64K`, `1M`); the default stays 1 MiB. Chunk size
+  was always per volume, but only the library could choose it. A
+  chunk is rewritten whole when any byte in it changes, so a smaller
+  one suits files edited in place: PostgreSQL on a 64 KiB volume ran
+  1.6x the transactions in a quarter of the space of the 1 MiB
+  default (`doc/BENCHMARKS.md`). The flag is refused wherever no
+  volume is created, and for an existing volume of another size.
+- **`write_ranges`: many byte ranges in one atomic commit.** It lands a
+  list of `{offset, data}` ranges as one transaction and one new content
+  version, exactly as if `write_range` had been applied to each in
+  order. It is in `mount-api.yaml`, both engines, the browser and
+  plug-in surfaces, and the conformance suite; `write_range` is now its
+  one-range case.
 - **New crate: `aloelite-extism`, Aloelite as an Extism plug-in.**
   Seven exports -- `fs_open`, `fs_open_memory`, `fs_open_image`,
   `fs_snapshot`, `fs_call`, `fs_close`, `fs_operations` -- over
@@ -137,6 +223,86 @@ host path the manifest grants.
 
 ### Changed
 
+- **The manager's file explorer is the page, not a modal.** Volumes
+  sit in a left rail, grouped under the drive they live in, and the
+  open folder fills the page. The page calls an aloelite file a
+  drive; the routes still say `filesystems`. On a phone the rail is a
+  drawer. The New volume dialog always offers the drive to add to,
+  and starts on the drive being looked at. The folder is in the URL
+  (`/#/v/<volume id>/<path>`), so reload, back and forward, and
+  bookmarks land where you were. One "+ New" menu holds upload, new
+  folder, new text file, new sketch, new volume and import.
+  An encrypted volume asks for its PIN where its files will be,
+  instead of in a modal. Entries can be selected, by checkbox or by
+  clicking a row, and a selection can be downloaded, moved or deleted
+  together; one selected entry opens a details column. A grid view
+  shows image thumbnails. Dropping files anywhere on the page
+  uploads them to the open folder. No route changed. The page also
+  ran its start-up twice on every load, which is fixed.
+- **The manager's page is the Drive Manager, served at `/`.**
+  `/admin` redirects there, so bookmarks keep working. The page says
+  attach and detach for a browser's connection to a volume and keeps
+  "mount" for a FUSE path on the host; the API's error sentences say
+  attach too ("attach required", was "unlock required"). A volume
+  another browser has attached shows "in use", with a tooltip that
+  explains it. The top bar's filter is a utility bar: a mode button
+  switches it between filtering the open folder and a paste bin,
+  where Enter saves the text as a file in the volume's `/pastes`
+  folder. `manager/ui-spec.yaml` starts the web UI's spec, and
+  `manager/test_ui_spec.py` holds the page to it.
+- **Downloads answer byte ranges.**
+  `GET /volumes/<id>/files/download` serves one byte range per
+  request (`206` with `Content-Range`), answers `416` for a range
+  outside the file, and sends `Accept-Ranges` and a strong `ETag`
+  built from the entry's committed version. `If-Range` is checked
+  against it, so a resumed download starts over when the file has
+  changed instead of splicing two versions together. A request for
+  several ranges gets the whole file. `curl -C -` resumes. The
+  Drive Manager plays audio and video straight from the route and
+  seeks without first loading the file into memory; on an encrypted
+  volume the player rides the session cookie, and falls back to
+  loading the file whole when that cookie is gone. The WebDAV
+  frontend and this route now share one range and validator
+  implementation (`manager/httprange.py`).
+- **A version records only the chunks it changes. Schema era 5.**
+  Every commit used to write a manifest row for every chunk of the
+  file, changed or not, so the cost of a small write grew with the
+  size of the file it landed in: an 8 KiB write into a 64 MiB file
+  with 64 KiB chunks took 32 ms, almost all of it copying a thousand
+  rows that said nothing new. A version now writes rows for the
+  positions it changes and takes the rest from the version beneath it
+  (CV-4r1). The same write takes about 1 ms, and no longer depends on
+  the size of the file or on how small the chunks are. PostgreSQL's
+  TPC-B on a mount with 64 KiB chunks went from 194 to 574
+  transactions a second, and with 16 KiB chunks from 64 to 835
+  (`doc/BENCHMARKS.md`). `append`,
+  `write_range`, `write_ranges`, `truncate` and append-mode streams
+  all write deltas; `write_all`, a truncate-mode stream and `copy`
+  write every position, as they must. A new `content_commit` table
+  records each committed version's size and chunk count. A stream's
+  chunks are staged at a number far above any commit until its close,
+  so chunks left by a writer that died can never be picked up by a
+  later version. `prune_content` drops the rows no retained version
+  still reads and leaves the rest where they are;
+  `versions_pruned` counts those rows, as it did. Nothing changes in
+  the Mount API. Opening a file migrates it to era 5 in place:
+  existing manifests are read as they stand, and a build that only
+  knows era 4 then refuses the file.
+- **A prune now trims the history of deleted entries.** A volume's
+  `retention_on_delete` defaults to 1, on volumes that already exist
+  too. So the first `prune_content` after upgrading keeps the last
+  committed version of every removed entry and drops the versions
+  beneath it; before, a removed entry kept whatever its own policy
+  said, which by default was everything. Set `--retention-on-delete
+  all` before pruning to keep the old behaviour. Entries that are
+  still placed are unaffected.
+- **A flush or fsync on a mount commits one version, not one per dirty
+  range.** Both FUSE daemons now hand every dirty extent of a file to a
+  single `write_ranges`. Before, each extent was its own `write_range`:
+  its own transaction, durable commit, rebuilt chunk and version, so a
+  database checkpoint of 1,600 scattered pages took 1,600 commits and
+  left 1,600 versions. A refused flush now also leaves every dirty byte
+  buffered instead of committing some of them.
 - **Release artifacts carry no version, and the checksum manifest is
   `SHA256SUMS.txt`.** Both from `doc/ALIGNMENT.md`, the Aloecraft-wide
   standard this repository is moving to. The mirror materialises
@@ -472,6 +638,42 @@ host path the manifest grants.
   into that message, the WAL image above included. Only a missing
   function or a NULL answer means too old now; anything else comes
   back as the `sqlite` error it is.
+- **A file being extended on a mount keeps its size when it is opened
+  again by path.** Both FUSE daemons answered LOOKUP with the committed
+  size only, ignoring writes still buffered on an open handle. The
+  kernel adopts the size in a lookup reply, so once the 1 s entry
+  timeout had passed, opening the file by path shrank the kernel's view
+  of it and a new reader stopped at the committed end. PostgreSQL 18's
+  initdb copies template files this way and lost every block after the
+  first. Every reply that carries attributes now reports the same size
+  GETATTR does. (#14)
+- **A node made through a mount is owned by whoever made it.** Both
+  FUSE daemons recorded nothing on create, so every node reported the
+  daemon's own uid. The Python daemon mounts with
+  `default_permissions`, so a root daemon serving another user with
+  `--allow-other` locked that user out of the directories it had just
+  made, and `initdb` failed. Both daemons now record the caller's uid
+  and gid, the group of a setgid parent (a new directory inherits the
+  bit), and the mode asked for, less the umask. `create_container`,
+  `create_entry` and `create_special` take optional `uid`, `gid` and
+  `mode`, set in the same transaction as the create. The Rust daemon
+  now also mounts with `default_permissions`, so the kernel enforces
+  the modes both daemons report. Without it, `--allow-other` let any
+  user read, write and chown every node. (#15)
+- **A daemon killed with SIGKILL no longer blocks a remount for five
+  minutes.** Its rw mount row stayed valid until the lease ran out,
+  and the next daemon on the volume was refused. The mount row now
+  records the process that holds it (`mount.holder`, schema era 4),
+  and a daemon starting on the same machine retires any mount whose
+  holder has exited. A holder on another machine, boot or pid
+  namespace is still left to its lease. (#15)
+- **`aloelite-fuse` exits 0 after an external `fusermount3 -u`.** The
+  Rust daemon unmounted the path a second time during teardown and
+  exited 1 with `Invalid argument`; it could also have unmounted a
+  filesystem mounted there since. It also unmounted itself at once
+  when given a relative mountpoint. fuser 0.19 fixes the first, and
+  the daemon now waits for its FUSE session to end instead of
+  scanning the mount table. (#15)
 
 
 ## [0.4.0] - 2026-09-12

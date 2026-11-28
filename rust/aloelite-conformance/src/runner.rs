@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use aloelite_core::ops;
-use aloelite_core::types::{LockId, MountId, NodeId, NodeType, Whence, WriteMode};
+use aloelite_core::types::{LockId, MountId, NodeId, NodeType, Ownership, Whence, WriteMode};
 use aloelite_core::{Db, Descriptor, FsError};
 use base64::Engine;
 use serde::Serialize;
@@ -215,6 +215,9 @@ enum Arg {
     Str(String),
     Bytes(Vec<u8>),
     Map(BTreeMap<String, String>),
+    /// A list of records, each field resolved like a top-level argument:
+    /// `write_ranges`' `[{offset, data}]`.
+    List(Vec<BTreeMap<String, Arg>>),
 }
 
 fn resolve_arg(v: &Yaml, binds: &HashMap<String, Out>) -> Arg {
@@ -237,6 +240,18 @@ fn resolve_arg(v: &Yaml, binds: &HashMap<String, Out>) -> Arg {
         Yaml::Mapping(m) => Arg::Map(
             m.iter()
                 .map(|(k, v)| (scalar_text(k), scalar_text(v)))
+                .collect(),
+        ),
+        Yaml::Sequence(items) => Arg::List(
+            items
+                .iter()
+                .map(|item| {
+                    item.as_mapping()
+                        .expect("a list argument holds records")
+                        .iter()
+                        .map(|(k, v)| (scalar_text(k), resolve_arg(v, binds)))
+                        .collect()
+                })
                 .collect(),
         ),
         other => panic!("unsupported argument {other:?}"),
@@ -349,6 +364,24 @@ impl Args {
         }
     }
 
+    /// `write_ranges`' ranges, as owned `(offset, data)` pairs.
+    fn ranges(&self, name: &str) -> Vec<(u64, Vec<u8>)> {
+        let Some(Arg::List(items)) = self.get(name) else {
+            panic!("{}: {name} should be a list of records", self.at)
+        };
+        items
+            .iter()
+            .map(|fields| {
+                let el = Args {
+                    at: format!("{}: {name}[]", self.at),
+                    map: fields.clone(),
+                };
+                el.allow(&["offset", "data"]);
+                (el.int("offset") as u64, el.bytes("data"))
+            })
+            .collect()
+    }
+
     fn node(&self, name: &str) -> NodeId {
         NodeId(self.str(name).to_owned())
     }
@@ -382,6 +415,15 @@ impl Args {
 // ---------------------------------------------------------------------------
 // depth: dispatch
 // ---------------------------------------------------------------------------
+
+/// The optional uid/gid/mode a create op stamps on its node.
+fn owner(a: &Args) -> Ownership {
+    Ownership {
+        uid: a.opt_int("uid"),
+        gid: a.opt_int("gid"),
+        mode: a.opt_int("mode"),
+    }
+}
 
 fn json(v: impl Serialize) -> Out {
     Out::Json(serde_json::to_value(v).expect("records serialize"))
@@ -470,12 +512,13 @@ fn mount_op(op: &str, a: &Args, db: &mut Db, mount: &MountId, via: &str) -> Step
         }
         // -- structural ------------------------------------------------------
         "create_container" => {
-            a.allow(&["path"]);
-            ops::create_container(db, mount, a.str("path")).map(json)
+            a.allow(&["path", "uid", "gid", "mode"]);
+            ops::create_container(db, mount, a.str("path"), owner(a)).map(json)
         }
         "create_entry" => {
-            a.allow(&["path", "data"]);
-            ops::create_entry(db, mount, a.str("path"), a.opt_bytes("data").as_deref()).map(json)
+            a.allow(&["path", "data", "uid", "gid", "mode"]);
+            let data = a.opt_bytes("data");
+            ops::create_entry(db, mount, a.str("path"), data.as_deref(), owner(a)).map(json)
         }
         "write_all" => {
             a.allow(&["path", "data"]);
@@ -500,14 +543,21 @@ fn mount_op(op: &str, a: &Args, db: &mut Db, mount: &MountId, via: &str) -> Step
             )
             .map(json)
         }
+        "write_ranges" => {
+            a.allow(&["path", "ranges"]);
+            let owned = a.ranges("ranges");
+            let ranges: Vec<(u64, &[u8])> = owned.iter().map(|(o, d)| (*o, d.as_slice())).collect();
+            ops::write_ranges(db, mount, a.str("path"), &ranges).map(json)
+        }
         "link" => {
             a.allow(&["src", "dst"]);
             ops::link(db, mount, a.str("src"), a.str("dst")).map(|()| unit())
         }
         "create_special" => {
-            a.allow(&["path", "type", "data"]);
+            a.allow(&["path", "type", "data", "uid", "gid", "mode"]);
             let data = a.opt_bytes("data").unwrap_or_default();
-            ops::create_special(db, mount, a.str("path"), a.node_type("type"), &data).map(json)
+            let kind = a.node_type("type");
+            ops::create_special(db, mount, a.str("path"), kind, &data, owner(a)).map(json)
         }
         "set_owner" => {
             a.allow(&["path", "uid", "gid", "mode"]);
@@ -570,6 +620,14 @@ fn mount_op(op: &str, a: &Args, db: &mut Db, mount: &MountId, via: &str) -> Step
         "remove" => {
             a.allow(&["path"]);
             ops::remove(db, mount, a.str("path")).map(|()| unit())
+        }
+        "purge" => {
+            a.allow(&["path"]);
+            ops::purge(db, mount, a.str("path")).map(|()| unit())
+        }
+        "purge_by_id" => {
+            a.allow(&["node"]);
+            ops::purge_by_id(db, mount, &a.node("node")).map(|()| unit())
         }
         "remove_recursive" => {
             a.allow(&["path"]);

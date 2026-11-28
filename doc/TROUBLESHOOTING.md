@@ -31,6 +31,9 @@ Two things to know about the eras that exist:
 - **era 3** arrived in 0.4.0 (every placement carries its own name, which is
   what makes a child lookup an index seek). Neither 0.3.x nor 0.4.0rc1 can
   open an era-3 file.
+- **era 4** and **era 5** arrived in 0.5.0 (a volume's default retention and
+  what it keeps of a deleted entry; versions that record only the chunks they
+  change). 0.4.x cannot open a file of either era.
 
 **To fix it**, install the newer build. That is the intended path and the
 error says so.
@@ -74,8 +77,17 @@ fusermount3 -uz /path/to/mountpoint
 ```
 
 Then mount again. If this happens under the manager, unmount and remount
-the volume via the API or admin panel; the manager's next restart also
+the volume via the API or the web UI; the manager's next restart also
 sweeps stale mounts automatically.
+
+### "An rw mount already covers this subtree"
+
+Another rw mount of the volume is still valid. Each daemon records itself
+on its mount row, and the next daemon on the same machine retires the row
+of one that has exited, so a remount after a crash or `kill -9` works at
+once. A row it cannot judge, such as one held from another machine or
+container, lasts until its five-minute lease runs out. `aloelite mounts`
+lists the mounts that are still valid.
 
 ### Mount succeeds but another user/container sees an empty directory
 
@@ -107,14 +119,15 @@ PRAGMA busy_timeout=5000;      -- readers wait for the writer instead of errorin
 ```
 
 Every page write commits a content version, so a busy database grows the
-.fs file until pruned. Set retention on the db file and prune periodically:
+.fs file until pruned. Set retention on the volume and let the mount prune:
 
-```python
-m.set_retention("/test.db", keep=1)
-```
 ```bash
-aloelite -f file.fs prune --vacuum
+aloelite-fuse -f file.fs -v vol --retention 1 --prune-every 60 /mnt/vol
 ```
+
+`--retention 1` keeps only the current bytes of each file, and an entry's
+own `set_retention` still wins. Pruning frees pages inside the file;
+`aloelite -f file.fs prune --vacuum` returns them to the host.
 
 ### "no volume named ..." from aloelite-fuse
 
@@ -149,7 +162,7 @@ line naming the fix. The usual suspects:
 A `[preflight] WARN` about `user_allow_other` means consumer containers
 may see empty mount directories — see the FUSE section above. Preflight
 results are also available at `GET /health` and as a banner in the
-admin panel.
+web UI.
 
 ### Volume shows "mounted" but the directory is empty on the host
 
@@ -170,13 +183,13 @@ FUSE sessions can't survive a process restart, so the manager clears
 mount state at startup and defensively unmounts any kernel-side residue.
 Volumes mounted with `{"persist": true}` are remounted automatically
 (encrypted ones re-read their PIN from the configured `pin_env` /
-`pin_file`); others need a manual remount via the API or admin panel.
+`pin_file`); others need a manual remount via the API or the web UI.
 If a persisted volume didn't come back, check the container log for an
 `auto-mount ... failed` line — a missing PIN env var is the usual cause.
 
 ---
 
-## WebUI (`aloelite-web`)
+## Web UI (`aloelite-web`)
 
 ### "Address already in use" on start
 
@@ -190,7 +203,7 @@ yourself and the data root defaults to `~/.aloelite` (or pass `--root`).
 Move the `.sqlite` files and `volumes.json` across if anything was
 already created.
 
-### FUSE mount from the WebUI fails in direct-only mode
+### FUSE mount from the web UI fails in direct-only mode
 
 `aloelite-web` runs direct-only by default, so FUSE preconditions are
 never checked at startup and a FUSE mount fails at mount time instead.
@@ -253,10 +266,12 @@ write traffic, set retention and prune the outer file periodically:
 
 ```bash
 # on the OUTER file
-aloelite -f outer.fs -v vol stat /backups/inner.aloelite   # sanity
-python3 -c "..."   # m.set_retention('/backups/inner.aloelite', keep=1)
+aloelite -f outer.fs -v vol --retention 1 volume set
 aloelite -f outer.fs prune --vacuum
 ```
+
+That is the volume's default. For one file only, use
+`m.set_retention('/backups/inner.aloelite', keep=1)` from Python.
 
 Storing an aloelite file as plain *content* (`put` / `get`, no live
 access) has none of these caveats and dedups across repeated backups.
@@ -285,14 +300,19 @@ descriptor). Locks release when the descriptor closes; abandoned locks
 ### File keeps growing even though content doesn't
 
 Every write commits a new content version, and superseded versions are
-kept until pruned. For hot files set a retention policy and prune
-periodically:
+kept until pruned. Set a retention policy, on the file or as the volume's
+default, and prune periodically:
 
 ```python
-m.set_retention("/hot.log", keep=3)
+m.set_retention("/hot.log", keep=3)       # one file
+fs.set_default_retention(vol.id, 1)       # every file without its own
 ...
 fs.prune_content()
 ```
+
+A removed file is kept too: a prune leaves its last version, unless the
+volume says otherwise (`fs.set_retention_on_delete(vol.id, 0)` keeps
+nothing, `-1` everything). `m.purge(path)` destroys one file at once.
 
 `fs.health_check()` returning `[]` confirms the file is structurally
 consistent.
