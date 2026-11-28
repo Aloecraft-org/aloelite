@@ -693,3 +693,11 @@ info_check "filled" the drive with the same bytes twice and it fitted).
 A push to a stacked pull request whose base is not main started
 pull_request runs of both workflows (23:23 UTC, #29), so the hand
 dispatch of main.yml is only needed before GitHub has the stack.
+
+Added 23:43 UTC, inside the run: the owner merged #28 (23:37 UTC) and
+#29 (23:38 UTC) while part 3 was being finished, so pull request #31,
+opened against claude/project-thread-wwekkv-2 two minutes later, was
+pointed at main. Nothing was rebased this time: both branches stayed
+where they were and main has their heads as ancestors, so this branch
+merges into main as it is. With #31, all of step 5 is merged or in
+review. Step 6 (exposure) waits for his go.
