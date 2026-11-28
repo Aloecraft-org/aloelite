@@ -43,6 +43,11 @@ rules:
   one_explorer: >
     Every kind of drive is browsed with the same explorer. An action a drive
     cannot support is hidden, never shown and refused.
+  wording: >
+    Text on the page is labels and values, not prose: a noun for a heading
+    or a field, a bare value for a property, a word or two for a choice. A
+    hint is one line at most, and says what the labels cannot. Nothing is
+    explained in a sentence that a label already says.
 
 # ----------------------------------------------------------------------------
 # Words. The page uses these and only these for the things they name.
@@ -164,13 +169,14 @@ regions:
     where: dialog, from "Info" in a volume's three-dot menu
     what: >
       What a volume is: its drive, when it was created, its encryption and
-      its chunk size, none of which change. What it keeps of earlier
-      versions and of deleted files, which can be changed; saving removes
-      nothing. "Free up space" removes what is no longer kept, and asks
-      once more first because it cannot be undone. An encrypted volume's
-      PIN is changed here. An encrypted volume that this browser has not
-      attached shows what it keeps as sentences and offers only the PIN
-      change, which the current PIN is enough for.
+      its chunk size, none of which change. Under "Retention", how many
+      versions are kept per file and per deleted file, which can be
+      changed; a change takes effect when space is freed. "Free up space"
+      permanently removes what is beyond retention, and asks once more
+      first. An encrypted volume's PIN is changed here. An encrypted
+      volume that this browser has not attached shows its retention
+      read-only and offers only the PIN change, which the current PIN is
+      enough for.
   - id: newChunk
     name: chunk size
     where: New volume dialog
@@ -237,9 +243,9 @@ host_policy:
     download_drive: >
       "Download the drive" in a drive's three-dot menu.
     volume_settings: >
-      On a volume's Info card, the form for what the volume keeps and the
-      PIN change. What it keeps is still shown, as sentences. "Free up
-      space" stays: it removes only what the volume already gave up.
+      On a volume's Info card, the retention form and the PIN change.
+      Retention is still shown, read-only. "Free up space" stays: it
+      removes only what retention already gave up.
   limits:
     max_upload_size: >
       A file larger than the host takes in one upload is not sent. The page
@@ -250,7 +256,7 @@ host_policy:
       refused, and the page shows the reason it gives.
     chunk_size: >
       The New volume dialog offers the usual sizes inside the host's range,
-      with the size a volume gets when nothing is chosen marked.
+      with the default marked.
   says_why:
     id: noCreate
     what: >

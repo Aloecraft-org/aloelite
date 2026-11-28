@@ -225,8 +225,7 @@ SETTINGS: tuple[Setting, ...] = (
         str,
         "everyone",
         "ALOELITE_POLICY_VOLUME_SETTINGS",
-        "Who may change a volume's settings: what it keeps of earlier "
-        "versions and of deleted files, and its PIN.",
+        "Who may change a volume's settings: its retention and its PIN.",
         runtime=True,
         choices=WHO,
     ),

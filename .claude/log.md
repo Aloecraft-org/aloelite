@@ -722,3 +722,33 @@ paragraph under Space. Plan, on this branch, for #31:
    The checks, the README and the changelog entry quote the new labels.
 He also answered one open point (23:49 UTC): changing a volume's
 settings open to everyone by default is "correct, for now".
+
+Done 23:56 UTC, the wording: the Info card is labels and values. Heading
+"Retention"; fields "Versions per file" (All, or Latest and a number)
+and "Versions per deleted file" (All, Latest and a number, None); one
+hint, "Takes effect when space is freed."; the chunk size is a bare
+value; Space has one line, "Permanently removes versions and deleted
+files beyond retention.", and its confirm button says "Delete
+permanently"; a prune reports "Freed 1.3 MB." or "Nothing to free.";
+the PIN form says "Change PIN" and "Confirm new PIN"; encryption is
+"Encrypted (convergent)", the engine's own name for the mode. Someone
+who may not change retention sees the same two rows as properties. The
+New volume dialog marks the "(default)" size and its hint is two short
+sentences. Toast "Retention saved"; the event reads "changed the
+retention of volume X". manager/ui-spec.yaml has the rule as
+rules.wording, and info_check holds the card to it (headings, choices,
+bare chunk size). README and the changelog entry say "retention" where
+they said "what it keeps".
+
+Checked: pytest manager (375 passed; the full suite was not rerun, only
+strings changed and CI runs it), the pinned ruff, the technoproj
+checks, info_check (23), policy_check (25), browser_check and ui_check.
+
+Not changed: text the earlier steps put on the page ("Nothing here
+yet.", "Create your first volume", "Empty folder, drop files anywhere
+to upload"). It is in the same voice, and he has not been asked about
+it; said in the reply.
+
+Learned: the owner reads a card as a properties panel. A heading or a
+field is a noun, a property is a bare value, a hint is one line. Write
+that first, not a sentence to be cut down later.

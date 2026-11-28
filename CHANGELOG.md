@@ -59,16 +59,15 @@ host path the manifest grants.
   Deleted files and earlier versions count toward the limit until the
   volume is pruned: from its Info card, or by the drive manager itself
   when a write is refused for room.
-- **A volume has an Info card in the drive manager, and what it keeps
+- **A volume has an Info card in the drive manager, and its retention
   can be changed there.** "Info" in a volume's three-dot menu shows
   its drive, when it was created, its encryption and its chunk size,
-  and lets what it keeps be changed: how many versions of a file
-  (`retention`) and how many of a deleted file
-  (`retention_on_delete`). Saving removes nothing. "Free up space"
-  runs the engine's prune and content prune for the volume, which is
-  what removes the versions and deleted files past those numbers and
-  gives their room back; it asks once more first, because it cannot
-  be undone. An encrypted volume's PIN can be changed from the card
+  and lets its retention be changed: how many versions are kept per
+  file (`retention`) and per deleted file (`retention_on_delete`).
+  Saving removes nothing. "Free up space" runs the engine's prune and
+  content prune for the volume, which is what removes the versions
+  and deleted files beyond retention and gives their room back; it
+  asks once more first, because it cannot be undone. An encrypted volume's PIN can be changed from the card
   with the current PIN, and whoever is attached stays attached. A new
   volume's chunk size can be chosen in the New volume dialog, inside
   `policy.chunk_size_min` and `policy.chunk_size_max` (4 KiB to 16 MiB
@@ -79,7 +78,7 @@ host path the manifest grants.
   `POST /volumes/<id>/prune` and `POST /volumes/<id>/pin`, and
   `POST /volumes` takes `chunk_size`. Each change is in the event
   history. An encrypted volume has to be attached by the browser that
-  changes what it keeps or frees its space.
+  changes its retention or frees its space.
 - **The drive manager keeps a history of events, with an Events
   page.** Signing in and out, adding and removing users, a changed
   password or admin role, and a drive or volume being created,

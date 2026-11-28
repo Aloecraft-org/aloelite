@@ -13,8 +13,8 @@ It needs a drive manager with sign-in on, an empty data root, and this policy:
 It walks an ordinary user and an admin through the same page: what the user
 may not do is absent for them and present for the admin, what nobody may do
 is absent for both, and an upload past the limit is stopped before it is sent.
-A volume's Info card lets the admin change what the volume keeps and tells
-the user what it keeps.
+A volume's Info card lets the admin change the volume's retention and shows
+it to the user read-only.
 It then fills the drive to the host's limit and checks that the page says why
 the next upload is refused.
 On a phone it checks the same menus inside the rail's drawer.
@@ -165,7 +165,7 @@ def run_desktop(page):
     shot(page, "policy-admin.png")
     card = open_info(page, "plans")
     check(
-        "admin: the Info card has the form for what the volume keeps",
+        "admin: the Info card has the retention form",
         card.locator("#infoKeep").is_visible()
         and not card.locator("#infoKeeps").is_visible(),
     )
@@ -199,9 +199,8 @@ def run_desktop(page):
     shot(page, "policy-user.png")
     card = open_info(page, "notes")
     check(
-        "user: the Info card says what the volume keeps and has no form",
-        "Every earlier version of a file is kept."
-        in card.locator("#infoKeeps").inner_text()
+        "user: the Info card shows retention read-only and has no form",
+        card.locator("#infoKeeps dd").all_inner_texts() == ["All", "Latest 1"]
         and not card.locator("#infoKeep").is_visible()
         and card.locator("#infoFree").is_visible(),
     )

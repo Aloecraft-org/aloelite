@@ -8,7 +8,7 @@ It needs a drive manager with sign-in off, an empty data root, and:
     python script/info_check.py         # CHROMIUM=/path/to/chrome to override
 
 It creates a volume with a chunk size from the dialog, opens its Info card
-from the three-dot menu, changes what the volume keeps, frees up the space
+from the three-dot menu, changes the volume's retention, frees up the space
 of a deleted file, and changes an encrypted volume's PIN. On a phone it
 opens the same card from the rail's drawer and checks that it fits.
 Exit status is 0 only if every check passes.
@@ -89,8 +89,8 @@ def run_desktop(page):
     page.wait_for_timeout(400)
     sizes = [t.strip() for t in dialog.locator("#newChunk option").all_inner_texts()]
     check(
-        "New volume offers the sizes inside the host's range, the usual one marked",
-        sizes == ["4.0 KB", "16.0 KB", "64.0 KB", "256.0 KB", "1.0 MB (the usual)", "4.0 MB"]
+        "New volume offers the sizes inside the host's range, the default marked",
+        sizes == ["4.0 KB", "16.0 KB", "64.0 KB", "256.0 KB", "1.0 MB (default)", "4.0 MB"]
         and dialog.locator("#newChunk").input_value() == str(1 << 20),
     )
     dialog.get_by_placeholder("my-volume").fill("db")
@@ -116,6 +116,14 @@ def run_desktop(page):
         and card.locator("#infoDeletedN").input_value() == "1"
         and card.locator("#infoSaveBtn").is_disabled(),
     )
+    # the card is labels and values, not sentences ("wording" in ui-spec.yaml)
+    check(
+        "the card's text is labels: a noun for each heading, a word for each choice",
+        card.locator(".info-head:visible").all_inner_texts() == ["RETENTION", "SPACE"]
+        and card.locator("#infoVersions option").all_inner_texts() == ["All", "Latest"]
+        and card.locator("#infoDeleted option").all_inner_texts() == ["All", "Latest", "None"]
+        and card.locator("#infoProps dd").nth(3).inner_text() == "64.0 KB",
+    )
     shot(page, "info-card.png")
     close_info(page)
 
@@ -140,10 +148,10 @@ def run_desktop(page):
     card.locator("#infoVersions").select_option("n")
     card.locator("#infoVersionsN").fill("3")
     card.locator("#infoSaveBtn").click()
-    page.get_by_text("Saved. Nothing is removed until space is freed up.").wait_for(timeout=5000)
+    page.get_by_text("Retention saved").wait_for(timeout=5000)
     info = info_of(page, "db")
     check(
-        "saving changes what the volume keeps",
+        "saving changes the volume's retention",
         (info["retention"], info["retention_on_delete"]) == (3, 0)
         and card.locator("#infoSaveBtn").is_disabled(),
     )
@@ -173,9 +181,9 @@ def run_desktop(page):
     page.wait_for_timeout(900)
     card = open_info(page, "vault")
     check(
-        "not attached here: what it keeps is sentences, with no form and no freeing",
-        "Every earlier version of a file is kept." in card.locator("#infoKeeps").inner_text()
-        and "Attach this volume" in card.locator("#infoKeeps").inner_text()
+        "not attached here: retention is read-only, with no form and no freeing",
+        card.locator("#infoKeeps dd").all_inner_texts() == ["All", "Latest 1"]
+        and "Attach the volume" in card.locator("#infoKeeps").inner_text()
         and not card.locator("#infoKeep").is_visible()
         and not card.locator("#infoFree").is_visible()
         and "Encrypted" in card.locator("#infoProps").inner_text(),
@@ -223,7 +231,7 @@ def run_phone(page):
     )
     shot(page, "phone-info-card.png")
     save.click()
-    page.get_by_text("Saved. Nothing is removed until space is freed up.").wait_for(timeout=5000)
+    page.get_by_text("Retention saved").wait_for(timeout=5000)
     check("phone: the change is saved", info_of(page, "db")["retention_on_delete"] == 2)
     free = card.locator("#infoFree")
     free.scroll_into_view_if_needed()

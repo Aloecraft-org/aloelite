@@ -587,9 +587,10 @@ function app() {
     },
 
     // -- a volume's Info card -------------------------------------------------
-    // What the volume is, which is fixed; what it keeps, which can be
+    // What the volume is, which is fixed; its retention, which can be
     // changed where the host lets this person; freeing up space, the one
     // act here that removes anything; and an encrypted volume's PIN.
+    // What the card says is labels and values ("wording" in ui-spec.yaml).
     async infoOpen(v) {
       this.infoVol = v; this.info = null; this.infoErr = '';
       this.infoFreeAsk = false; this.infoFreed = '';
@@ -635,24 +636,18 @@ function app() {
     get infoCanChange() { return this.can('volume_settings') && this.infoUsable; },
     get infoEncryption() {
       const mode = this.info?.encryption;
-      if (!mode || mode === 'none') return 'Not encrypted';
-      return mode === 'convergent'
-        ? 'Encrypted. Identical chunks are stored once.'
-        : 'Encrypted. Every chunk is stored separately.';
+      // the engine's own name for the mode: doc/ENCRYPTION.md explains it
+      return !mode || mode === 'none' ? 'Not encrypted' : `Encrypted (${mode})`;
     },
-    // The same two facts the form holds, as sentences, for someone who may
-    // not change them.
+    // The two values the form holds, in the words of its options, for
+    // someone who may not change them: versions per file, then per deleted
+    // file.
     get infoKeeps() {
-      if (!this.info) return [];
+      if (!this.info) return ['', ''];
       const n = this.info.retention, gone = this.info.retention_on_delete;
-      const versions = k => (k === 1 ? 'version' : `${k} versions`);
       return [
-        n == null ? 'Every earlier version of a file is kept.'
-          : (n === 1 ? 'Only the current version of a file is kept.'
-            : `The newest ${versions(n)} of a file are kept.`),
-        gone < 0 ? 'Every version of a deleted file is kept.'
-          : (gone === 0 ? 'Nothing of a deleted file is kept.'
-            : `The newest ${versions(gone)} of a deleted file ${gone === 1 ? 'is' : 'are'} kept.`),
+        n == null ? 'All' : `Latest ${n}`,
+        gone < 0 ? 'All' : (gone === 0 ? 'None' : `Latest ${gone}`),
       ];
     },
     async infoSave() {
@@ -661,7 +656,7 @@ function app() {
         const r = await this.api('PATCH', `/volumes/${this.infoVol.id}/info`, this.infoWants);
         if (r.ok) {
           this._infoSet(r.data);
-          this.toast('Saved. Nothing is removed until space is freed up.');
+          this.toast('Retention saved');
         } else this.infoErr = r.data?.error || `Could not save (${r.status}).`;
       } catch { this.infoErr = 'Could not reach API.'; }
       this.infoBusy = false;
@@ -672,17 +667,16 @@ function app() {
         const r = await this.api('POST', `/volumes/${this.infoVol.id}/prune`);
         if (r.ok) {
           const d = r.data;
+          // no whole page came free: to someone after room, nothing did
           this.infoFreed = d.freed_bytes ? `Freed ${this.fmtBytes(d.freed_bytes)}.`
-            : (d.entries || d.versions || d.chunks
-              ? 'Removed what was no longer kept. It was too little to count.'
-              : 'Nothing to free: this volume still keeps everything in it.');
+            : 'Nothing to free.';
           this.addLog(`Freed up space in "${this.infoVol.name}": ${this.infoFreed}`);
         } else this.infoErr = r.data?.error || `Could not free up space (${r.status}).`;
       } catch { this.infoErr = 'Could not reach API.'; }
       this.infoBusy = false; this.infoFreeAsk = false;
     },
     async infoPinSave() {
-      if (this.infoPinNew !== this.infoPinNew2) { this.infoPinErr = 'The new PINs do not match.'; return; }
+      if (this.infoPinNew !== this.infoPinNew2) { this.infoPinErr = 'PINs do not match.'; return; }
       this.infoBusy = true; this.infoPinErr = '';
       try {
         const r = await this.api('POST', `/volumes/${this.infoVol.id}/pin`,

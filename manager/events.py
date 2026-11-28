@@ -93,12 +93,12 @@ KINDS: dict[str, Kind] = {
     # a volume itself (its Info card). The detail says what was set, or what
     # a prune removed.
     "volume.settings_changed": Kind(
-        "Volume settings changed", "changed what volume {volume} keeps"
+        "Volume settings changed", "changed the retention of volume {volume}"
     ),
     "volume.pin_changed": Kind(
         "Volume PIN changed", "changed the PIN of volume {volume}"
     ),
-    "volume.pruned": Kind("Space freed up", "freed up space in volume {volume}"),
+    "volume.pruned": Kind("Space freed", "freed up space in volume {volume}"),
 }
 
 PAGE_DEFAULT = 50
