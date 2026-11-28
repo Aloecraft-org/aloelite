@@ -14,7 +14,6 @@ function app() {
     loading: false,
     apiOk: false,
 
-    showCreate: false,
     newName: '', newEnc: false, newPin: '', newPin2: '', newFsId: '',
     createErr: '', creating: false,
 
@@ -62,6 +61,9 @@ function app() {
     // sign-in. usersOn: the host turned it on. me: who this browser is signed
     // in as. needSignIn: it is on and nobody is, so only the sign-in pane shows.
     usersOn: false, me: null, needSignIn: false, _started: false,
+    // What the host lets this person do (GET /policy), or null before it
+    // has answered. Asked through can() and maxUpload, never read directly.
+    policy: null,
     siName: '', siPass: '', siErr: '', siBusy: false,
     // which page fills the main area: 'files' (the explorer), 'users' or
     // 'events'. A page is a name here, a <section> in admin.html, and a place
@@ -186,13 +188,12 @@ function app() {
       try { if (localStorage.getItem('aloe_util') === 'paste') this.utilMode = 'paste'; } catch {}
       await this.loadSession();
       if (!this.needSignIn) await this._start();
-      // reopen showCreate watcher so Alpine show/hide still works alongside BS modals
-      this.$watch('showCreate', v => v ? this._modal('createModal').show() : this._modal('createModal').hide());
     },
 
     // Everything that needs the API to answer: run at load, and again after
     // a sign-in.
     async _start() {
+      await this.loadPolicy();
       await this.refresh();
       if (!this._started) {
         this._started = true;
@@ -206,6 +207,34 @@ function app() {
         const h = await this.api('GET', '/health');
         if (h.ok) this.preflightWarnings = h.data.warnings || [];
       } catch {}
+    },
+
+    // -- host policy --------------------------------------------------------
+    // The server refuses what the host does not allow. The page's part is
+    // not to offer it: an entry the policy rules out is hidden, never shown
+    // and refused. Asked again after a sign-in, because the answer is for
+    // whoever is asking.
+    async loadPolicy() {
+      try {
+        const r = await this.api('GET', '/policy');
+        this.policy = r.ok ? r.data : null;
+      } catch { this.policy = null; }
+    },
+    // `what` is a key of GET /policy: create_drive, import_drive,
+    // download_drive. Unknown (no answer yet, or an older server) counts as
+    // allowed: the server still has the last word.
+    can(what) { return this.policy?.[what]?.allowed !== false; },
+    // A volume can be made when a drive may be created, or one exists to
+    // add it to.
+    get canNewVolume() { return this.can('create_drive') || this.fss.length > 0; },
+    // The largest upload the host takes, in bytes; 0 when it sets no limit.
+    get maxUpload() { return this.policy?.max_upload_size || 0; },
+    // True, with a toast, when `file` is more than the host takes at once.
+    _tooLarge(file) {
+      if (!this.maxUpload || file.size <= this.maxUpload) return false;
+      this.toast(`${file.name} is ${this.fmtBytes(file.size)}. This host takes ` +
+        `${this.fmtBytes(this.maxUpload)} at most in one upload.`, false);
+      return true;
     },
 
     // -- sign-in ------------------------------------------------------------
@@ -243,7 +272,7 @@ function app() {
     // forget what was on the page and show the sign-in pane.
     _signedOut() {
       if (!this.usersOn) return;
-      this.me = null; this.needSignIn = true;
+      this.me = null; this.needSignIn = true; this.policy = null;
       this.fss = []; this.users = []; this.events = []; this.page = 'files';
       this.expVol = null; this.expEntries = []; this.expSel = []; this.expNeedPin = false;
       this._railHide();
@@ -508,13 +537,17 @@ function app() {
 
     // -- drive actions ------------------------------------------------------
     // A drive is one aloelite file; the API calls it a filesystem.
-    addVolume(f) { this.newFsId = f.id; this.showCreate = true; },
+    // The dialog is shown directly. It used to follow a flag that nothing
+    // set back, so it opened once per page load and never again.
+    addVolume(f) { this.newFsId = f.id; this._modal('createModal').show(); },
 
-    // "+ New > New volume": into the drive being looked at, when there is one.
+    // "+ New > New volume": into the drive being looked at, when there is
+    // one. Where the host does not let this person create a drive, "a new
+    // drive" is not a choice, so the first drive stands in for it.
     newVolume() {
       const cur = this.expVol && this.fss.find(f => f.volumes.some(v => v.id === this.expVol.id));
-      this.newFsId = cur ? cur.id : '';
-      this.showCreate = true;
+      this.newFsId = cur ? cur.id : (this.can('create_drive') ? '' : (this.fss[0]?.id || ''));
+      this._modal('createModal').show();
     },
 
     // -- the rail as a drawer (phone) ---------------------------------------
@@ -549,13 +582,17 @@ function app() {
     },
 
     async _importFile(file) {
+      if (this._tooLarge(file)) return;
       const fd = new FormData();
       fd.append('file', file);
       try {
         const r = await fetch(`${this.apiBase}/filesystems/import`, { method: 'POST', body: fd, headers: { 'X-Aloelite': '1' } });
         const d = await r.json().catch(() => null);
         if (r.ok) this.addLog(`Imported "${d.display_name}" (${d.volumes.length} volume(s))`);
-        else this.addLog(`Import failed: ${d?.error || r.status}`);
+        else {
+          this.addLog(`Import failed: ${d?.error || r.status}`);
+          this.toast(`Could not import ${file.name}: ${d?.error || r.status}`, false);
+        }
       } catch { this.addLog('Could not reach API.'); }
       await this.refresh();
     },
@@ -1641,9 +1678,11 @@ function app() {
     },
 
     async _uploadOne(file, dirPath) {
+      if (this._tooLarge(file)) return;
       // Courtesy guard: an aloelite file dropped into a volume is usually an
       // import aimed at the wrong zone — but storing it as content is legal.
-      if (/\.(sqlite|fs|aloe)$/i.test(file.name)) {
+      // Not offered where the host does not let this person import a drive.
+      if (this.can('import_drive') && /\.(sqlite|fs|aloe)$/i.test(file.name)) {
         const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
         const magic = 'SQLite format 3\u0000';
         if (String.fromCharCode(...head) === magic) {

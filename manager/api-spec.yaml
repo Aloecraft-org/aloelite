@@ -169,9 +169,52 @@ events:
     older ones are dropped.
 
 # ----------------------------------------------------------------------------
+# Host policy
+# ----------------------------------------------------------------------------
+policy:
+  what: >
+    What the person running the drive manager lets its clients do, set in
+    the host's configuration (manager/config.py: the policy.* settings, from
+    the config file or the ALOELITE_POLICY_* environment variables). The
+    routes below enforce it; GET /policy reports it so that a client need
+    not offer what would be refused. Each default is what the drive manager
+    did before the setting existed.
+  who:
+    values: [everyone, admins, nobody]
+    note: >
+      `admins` needs sign-in, so the drive manager refuses to start with it
+      while no admin is configured. With `nobody`, an admin is refused too.
+    refusal: '403 {"error": "this host lets only admins <do it>"}, or "... lets nobody <do it>"'
+    settings:
+      policy.create_drive: POST /volumes without fs_id
+      policy.import_drive: POST /filesystems/import
+      policy.download_drive: GET /filesystems/<fid>/export and GET /volumes/<vid>/export
+  limits:
+    policy.max_upload_size: >
+      The largest body POST /volumes/<vid>/files/upload and POST
+      /filesystems/import take, in bytes; 0 (the default) is no limit. A
+      larger request is answered 413 from its Content-Length, before any of
+      it is read, and one with no Content-Length 411.
+  not_covered: >
+    The WebDAV and S3 frontends, and a FUSE mount: a write through any of
+    them is not an upload in this sense.
+
+# ----------------------------------------------------------------------------
 # Routes
 # ----------------------------------------------------------------------------
 routes:
+
+  # --- host policy ----------------------------------------------------------
+  - path: /policy
+    method: GET
+    summary: what the host lets the caller do
+    responses:
+      200: "{create_drive: Who, import_drive: Who, download_drive: Who, max_upload_size: bytes | null}"
+    note: >
+      Who is {who: 'everyone' | 'admins' | 'nobody', allowed: bool}. `who`
+      is the host's setting and `allowed` the answer for whoever is asking,
+      so the same route answers differently for an admin and a user. A key
+      a client does not know is a setting newer than it.
 
   # --- sessions and users ---------------------------------------------------
   - path: /session
@@ -283,6 +326,7 @@ routes:
     responses:
       201: "{id, name, encrypted, mounted}"
       400: "name missing, or pin/encrypted disagree"
+      403: "no fs_id, and policy.create_drive does not let the caller create a drive"
       404: "fs_id names no filesystem"
       409: "a volume with that name already exists in that filesystem"
 
@@ -351,7 +395,10 @@ routes:
   - path: /volumes/<vid>/export
     method: GET
     summary: download the whole backing filesystem file
-    responses: {200: "the .sqlite file as a stream", 404: "no such volume"}
+    responses:
+      200: "the .sqlite file as a stream"
+      403: "policy.download_drive does not let the caller"
+      404: "no such volume"
     auth: gated
 
   # --- files (identical shapes on both frontends) ---------------------------
@@ -398,7 +445,13 @@ routes:
     method: POST
     summary: upload a file into a directory (multipart form field 'file')
     query: {path: "target directory"}
-    responses: {201: "{uploaded, name}", 400: "bad path or no file part", 401: "gated", 409: "not mounted"}
+    responses:
+      201: "{uploaded, name}"
+      400: "bad path or no file part"
+      401: "gated"
+      409: "not mounted"
+      411: "policy.max_upload_size is set and the request has no Content-Length"
+      413: "larger than policy.max_upload_size"
     auth: gated
 
   - path: /volumes/<vid>/files/mkdir
@@ -441,12 +494,20 @@ routes:
   - path: /filesystems/<fid>/export
     method: GET
     summary: download a filesystem file whole
-    responses: {200: "the .sqlite file as a stream", 404: "no such filesystem"}
+    responses:
+      200: "the .sqlite file as a stream"
+      403: "policy.download_drive does not let the caller"
+      404: "no such filesystem"
 
   - path: /filesystems/import
     method: POST
     summary: import an uploaded .sqlite as a new filesystem, registering its volumes
-    responses: {201: "{id, volumes: [...]}", 400: "no file part, or not an aloelite filesystem"}
+    responses:
+      201: "{id, volumes: [...]}"
+      400: "no file part, or not an aloelite filesystem"
+      403: "policy.import_drive does not let the caller"
+      411: "policy.max_upload_size is set and the request has no Content-Length"
+      413: "larger than policy.max_upload_size"
 
   # --- service --------------------------------------------------------------
   - path: /health

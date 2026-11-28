@@ -12,22 +12,33 @@ Entry points:
   load(path=None, environ=os.environ)   read the file, apply the environment
   Config.get(name)                      a setting's value, or its default
   Config.admin                          the configured admin's (name, hash), or None
+  check(config)                         the rules that span settings
   default_path(root)                    where the file is looked for
+  size(raw), human_size(n)              a byte count as the file spells it,
+                                        and as a person reads it
 
 Configurable values:
   CONFIG_ENV, CONFIG_NAME               how the file is found
+  WHO                                   the answers to "who may do this"
+  SIZE_SUFFIXES                         the suffixes a size may carry
   SETTINGS                              every setting: name, type, default,
-                                        environment variable, whether it is a
-                                        secret, and whether it may be changed
-                                        while the drive manager runs
+                                        environment variable, the values it
+                                        may take, whether it is a secret, and
+                                        whether it may be changed while the
+                                        drive manager runs
 
-Fan-out: none. A new setting is one line in SETTINGS.
+Fan-out: none. A new setting is one line in SETTINGS. The `policy.*`
+settings are what the host lets a client do; manager/api.py enforces them
+and reports them at GET /policy.
 
 The file is YAML. Dotted names are nested keys:
 
     admin:
       username: admin
       password_hash: "scrypt$15$8$1$...$..."   # aloelite-web --hash-password
+    policy:
+      create_drive: admins
+      max_upload_size: 2G
 """
 
 from __future__ import annotations
@@ -40,16 +51,51 @@ from typing import Any, Mapping
 CONFIG_ENV = "ALOELITE_CONFIG"
 CONFIG_NAME = "drive-manager.yaml"
 
+# The answers a "who may do this" setting can give. "admins" needs sign-in,
+# so manager/api.py refuses to start with it while no admin is configured.
+WHO = ("everyone", "admins", "nobody")
+
+# Binary multiples, as --chunk-size reads K and M (aloelite/sizes.py). G and
+# T exist here because a drive is measured in them and a chunk is not.
+SIZE_SUFFIXES = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+
+
+class ConfigError(ValueError):
+    """The file or the environment says something this build cannot honour.
+    Refusing to start beats running with a security setting half-read."""
+
+
+def size(raw: Any) -> int:
+    """A byte count as the file spells it: `1048576`, `64K`, `2G`. Zero is a
+    size too; the settings that are limits read it as "no limit"."""
+    text = str(raw).strip()
+    digits = text.rstrip("".join(SIZE_SUFFIXES) + "".join(SIZE_SUFFIXES).lower())
+    suffix = text[len(digits) :].upper()
+    if isinstance(raw, bool) or not digits.isascii() or not digits.isdigit():
+        raise ValueError(text)
+    if suffix not in SIZE_SUFFIXES:
+        raise ValueError(text)
+    return int(digits) * SIZE_SUFFIXES[suffix]
+
+
+def human_size(n: int) -> str:
+    """`2 GiB` for 2147483648: a limit as an error message says it."""
+    for suffix, unit in sorted(SIZE_SUFFIXES.items(), key=lambda kv: -kv[1]):
+        if suffix and n >= unit:
+            return f"{n / unit:.3g} {suffix}iB"
+    return f"{n} bytes"
+
 
 @dataclass(frozen=True)
 class Setting:
     name: str  # dotted: "admin.username" is `admin: {username: ...}` in the file
-    type: type
+    type: Any  # str, int, bool, or `size` above
     default: Any
     env: str  # environment variable that overrides the file
     help: str
     secret: bool = False  # never echoed back by anything that lists settings
     runtime: bool = False  # may be offered as a runtime admin setting later
+    choices: tuple[str, ...] = ()  # the only values it takes; empty: any
 
 
 SETTINGS: tuple[Setting, ...] = (
@@ -100,14 +146,48 @@ SETTINGS: tuple[Setting, ...] = (
         "How many events the history keeps; the oldest go first.",
         runtime=True,
     ),
+    # policy.*: what the host lets a client do. Each default is what the
+    # drive manager did before the setting existed.
+    Setting(
+        "policy.create_drive",
+        str,
+        "everyone",
+        "ALOELITE_POLICY_CREATE_DRIVE",
+        "Who may create a drive. Adding a volume to a drive that exists "
+        "is not creating one.",
+        runtime=True,
+        choices=WHO,
+    ),
+    Setting(
+        "policy.import_drive",
+        str,
+        "everyone",
+        "ALOELITE_POLICY_IMPORT_DRIVE",
+        "Who may import a drive: upload an aloelite file to this host.",
+        runtime=True,
+        choices=WHO,
+    ),
+    Setting(
+        "policy.download_drive",
+        str,
+        "everyone",
+        "ALOELITE_POLICY_DOWNLOAD_DRIVE",
+        "Who may download a whole drive as one file.",
+        runtime=True,
+        choices=WHO,
+    ),
+    Setting(
+        "policy.max_upload_size",
+        size,
+        0,
+        "ALOELITE_POLICY_MAX_UPLOAD_SIZE",
+        "The largest single upload, a file into a volume or a drive being "
+        "imported: bytes, or with a K, M, G or T suffix. 0: no limit.",
+        runtime=True,
+    ),
 )
 
 _BY_NAME = {s.name: s for s in SETTINGS}
-
-
-class ConfigError(ValueError):
-    """The file or the environment says something this build cannot honour.
-    Refusing to start beats running with a security setting half-read."""
 
 
 def default_path(root: str) -> str:
@@ -143,11 +223,21 @@ def _coerce(setting: Setting, raw: Any, where: str) -> Any:
             raise ValueError(text)
         if setting.type is int and isinstance(raw, bool):
             raise ValueError("a yes/no value")
-        return setting.type(raw)
+        value = setting.type(raw)
     except (TypeError, ValueError) as e:
+        kind = "a size (bytes, or 64K, 2G)" if setting.type is size else None
         raise ConfigError(
-            f"{where}: {setting.name} must be {setting.type.__name__}, got {raw!r}"
+            f"{where}: {setting.name} must be {kind or setting.type.__name__}, "
+            f"got {raw!r}"
         ) from e
+    if setting.choices:
+        value = value.strip().lower()
+        if value not in setting.choices:
+            raise ConfigError(
+                f"{where}: {setting.name} must be one of "
+                f"{', '.join(setting.choices)}, got {raw!r}"
+            )
+    return value
 
 
 class Config:
@@ -204,6 +294,19 @@ class Config:
         )
 
 
+def check(config: Config) -> None:
+    """The rules that span settings, as a ConfigError. Run at start: by the
+    launcher, so that the message is all a person sees, and by create_app."""
+    admin = config.admin  # a bad admin entry is a start-up error too
+    for setting in SETTINGS:
+        if setting.choices == WHO and config.get(setting.name) == "admins":
+            if admin is None:
+                raise ConfigError(
+                    f"{setting.name} is 'admins', which needs sign-in: set "
+                    "admin.username, or use 'everyone' or 'nobody'"
+                )
+
+
 def load(path: str | None = None, environ: Mapping[str, str] = os.environ) -> Config:
     """Read `path` (or $ALOELITE_CONFIG) if there is one, then let the
     environment override it. A missing default file is not an error; a file
@@ -240,11 +343,16 @@ __all__ = [
     "CONFIG_ENV",
     "CONFIG_NAME",
     "SETTINGS",
+    "SIZE_SUFFIXES",
+    "WHO",
     "Config",
     "ConfigError",
     "Setting",
+    "check",
     "default_path",
+    "human_size",
     "load",
+    "size",
 ]
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #

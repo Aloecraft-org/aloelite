@@ -123,6 +123,21 @@ def test_the_events_page_has_its_filters_and_pager():
         assert f'id="{button}"' in _TEMPLATE, f"no pager button with id {button!r}"
 
 
+def test_the_page_asks_for_every_policy_answer_the_spec_says_it_hides():
+    """Both directions: what the spec says is hidden is asked for in the
+    template, and what GET /policy answers about a person is in the spec."""
+    from manager.api import _POLICY_WHO
+
+    hides = set(_SPEC["host_policy"]["hides"])
+    assert hides == {name.split(".", 1)[1] for name in _POLICY_WHO}
+    for key in hides:
+        assert f"can('{key}')" in _TEMPLATE, f"admin.html never asks can('{key}')"
+    assert "'/policy'" in _SCRIPT
+    for limit in _SPEC["host_policy"]["limits"]:
+        assert f"policy?.{limit}" in _SCRIPT, f"admin.js never reads {limit}"
+    assert f'id="{_SPEC["host_policy"]["says_why"]["id"]}"' in _TEMPLATE
+
+
 def test_every_badge_is_on_the_page():
     shown = " ".join(_shown_by_template())
     for state, entry in _SPEC["volume_states"].items():

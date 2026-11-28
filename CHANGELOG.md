@@ -28,6 +28,23 @@ host path the manifest grants.
 
 ### Added
 
+- **The drive manager has a host policy: whoever runs it decides what
+  its clients may do.** Three settings say who may create a drive,
+  import one and download one (`policy.create_drive`,
+  `policy.import_drive`, `policy.download_drive`, each `everyone`,
+  `admins` or `nobody`), and `policy.max_upload_size` limits a single
+  upload, whether a file into a volume or a drive being imported. They
+  are set in `drive-manager.yaml` or with the `ALOELITE_POLICY_*`
+  environment variables. The API answers 403 to what the policy rules
+  out and 413 to an upload past the limit, `GET /policy` reports the
+  policy as it applies to whoever is asking, and the web UI does not
+  offer what would be refused. Adding a volume to a drive that exists
+  is not creating a drive. `admins` needs sign-in, so the drive
+  manager refuses to start with it while no admin is configured. The
+  upload limit does not cover WebDAV, S3 or a FUSE mount. Every
+  default is what the drive manager did before, so nothing changes
+  until a setting is given. A volume named `policy` can no longer be
+  served as an S3 bucket, because the route has the name.
 - **The drive manager keeps a history of events, with an Events
   page.** Signing in and out, adding and removing users, a changed
   password or admin role, and a drive or volume being created,
@@ -620,6 +637,10 @@ host path the manifest grants.
 
 ### Fixed
 
+- **The web UI's New volume dialog opens every time.** It followed a
+  flag that nothing set back, so after its first use in a page load
+  "New volume" and a drive's "Add a volume" did nothing until the
+  page was reloaded.
 - **A volume file written in WAL mode opens as a memory image.** A
   native writer leaves header bytes 18-19 at 2 (WAL), and SQLite will
   not read such an image in memory, where there is no `-wal` to
