@@ -25,6 +25,12 @@ triple minted by ops.mount) into the entry. Nothing consumes it yet: it is
 parked here in its designed role — the manager holds the token, not the PIN —
 so the future resume_session/token path (JWT) reads it from the registry
 instead of re-deriving anything. Discarded on lock().
+
+The host's limit on a drive's size is held on that connection (limits.py):
+`registry.drive_limit` says what it is each time a volume is unlocked, and
+`registry.reclaim(volume_id)` prunes the volume after a write the drive had
+no room for. `drop_unwritten(mount, path)` is for every frontend's whole-file
+write: it removes the entry such a write made and then could not fill.
 """
 
 from __future__ import annotations
@@ -44,6 +50,7 @@ from ..errors import (
     NotAuthorized,
     NotMounted,
 )
+from . import limits
 from .store import VolumeRecord
 
 FRONTEND_DIRECT = "direct"
@@ -86,6 +93,19 @@ def _mount_id(mount: Any) -> str:
     return str(getattr(mount, "id", "") or id(mount))
 
 
+def drop_unwritten(mount: Any, path: str) -> None:
+    """Remove the entry a whole-file write made and then could not fill.
+    The engine undoes the bytes of a write that fails (the entry keeps what
+    it had), and for a file that was not there before, what it had is the
+    empty entry made to write into, which would read as a file that
+    arrived. Never raises: it runs while the write's own failure is being
+    reported."""
+    try:
+        mount.purge(path)
+    except Exception:
+        pass
+
+
 def _named(principal: str | None) -> dict:
     """The mount keyword for a principal, omitted when there is none so an
     engine handle that predates the parameter is still callable."""
@@ -98,6 +118,10 @@ class DirectSessionRegistry:
     def __init__(self, *, fs_factory=None) -> None:
         # fs_factory(sqlite_path) -> Aloelite-like; injectable for tests.
         self._fs_factory = fs_factory or self._default_factory
+        # () -> bytes: the host's limit on a drive's size, asked each time a
+        # volume's connection is opened; 0 is none. create_app points it at
+        # policy.max_drive_size.
+        self.drive_limit = lambda: 0
         self._lock = threading.RLock()
         self._sessions: dict[str, DirectSession] = {}
 
@@ -127,6 +151,7 @@ class DirectSessionRegistry:
                 raise AlreadyMounted(f"volume {record.id} already unlocked")
         fs = self._fs_factory(sqlite_path)
         try:
+            limits.cap(fs, self.drive_limit())
             mount = fs.mount(
                 record.name,
                 pin=pin,
@@ -296,6 +321,24 @@ class DirectSessionRegistry:
                 raise NotAuthorized("no session for this client")
             yield entry.clients[key]
 
+    def reclaim(self, volume_id: str) -> None:
+        """Prune a volume after a write its drive had no room for
+        (limits.is_full), so that what the write left behind does not keep
+        the drive full. It takes the session's lock itself: call it once the
+        session the write ran in has been left. Nothing to do for a volume
+        that is no longer attached."""
+        with self._lock:
+            entry = self._sessions.get(volume_id)
+        if entry is None:
+            return
+        with entry.lock:
+            with self._lock:
+                if self._sessions.get(volume_id) is not entry:
+                    return
+            # any client's mount names the volume; one is always live here
+            mount = next(iter(entry.clients.values()), entry.mount)
+            limits.reclaim(entry.fs, mount)
+
     def shutdown(self) -> None:
         with self._lock:
             entries = list(self._sessions.items())
@@ -317,6 +360,7 @@ __all__ = [
     "DirectSessionRegistry",
     "FRONTEND_DIRECT",
     "FRONTEND_FUSE",
+    "drop_unwritten",
 ]
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #

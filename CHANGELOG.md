@@ -45,6 +45,20 @@ host path the manifest grants.
   default is what the drive manager did before, so nothing changes
   until a setting is given. A volume named `policy` can no longer be
   served as an S3 bucket, because the route has the name.
+- **A host can limit how large a drive grows.**
+  `policy.max_drive_size` (`ALOELITE_POLICY_MAX_DRIVE_SIZE`) is the
+  largest a drive's file may be: at least `1M`, or 0, the default, for
+  no limit. SQLite holds it on every connection the drive manager
+  opens, so it is one limit for the web UI, WebDAV and S3. A write
+  the drive has no room for is refused (507; `QuotaExceeded` over S3)
+  and undone: a file keeps what it had, and a file that was new is not
+  there. The volume is then pruned, so the chunks the write had
+  already stored do not keep the drive full. An import larger than
+  the limit is answered 413. `GET /policy` reports the limit and a
+  drive's menu in the web UI shows it. A FUSE mount is not limited.
+  Deleted files and earlier versions count toward the limit until the
+  volume is pruned, which the drive manager does only when a write is
+  refused for room.
 - **The drive manager keeps a history of events, with an Events
   page.** Signing in and out, adding and removing users, a changed
   password or admin role, and a drive or volume being created,
@@ -643,6 +657,22 @@ host path the manifest grants.
 
 ### Fixed
 
+- **A write that fails for a full disk says so.** SQLite ends the
+  transaction itself when it cannot grow the file, and the Python
+  engine then issued a ROLLBACK with nothing to end, so the caller
+  saw "cannot rollback - no transaction is active" in place of
+  "database or disk is full". The engine now rolls back only a
+  transaction that is still open.
+- **A new file whose upload fails is not left behind empty.** The
+  engine keeps a file's previous content when a write to it fails,
+  and for a file that did not exist that was the empty entry made to
+  write into. The web UI's upload, a WebDAV PUT and an S3 PUT now
+  remove it again, so a failed transfer of a new file leaves no file.
+- **S3 `HeadObject` reports the object's size.** It answered
+  `Content-Length: 0` for every object, because the header set on a
+  HEAD's empty body was recomputed from that body. A client that
+  checks an upload by its size saw an empty object. The WebDAV
+  frontend already restamped the header; the S3 frontend now does.
 - **The web UI's New volume dialog opens every time.** It followed a
   flag that nothing set back, so after its first use in a page load
   "New volume" and a drive's "Add a volume" did nothing until the

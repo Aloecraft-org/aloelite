@@ -195,9 +195,23 @@ policy:
       /filesystems/import take, in bytes; 0 (the default) is no limit. A
       larger request is answered 413 from its Content-Length, before any of
       it is read, and one with no Content-Length 411.
+    policy.max_drive_size: >
+      The largest a drive's file may grow, in bytes: at least 1 MiB, or 0
+      (the default) for no limit. SQLite holds it, on every connection the
+      drive manager opens to the drive, so it is the same limit for a write
+      through this API, WebDAV (507) and S3 (403 QuotaExceeded). A write the
+      drive has no room for is answered 507 and undone: a file keeps what it
+      had, and a file that was new is not there. The volume is then pruned,
+      so that what the write had stored is given back. An import larger than
+      the limit is answered 413. Deleted files and earlier versions count
+      toward the limit until the volume is pruned. The limit is set when a
+      volume is attached, so a change reaches a volume the next time it is.
   not_covered: >
-    The WebDAV and S3 frontends, and a FUSE mount: a write through any of
-    them is not an upload in this sense.
+    policy.max_upload_size: the WebDAV and S3 frontends, and a FUSE mount; a
+    write through any of them is not an upload in this sense.
+    policy.max_drive_size: a FUSE mount, which is the host's own path and a
+    connection of its own, and the write-ahead log SQLite keeps beside a
+    drive while it is in use.
 
 # ----------------------------------------------------------------------------
 # Routes
@@ -209,7 +223,7 @@ routes:
     method: GET
     summary: what the host lets the caller do
     responses:
-      200: "{create_drive: Who, import_drive: Who, download_drive: Who, max_upload_size: bytes | null}"
+      200: "{create_drive: Who, import_drive: Who, download_drive: Who, max_upload_size: bytes | null, max_drive_size: bytes | null}"
     note: >
       Who is {who: 'everyone' | 'admins' | 'nobody', allowed: bool}. `who`
       is the host's setting and `allowed` the answer for whoever is asking,
@@ -329,6 +343,7 @@ routes:
       403: "no fs_id, and policy.create_drive does not let the caller create a drive"
       404: "fs_id names no filesystem"
       409: "a volume with that name already exists in that filesystem"
+      507: "the drive is full (policy.max_drive_size, or the host's disk)"
 
   - path: /volumes/<vid>
     method: DELETE
@@ -452,6 +467,7 @@ routes:
       409: "not mounted"
       411: "policy.max_upload_size is set and the request has no Content-Length"
       413: "larger than policy.max_upload_size"
+      507: "the drive is full (policy.max_drive_size, or the host's disk); the folder is as it was"
     auth: gated
 
   - path: /volumes/<vid>/files/mkdir
@@ -459,7 +475,7 @@ routes:
     summary: create a directory
     query: {path: "parent directory"}
     body: {name: "string, required"}
-    responses: {201: "{created, name}", 400: "bad path or name", 409: "already exists / not mounted"}
+    responses: {201: "{created, name}", 400: "bad path or name", 409: "already exists / not mounted", 507: "the drive is full"}
     auth: gated
 
   - path: /volumes/<vid>/files
@@ -476,7 +492,7 @@ routes:
       op: "'move' | 'copy'"
       src: "source path"
       dst: "destination path"
-    responses: {200: "{ok: true}", 400: "bad op or paths", 404: "source missing", 409: "destination exists / not mounted"}
+    responses: {200: "{ok: true}", 400: "bad op or paths", 404: "source missing", 409: "destination exists / not mounted", 507: "the drive is full"}
     auth: gated
 
   # --- filesystems (the files volumes live in) ------------------------------
@@ -484,6 +500,10 @@ routes:
     method: GET
     summary: every filesystem file, with the volumes inside it
     responses: {200: "[FilesystemItem]"}
+    note: >
+      size_bytes is the drive's size as SQLite counts it (its pages, the ones
+      still in the write-ahead log included), which is the figure
+      policy.max_drive_size limits. It is null when the file is missing.
 
   - path: /filesystems/<fid>
     method: PATCH
@@ -507,7 +527,7 @@ routes:
       400: "no file part, or not an aloelite filesystem"
       403: "policy.import_drive does not let the caller"
       411: "policy.max_upload_size is set and the request has no Content-Length"
-      413: "larger than policy.max_upload_size"
+      413: "larger than policy.max_upload_size, or than policy.max_drive_size"
 
   # --- service --------------------------------------------------------------
   - path: /health

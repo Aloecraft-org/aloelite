@@ -64,7 +64,8 @@ from xml.sax.saxutils import escape as xml_escape
 from flask import Blueprint, Response, request
 
 from . import errors as merr
-from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry
+from .engine import limits
+from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
 from .engine.store import VolumeRecord, VolumeStore
 from .sigv4 import Credentials, SigV4Error
 from .sigv4 import verify as sigv4_verify
@@ -158,6 +159,16 @@ def _translate(exc: BaseException) -> S3Error:
         return S3Error("AccessDenied", "the volume credentials were refused", 403)
     if isinstance(exc, merr.MountFailed):
         return S3Error("InternalError", "the volume could not be opened", 500)
+    if limits.is_full(exc):
+        # S3 has no code for a full store. A 4xx, so that a client does not
+        # retry a write that cannot succeed until something is removed; the
+        # code is the one Ceph answers a bucket over its quota with.
+        return S3Error(
+            "QuotaExceeded",
+            "the drive is full: the host limits a drive's size "
+            "(policy.max_drive_size), or its disk is full",
+            403,
+        )
     raise exc
 
 
@@ -540,7 +551,13 @@ def create_s3_blueprint(
             if k.startswith("s3:meta:"):
                 headers["x-amz-meta-" + k[len("s3:meta:") :]] = v
         if not body:
-            return Response(b"", status=200, headers=headers, mimetype=ctype)
+            # A HEAD reports the Content-Length a GET would send. Werkzeug
+            # recomputes the header from the (empty) body during
+            # construction, so it is restamped afterwards, as manager/dav.py
+            # does, or every HeadObject claims an object of no bytes.
+            resp = Response(b"", status=200, headers=headers, mimetype=ctype)
+            resp.headers["Content-Length"] = str(info.size)
+            return resp
         data = m.read_all(path)
         return Response(data, status=200, headers=headers, mimetype=ctype)
 
@@ -571,9 +588,18 @@ def create_s3_blueprint(
         # TRUNCATE creates the entry and clears it, so a zero-length object is
         # the loop simply not running -- no empty write needed, and none of
         # the special-casing that invites an off-by-one.
-        with m.open_write(path, WriteMode.TRUNCATE) as writer:
-            for i in range(0, len(data), _STREAM_CHUNK):
-                writer.write(data[i : i + _STREAM_CHUNK])
+        # A PUT that fails leaves the key as it was: its previous object, or
+        # no object. The engine keeps the previous bytes; a key that was new
+        # gives up the entry made to write into.
+        is_new = not m.exists(path)
+        try:
+            with m.open_write(path, WriteMode.TRUNCATE) as writer:
+                for i in range(0, len(data), _STREAM_CHUNK):
+                    writer.write(data[i : i + _STREAM_CHUNK])
+        except BaseException:
+            if is_new:
+                drop_unwritten(m, path)
+            raise
         if metadata:
             m.set_metadata(path, metadata)
 
@@ -750,6 +776,10 @@ def create_s3_blueprint(
         except S3Error as e:
             return _error_response(e, request.path)
         except BaseException as exc:
+            if limits.is_full(exc):
+                # leave the session first: the reclaim takes its lock itself
+                stack.close()
+                registry.reclaim(rec.id)
             return _error_response(_translate(exc), request.path)
         finally:
             stack.close()

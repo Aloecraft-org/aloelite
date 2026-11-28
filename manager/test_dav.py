@@ -437,6 +437,73 @@ def test_interrupted_put_is_atomic_and_does_not_wedge(client):
     assert client.get("/dav/v1/b.txt").data == b"AFTER"
 
 
+def test_an_interrupted_put_of_a_new_resource_leaves_no_resource(client):
+    """The other half of atomic: with no previous content to keep, what a
+    failed PUT leaves is nothing, not the empty entry made to write into."""
+    from werkzeug.test import EnvironBuilder
+
+    class _Vanishes:
+        def read(self, n):
+            raise ConnectionResetError("client vanished")
+
+    env = EnvironBuilder(
+        path="/dav/v1/new.txt", method="PUT", data=b"AAAA"
+    ).get_environ()
+    env["wsgi.input"] = _Vanishes()
+    env["CONTENT_LENGTH"] = "4"
+    app = client.application
+    app.testing = False  # let the error be handled, not re-raised
+    try:
+        body = app(env, lambda status, headers, exc_info=None: lambda x: None)
+        b"".join(body)
+        body.close()
+    except ConnectionResetError:
+        pass
+    finally:
+        app.testing = True
+
+    assert client.get("/dav/v1/new.txt").status_code == 404
+    assert _put(client, "/new.txt", b"AFTER").status_code == 201
+
+
+def test_a_put_the_drive_has_no_room_for_is_507(tmp_path):
+    """RFC 4918 11.5, for the host's limit on a drive's size
+    (policy.max_drive_size). The resource is as it was, and what the PUT had
+    stored before it failed is given back, so a PUT that fits is taken."""
+    import os
+
+    from manager.config import Config
+
+    limit = 4 << 20
+    store = JsonVolumeStore(str(tmp_path / "store.json"))
+    registry = DirectSessionRegistry()
+    app = create_app(
+        store,
+        supervisor=None,
+        registry=registry,
+        auth_mode="off",
+        webdav=True,
+        config=Config({"policy.max_drive_size": limit}),
+    )
+    app.testing = True
+    rec = _record()
+    registry.unlock(rec, None, str(tmp_path / "vol.sqlite"))  # under the limit
+    store.put(rec)
+    client = app.test_client()
+    try:
+        assert _put(client, "/kept.bin", b"ORIGINAL").status_code == 201
+        r = _put(client, "/six.bin", os.urandom(6 << 20))
+        assert (r.status_code, r.data) == (507, b"the drive is full")
+        assert client.get("/dav/v1/six.bin").status_code == 404
+        assert _put(client, "/kept.bin", os.urandom(6 << 20)).status_code == 507
+        assert client.get("/dav/v1/kept.bin").data == b"ORIGINAL"
+        assert _put(client, "/two.bin", os.urandom(2 << 20)).status_code == 201
+        assert (tmp_path / "vol.sqlite").stat().st_size <= limit
+    finally:
+        registry.lock(rec)
+        store.close()
+
+
 def test_mkcol_conflicts(client):
     assert client.open("/dav/v1/d", method="MKCOL").status_code == 201
     assert client.open("/dav/v1/d", method="MKCOL").status_code == 405

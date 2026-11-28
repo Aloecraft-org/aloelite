@@ -6,12 +6,15 @@ It needs a drive manager with sign-in on, an empty data root, and this policy:
     ALOELITE_ADMIN_USER=root ALOELITE_ADMIN_PASSWORD='correct horse battery' \\
         ALOELITE_POLICY_CREATE_DRIVE=admins ALOELITE_POLICY_IMPORT_DRIVE=admins \\
         ALOELITE_POLICY_DOWNLOAD_DRIVE=nobody ALOELITE_POLICY_MAX_UPLOAD_SIZE=64K \\
+        ALOELITE_POLICY_MAX_DRIVE_SIZE=1M \\
         ALOELITE_ROOT=/tmp/checkroot ALOELITE_API_PORT=8437 aloelite-web &
     python script/policy_check.py       # CHROMIUM=/path/to/chrome to override
 
 It walks an ordinary user and an admin through the same page: what the user
 may not do is absent for them and present for the admin, what nobody may do
 is absent for both, and an upload past the limit is stopped before it is sent.
+It then fills the drive to the host's limit and checks that the page says why
+the next upload is refused.
 On a phone it checks the same menus inside the rail's drawer.
 Exit status is 0 only if every check passes.
 """
@@ -28,6 +31,7 @@ USER, USER_PW = "sam", "sam's own password"
 CHROMIUM = os.environ.get("CHROMIUM")
 SHOTS = os.environ.get("ALOELITE_SHOTS")  # a directory: also save screenshots
 H = {"X-Aloelite": "1"}
+DRIVE_LIMIT = "This host limits a drive to 1.0 MB"  # as the page writes a size
 failures = []
 page_errors = []
 
@@ -80,7 +84,8 @@ def run_desktop(page):
         policy["create_drive"]["who"] == "admins"
         and policy["import_drive"]["who"] == "admins"
         and policy["download_drive"]["who"] == "nobody"
-        and policy["max_upload_size"] == 65536,
+        and policy["max_upload_size"] == 65536
+        and policy["max_drive_size"] == 1 << 20,
     )
     check(
         "the data root starts empty",
@@ -203,6 +208,53 @@ def run_desktop(page):
     ]
     check("only the file that fits is in the volume", names == ["small.txt"])
 
+    # -- the largest drive -------------------------------------------------
+    page.get_by_role("button", name="Actions for plans", exact=True).click()
+    page.wait_for_timeout(300)
+    check(
+        "the drive's menu says how large the host lets a drive grow",
+        page.locator("#rail .dropdown-menu").get_by_text(DRIVE_LIMIT).is_visible(),
+    )
+    page.keyboard.press("Escape")
+    notes = [v for v in drives[0]["volumes"] if v["name"] == "notes"][0]["id"]
+    status, n = 201, 0
+    while status == 201 and n < 40:  # noise: the same bytes twice are stored once
+        status = page.request.post(
+            f"{BASE}/volumes/{notes}/files/upload?path=/",
+            headers=H,
+            multipart={
+                "file": {
+                    "name": f"fill-{n}.bin",
+                    "mimeType": "application/octet-stream",
+                    "buffer": os.urandom(60_000),
+                }
+            },
+        ).status
+        n += 1
+    check("the drive fills at the host's limit", status == 507 and n > 5)
+    upload.set_input_files(
+        {
+            "name": "late.bin",
+            "mimeType": "application/octet-stream",
+            "buffer": os.urandom(60_000),
+        }
+    )
+    page.wait_for_timeout(1200)
+    toast = page.locator(".toast, [role=status], [aria-live]").all_inner_texts()
+    check(
+        "an upload the drive has no room for is refused, and the page says why",
+        any("the drive is full: this host limits a drive to 1 MiB" in t for t in toast),
+    )
+    names = [
+        e["name"]
+        for e in page.request.get(f"{BASE}/volumes/{notes}/files?path=/").json()
+    ]
+    check(
+        "nothing of a refused upload is listed",
+        "late.bin" not in names and f"fill-{n - 1}.bin" not in names,
+    )
+    shot(page, "policy-drive-full.png")
+
 
 def run_phone(page):
     """After run_desktop: one drive, two volumes, and the user exists."""
@@ -229,6 +281,11 @@ def run_phone(page):
         "phone: the drive's menu has no download",
         page.get_by_role("link", name="Rename the drive").is_visible()
         and not page.get_by_role("link", name="Download the drive").is_visible(),
+    )
+    box = page.locator("#rail .dropdown-menu").get_by_text(DRIVE_LIMIT).bounding_box()
+    check(
+        "phone: the drive's menu says how large a drive may grow, on-screen",
+        box is not None and box["x"] >= 0 and box["x"] + box["width"] <= width,
     )
     check(
         "phone: nothing scrolls sideways",

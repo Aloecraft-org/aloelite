@@ -520,7 +520,13 @@ class Db:
         except BaseException:
             # discard the advance with the rows it covered
             self._pending_wm.clear()
-            self._conn.execute("ROLLBACK")
+            # SQLite ends the transaction itself on some failures: a full
+            # disk or a page limit reached, an I/O error, out of memory. A
+            # ROLLBACK then has nothing to end, and its "no transaction is
+            # active" would be raised in place of the error that says what
+            # happened.
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
             raise
         else:
             self._flush_watermarks()

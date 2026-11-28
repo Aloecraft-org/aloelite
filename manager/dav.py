@@ -109,7 +109,8 @@ from flask import Blueprint, Response, request
 
 from . import errors as merr
 from .davlock import MAX_TIMEOUT, LockConflict, LockRegistry, parse_if
-from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry
+from .engine import limits
+from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
 from .engine.store import VolumeRecord, VolumeStore
 from .httprange import Unsatisfiable, byte_range, if_range_holds
 from .httprange import etag as _etag
@@ -404,6 +405,11 @@ def _translate(exc: BaseException) -> DavFault:
         return DavFault(501, str(exc) or "not supported")
     if isinstance(exc, aerr.FsError):
         return DavFault(500, f"{exc.code}: {exc}")
+    if limits.is_full(exc):
+        # RFC 4918 11.5: the method could not be performed because the
+        # server cannot store what it would take. The host's limit on a
+        # drive's size (policy.max_drive_size), or its disk.
+        return DavFault(507, "the drive is full")
     raise exc
 
 
@@ -992,13 +998,20 @@ def create_dav_blueprint(
         # is released either way, so a dead transfer cannot wedge the node.
         # test_dav.py::test_interrupted_put_is_atomic_and_does_not_wedge pins
         # both halves.
-        with handle as writer:
-            stream = request.stream
-            while True:
-                chunk = stream.read(_STREAM_CHUNK)
-                if not chunk:
-                    break
-                writer.write(chunk)
+        # For a resource that did not exist, the previous content is no
+        # resource: the entry open_write made is removed again.
+        try:
+            with handle as writer:
+                stream = request.stream
+                while True:
+                    chunk = stream.read(_STREAM_CHUNK)
+                    if not chunk:
+                        break
+                    writer.write(chunk)
+        except BaseException:
+            if existing is None:
+                drop_unwritten(m, path)
+            raise
 
         info = m.stat(path)
         return Response(
@@ -1337,6 +1350,9 @@ def create_dav_blueprint(
             return _unauthorized() if f.status == 401 else _fault_response(f)
         except BaseException as exc:  # mapped below, or re-raised by _translate
             stack.close()
+            if limits.is_full(exc):
+                # the session is left: give back what the write had stored
+                registry.reclaim(rec.id)
             fault = _translate(exc)
             return _unauthorized() if fault.status == 401 else _fault_response(fault)
         # A streaming GET owns the stack now and closes it when its generator

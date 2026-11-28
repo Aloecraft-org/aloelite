@@ -552,3 +552,58 @@ entry's name is in the explorer's markup once per layout, so a browser
 check needs `:visible`. Werkzeug's test client always sends a
 Content-Length; a chunked request is `HTTP_TRANSFER_ENCODING: chunked`
 with `wsgi.input_terminated`.
+
+Done, part 2 (pull request #29 on #28's branch, 22:58 UTC):
+`policy.max_drive_size`, held by SQLite (`PRAGMA max_page_count`) on
+every connection the drive manager opens, so it is one limit for the
+page, WebDAV and S3. 507 from the API and WebDAV, 403 QuotaExceeded from
+S3, 413 for an import past it. The full suite is 768 passed and 3
+skipped (16 new); script/policy_check.py fills a drive and reads the
+refusal (23 checks) and the other four browser checks pass.
+
+The plan had the limit and the txn() fix. Building it found four more
+things, all in the pull request:
+- A streamed write stores each full chunk as it arrives and the engine
+  leaves a failed write's chunks for prune_content. Nothing in the drive
+  manager pruned, so one upload too large left the drive full. The
+  registry now prunes the volume when a write is refused for room
+  (registry.reclaim, called by each frontend once it has left the
+  session). Decided here and flagged to the owner: prune_content also
+  applies retention, and doc/REQUIREMENTS.md leaves "when prune may run"
+  open.
+- Descriptor.close() released its lock inside the commit that failed,
+  so a short write refused at its commit left the entry locked until
+  the ttl and unremovable (the lock row refers to the node). Fixed in
+  the engine; tests/test_storage_full.py holds both engine fixes.
+- A new file whose transfer fails was left as an empty entry by all
+  three frontends; drop_unwritten (manager/engine/direct.py) is the one
+  place that removes it.
+- GET /filesystems reported the file's size, which lags behind the
+  write-ahead log (144 KB for a drive holding 1 MiB). It now asks
+  SQLite, and only while a log exists, because opening a drive nobody
+  has open leaves a log beside it.
+
+Not done, said in the pull request: deleting files does not free room,
+because deleted files and earlier versions are kept until a prune that
+retention allows. Part 3 has to prune when it makes retention editable.
+S3 HeadObject answered ContentLength 0 for a 2 MiB object in the new
+test; not looked into. The Rust engine was not checked for either fix.
+
+Learned: a test of a size limit needs noise (os.urandom), because the
+engine stores a repeated chunk once. DAV and S3 leave their session
+through ExitStack.close(), so an exception never passes through
+registry.session's generator; anything that must run on a failed write
+has to be called by the frontend. `Config({...})` built in a test is
+not coerced, so a size there is an int. A read-only connection to a
+WAL drive nobody else has open creates -wal and -shm and cannot remove
+them.
+
+Stopped at 23:00 UTC with part 3 not started: it does not fit in what
+is left of limits.run_minutes. Next run: part 3 on
+claude/project-thread-wwekkv-3, from this branch.
+
+Added after the stop note, inside the hour (23:06 UTC): the S3
+HeadObject finding was looked into after all. Werkzeug recomputes
+Content-Length from a HEAD's empty body, so every HeadObject answered 0;
+manager/dav.py already restamps the header and manager/s3.py now does
+the same, with a test. It is in pull request #29 as one more fix.

@@ -350,6 +350,10 @@
             <li x-show="can('download_drive')">
               <a class="dropdown-item" href="#" @click.prevent="downloadFs(f)"
                  title="Download the drive as one file — take it with you">Download the drive</a></li>
+            <li x-show="maxDrive"><hr class="dropdown-divider"></li>
+            <li x-show="maxDrive">
+              <span class="dropdown-item-text text-body-secondary"
+                    x-text="'This host limits a drive to ' + fmtBytes(maxDrive)"></span></li>
           </ul>
         </div>
       </div>

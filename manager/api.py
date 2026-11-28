@@ -55,7 +55,8 @@ from . import httprange
 from .config import Config, human_size
 from .config import check as check_config
 from .config import load as load_config
-from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry
+from .engine import limits
+from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
 from .engine.store import FilesystemRecord, VolumeRecord, VolumeStore
 from .events import KINDS as EVENT_KINDS
 from .events import PAGE_DEFAULT as EVENTS_PAGE
@@ -85,6 +86,8 @@ _STREAM_CHUNK = 1 << 20
 #   policy.import_drive    POST /filesystems/import
 #   policy.download_drive  GET /filesystems/<fid>/export, GET /volumes/<vid>/export
 # policy.max_upload_size guards POST /volumes/<vid>/files/upload and the import.
+# policy.max_drive_size is held by SQLite on every connection opened here and
+# by the session registry (manager/engine/limits.py); a write it stops is a 507.
 _POLICY_WHO = {
     "policy.create_drive": "create a drive",
     "policy.import_drive": "import a drive",
@@ -259,6 +262,30 @@ def create_app(
             return None
         only = "lets only admins" if config.get(name) == "admins" else "lets nobody"
         return jsonify(error=f"this host {only} {_POLICY_WHO[name]}"), 403
+
+    # The drive size limit is not checked here: SQLite holds it, on every
+    # connection the registry opens for the page, WebDAV and S3.
+    registry.drive_limit = lambda: config.get("policy.max_drive_size")
+
+    def _drive_full():
+        """The 507 for a write SQLite would not grow the file for."""
+        limit = config.get("policy.max_drive_size")
+        why = (
+            f"this host limits a drive to {human_size(limit)}"
+            if limit
+            else "the host's disk is full"
+        )
+        return jsonify(error=f"the drive is full: {why}"), 507
+
+    def _drive_too_large(size: int | None):
+        """The 413 for a drive file of `size` bytes that is past the limit,
+        or None. An import is a whole drive arriving at once."""
+        limit = config.get("policy.max_drive_size")
+        if not limit or size is None or size <= limit:
+            return None
+        return jsonify(
+            error=f"larger than a drive may be on this host ({human_size(limit)})"
+        ), 413
 
     def _upload_too_large():
         """The refusal for a request body past policy.max_upload_size, or
@@ -440,10 +467,22 @@ def create_app(
 
         from aloelite.aloelite import Aloelite  # lazy
 
-        with Aloelite(sqlite_path) as fs:
-            fs.create_volume(
-                name, pin=pin.encode() if pin else None, ensure_unique=True
-            )
+        try:
+            with Aloelite(sqlite_path) as fs:
+                limits.cap(fs, config.get("policy.max_drive_size"))
+                fs.create_volume(
+                    name, pin=pin.encode() if pin else None, ensure_unique=True
+                )
+        except sqlite3.Error as e:
+            if not limits.is_full(e):
+                raise
+            if new_fs:  # nothing of a drive that could not be made is kept
+                for path in (sqlite_path, sqlite_path + "-wal", sqlite_path + "-shm"):
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        pass
+            return _drive_full()
 
         now = time.time()
         if new_fs:
@@ -847,7 +886,7 @@ def create_app(
         _csrf_check()
         return registry.session(rec.id, token=_client_token(rec.id))
 
-    def _direct_call(fn):
+    def _direct_call(rec: VolumeRecord, fn):
         from aloelite import errors as aerr  # lazy (mirrors other aloelite use)
 
         try:
@@ -873,6 +912,13 @@ def create_app(
             return jsonify(error="file is locked by another writer"), 423
         except aerr.FsError as e:
             return jsonify(error=f"{e.code}: {e}"), 500
+        except sqlite3.Error as e:
+            if not limits.is_full(e):
+                raise
+            # fn has left its session; what the write stored before it
+            # failed is given back before the next one is tried
+            registry.reclaim(rec.id)
+            return _drive_full()
 
     def _req_path() -> str:
         return request.args.get("path") or "/"
@@ -896,7 +942,7 @@ def create_app(
                     )
                 return jsonify(out), 200
 
-        return _direct_call(run)
+        return _direct_call(rec, run)
 
     def _direct_download(rec: VolumeRecord):
         from contextlib import ExitStack
@@ -977,7 +1023,7 @@ def create_app(
             resp.call_on_close(stack.close)
             return resp
 
-        return _direct_call(run)
+        return _direct_call(rec, run)
 
     def _direct_upload(rec: VolumeRecord):
         f = request.files.get("file")
@@ -991,14 +1037,20 @@ def create_app(
 
         def run():
             with _session(rec) as m:
-                # TRUNCATE creates a missing entry; sequential writes ride the
-                # engine's bounded-memory streaming path.
-                with m.open_write(dst) as w:
-                    while chunk := f.stream.read(_STREAM_CHUNK):
-                        w.write(chunk)
+                is_new = not m.exists(dst)
+                try:
+                    # TRUNCATE creates a missing entry; sequential writes ride
+                    # the engine's bounded-memory streaming path.
+                    with m.open_write(dst) as w:
+                        while chunk := f.stream.read(_STREAM_CHUNK):
+                            w.write(chunk)
+                except BaseException:
+                    if is_new:
+                        drop_unwritten(m, dst)
+                    raise
             return jsonify(name=name), 201
 
-        return _direct_call(run)
+        return _direct_call(rec, run)
 
     def _direct_mkdir(rec: VolumeRecord):
         path = _req_path()
@@ -1010,7 +1062,7 @@ def create_app(
                 m.mkdir(path, parents=True)  # parents matches os.makedirs
             return jsonify(path=path), 201
 
-        return _direct_call(run)
+        return _direct_call(rec, run)
 
     def _direct_delete(rec: VolumeRecord):
         path = _req_path()
@@ -1025,7 +1077,7 @@ def create_app(
                     m.remove(path)
             return "", 204
 
-        return _direct_call(run)
+        return _direct_call(rec, run)
 
     def _files_ctx(vid: str, *, want: str | None = None):
         """Resolve (record, root, abs-path) for a files request, or an error
@@ -1175,7 +1227,7 @@ def create_app(
                         m.move(src, dst)
                 return jsonify(src=src, dst=dst), 200
 
-            return _direct_call(run)
+            return _direct_call(rec, run)
         root = _files_root(rec)
         if root is None:
             return jsonify(error="volume is not mounted"), 409
@@ -1197,16 +1249,14 @@ def create_app(
     def list_filesystems():
         out = []
         for fsr in store.list_fs():
-            try:
-                size = os.stat(fsr.sqlite_path).st_size
-            except OSError:
-                size = None
             out.append(
                 {
                     "id": fsr.id,
                     "display_name": fsr.display_name,
                     "created_at": fsr.created_at,
-                    "size_bytes": size,
+                    # as SQLite counts it, which is what the limit is held
+                    # against; the file alone lags while the drive is in use
+                    "size_bytes": limits.size_of(fsr.sqlite_path),
                     "volumes": [_volume_item(v) for v in store.volumes_of(fsr.id)],
                 }
             )
@@ -1249,6 +1299,10 @@ def create_app(
             return err
         if (err := _upload_too_large()) is not None:
             return err
+        # the body is the drive plus a few hundred bytes of form framing, so
+        # one clearly past the limit is refused before it is read
+        if (err := _drive_too_large(request.content_length)) is not None:
+            return err
         f = request.files.get("file")
         if f is None or not f.filename:
             return jsonify(error="multipart field 'file' is required"), 400
@@ -1260,6 +1314,11 @@ def create_app(
         fs_id = uuid.uuid4().hex
         sqlite_path = _sqlite_path(fs_id)
         f.save(sqlite_path)  # werkzeug streams to disk in chunks
+        # the exact size, now that it is known (and the only check there is
+        # for a request that did not give its length)
+        if (err := _drive_too_large(os.path.getsize(sqlite_path))) is not None:
+            os.unlink(sqlite_path)
+            return err
 
         # Read volume rows directly (metadata is never encrypted); a file
         # without the aloelite schema is rejected and removed.
@@ -1481,6 +1540,7 @@ def create_app(
             for name in _POLICY_WHO
         }
         out["max_upload_size"] = config.get("policy.max_upload_size") or None
+        out["max_drive_size"] = config.get("policy.max_drive_size") or None
         return jsonify(out), 200
 
     @app.get("/health")
