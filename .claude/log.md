@@ -446,3 +446,33 @@ Next:
   checked instead of remembered.
 - doc/volume_manager.md and doc/csi_driver.md still say Volume Manager.
   They describe the provisioner, so the rename there is the owner's call.
+
+## 2026-11-28 drive manager: step 5, host policy
+
+Plan: the owner merged steps 1 to 4 and said to go straight to step 5
+(host policy and a volume's Info card) on a branch from main, without
+waiting for pull request #13's checks. Outside I0 Seed; his word in the
+project thread is the authority. Started 22:12 UTC; limits.run_minutes
+is 60, so the run stops at the first part boundary after 23:12.
+
+Step 5 is three parts. Each is a pull request that leaves a working
+product, stacked in this order:
+1. claude/project-thread-wwekkv, on main. Host policy: who may create,
+   import and download a drive (everyone, admins or nobody) and the
+   largest single upload. Declared in manager/config.py's one table with
+   the runtime flag, enforced by the API, reported by GET /policy, and
+   the page does not offer what the caller may not do.
+2. claude/project-thread-wwekkv-2, on 1. A limit on a drive's size. It
+   has to hold for every client the drive manager serves (the page,
+   WebDAV, S3), so it is a page-count cap on the engine connection, and
+   the engine's txn() has to stop hiding SQLite's "full" error behind a
+   failed ROLLBACK first (seen in a scratch run: a 2 MiB cap answered
+   "cannot rollback - no transaction is active").
+3. claude/project-thread-wwekkv-3, on 2. A volume's Info card from its
+   three-dot menu: its properties, retention editable, PIN change, and
+   a chunk size chosen at creation inside a range the host sets.
+
+Reading chosen for the owner's "is upload/download okay?": moving a
+whole drive on and off the host (import, download), which is where his
+message asked it. Files inside a volume are limited by size, not
+switched off. Said in the pull request.
