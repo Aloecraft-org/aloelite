@@ -95,6 +95,27 @@ blocks in README.md, doc/csi_driver.md, doc/volume_manager.md and
 rust/aloelite-extism/README.md (a newer ruff formats Markdown); not from
 this work.
 
+## 2026-11-02 dev builds on merge, nightly.yml retired
+
+Plan: find why no dev release followed dev.4; cut one now; replace the
+cause rather than patch around it.
+
+Done: dev.5 was tagged 2026-10-03 by nightly.yml before its build, the
+build died in `image` (Docker Hub reset), and every nightly after skipped
+because HEAD still matched the dev.5 tag. Dispatched the nightly by hand on
+2026-11-02 for v0.5.0-dev.6 (0a23703, published). Then turned on
+technoproj v0.4.1's `dev_builds`: release.yml runs on push to main, the
+shared preflight allocates the number, and the publish leg creates the
+tag after the build passes. release.yml rehearses on pull_request
+instead of on a branch push. nightly.yml kept at the owner's word ("merge
+to main produces a dev release; nightly is released nightly") but now
+dispatches release.yml with the next number and pushes no tag, skipping
+when HEAD already has one or a main release run is going. technoproj
+needs no change.
+
+Learned: the session clone's origin/main was stale (b4ea3be); fetch main
+before branching.
+
 ## 2026-11-28 postgres benchmark suite
 
 Plan: the owner asked directly for benchmarks, Postgres first, outside
@@ -446,6 +467,35 @@ Next:
   checked instead of remembered.
 - doc/volume_manager.md and doc/csi_driver.md still say Volume Manager.
   They describe the provisioner, so the rename there is the owner's call.
+
+## 2026-11-28 dev builds on merge: pull request #13 brought up to main
+
+Plan: the owner asked why merging #21 to #26 cut no dev build, then
+chose "bring #13 up to date". Merge main into
+claude/project-thread-nayceo, resolve the conflicts, run the release
+checks, push. Nothing else on this branch.
+
+Done: the cause is that #13 was never merged. main has no `dev_builds`
+in .technoproj (`technoproj release dev-tag --if-changed` exits 1 there
+and prints v0.5.0-dev.9 on this branch), and its release.yml does not
+run on a push to main. v0.5.0-dev.7 and dev.8 came from the nightly,
+which GitHub starts 8 to 11 hours after its 06:00 UTC schedule; today's
+ran at 14:53 UTC, before the day's merges. Merged main (a3085eb) into
+this branch. Two conflicts: this log, where both sides had appended
+(the 2026-11-02 entry now sits in date order), and changelog.json,
+regenerated with `technoproj-changelog generate`. `technoproj check`,
+`technoproj release check-workflow`, `technoproj-changelog check` and
+`consistency` pass on the result.
+
+Since the batch entry above: the owner merged #21, #22, #24, #25 and
+#26, the last three in one go as a GitHub stack, which rebased the
+branches itself. That entry's "Not checked: CI" no longer holds: CI ran
+green on every head (started by hand with workflow_dispatch while the
+pull requests were stacked) and on main after the merges.
+
+Next: the owner merges #13, and that merge cuts v0.5.0-dev.9. Step 5
+starts on its own branch from main at his word ("jump straight to step
+5").
 
 ## 2026-11-28 drive manager: step 5, host policy
 
