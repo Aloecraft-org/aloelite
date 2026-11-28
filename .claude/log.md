@@ -467,3 +467,32 @@ Next:
   checked instead of remembered.
 - doc/volume_manager.md and doc/csi_driver.md still say Volume Manager.
   They describe the provisioner, so the rename there is the owner's call.
+
+## 2026-11-28 dev builds on merge: pull request #13 brought up to main
+
+Plan: the owner asked why merging #21 to #26 cut no dev build, then
+chose "bring #13 up to date". Merge main into
+claude/project-thread-nayceo, resolve the conflicts, run the release
+checks, push. Nothing else on this branch.
+
+Done: the cause is that #13 was never merged. main has no `dev_builds`
+in .technoproj (`technoproj release dev-tag --if-changed` exits 1 there
+and prints v0.5.0-dev.9 on this branch), and its release.yml does not
+run on a push to main. v0.5.0-dev.7 and dev.8 came from the nightly,
+which GitHub starts 8 to 11 hours after its 06:00 UTC schedule; today's
+ran at 14:53 UTC, before the day's merges. Merged main (a3085eb) into
+this branch. Two conflicts: this log, where both sides had appended
+(the 2026-11-02 entry now sits in date order), and changelog.json,
+regenerated with `technoproj-changelog generate`. `technoproj check`,
+`technoproj release check-workflow`, `technoproj-changelog check` and
+`consistency` pass on the result.
+
+Since the batch entry above: the owner merged #21, #22, #24, #25 and
+#26, the last three in one go as a GitHub stack, which rebased the
+branches itself. That entry's "Not checked: CI" no longer holds: CI ran
+green on every head (started by hand with workflow_dispatch while the
+pull requests were stacked) and on main after the merges.
+
+Next: the owner merges #13, and that merge cuts v0.5.0-dev.9. Step 5
+starts on its own branch from main at his word ("jump straight to step
+5").
