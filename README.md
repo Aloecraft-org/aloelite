@@ -539,6 +539,13 @@ docker run -d --privileged \
 | `PATCH` | `/filesystems/<id>` | Rename a filesystem file (`display_name`) |
 | `GET` | `/filesystems/<id>/export` | Checkpoint + stream the file, named by `display_name` |
 | `POST` | `/filesystems/import` | Upload an Aloelite `.sqlite` file and register its volumes (multipart field `file`) |
+| `GET` | `/session` | Whether sign-in is on, and who this client is signed in as |
+| `POST` | `/session` | Sign in (`username`, `password`) |
+| `DELETE` | `/session` | Sign out |
+| `GET` | `/users` | List users (admins) |
+| `POST` | `/users` | Add a user (admins) |
+| `PATCH` | `/users/<name>` | Change a password or the admin role |
+| `DELETE` | `/users/<name>` | Remove a user (admins) |
 | `GET` | `/health` | Preflight results and warnings |
 | `GET` | `/` | The Drive Manager web UI |
 | `GET` | `/admin` | Redirects to `/` (where the UI used to live) |
