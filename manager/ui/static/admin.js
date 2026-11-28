@@ -9,13 +9,13 @@
 function app() {
   return {
     apiBase: '',   // empty = same origin; set to 'http://localhost:8080' for cross-origin dev
-    fss: [],       // filesystems, each with .volumes
+    fss: [],       // drives (the API's "filesystems"), each with .volumes
     log: [],
     loading: false,
     apiOk: false,
 
     showCreate: false,
-    newName: '', newEnc: false, newPin: '', newPin2: '', newFsId: '', newShowTarget: false,
+    newName: '', newEnc: false, newPin: '', newPin2: '', newFsId: '',
     createErr: '', creating: false,
 
     mountTarget: null,
@@ -161,6 +161,7 @@ function app() {
       // all land where the user was.
       window.addEventListener('hashchange', () => this._applyHash());
       this._applyHash();
+      if (!this.expVol) this._railShowIfPhone();
       try {
         const h = await this.api('GET', '/health');
         if (h.ok) this.preflightWarnings = h.data.warnings || [];
@@ -244,7 +245,7 @@ function app() {
         this.addLog(`Created "${this.newName.trim()}"`);
         this._modal('createModal').hide();
         this.newName = ''; this.newEnc = false; this.newPin = ''; this.newPin2 = '';
-        this.newFsId = ''; this.newShowTarget = false;
+        this.newFsId = '';
         await this.refresh();
         if (m.ok) {
           const v = this._vol(vid);
@@ -282,6 +283,7 @@ function app() {
       this.expVol = v; this.expPath = path || '/'; this.expEntries = [];
       this.expSel = []; this.expErr = '';
       this.expNeedPin = true; this.unlockPin = ''; this.unlockErr = '';
+      this._railHide();
       this._syncHash();
       this.$nextTick(() => document.querySelector('#unlockPane input')?.focus());
     },
@@ -317,11 +319,27 @@ function app() {
       else this.addLog(`Lock "${v.name}" failed: ${r.data?.error}`);
     },
 
-    // -- filesystem actions -------------------------------------------------
+    // -- drive actions ------------------------------------------------------
+    // A drive is one aloelite file; the API calls it a filesystem.
     addVolume(f) { this.newFsId = f.id; this.showCreate = true; },
 
+    // "+ New > New volume": into the drive being looked at, when there is one.
+    newVolume() {
+      const cur = this.expVol && this.fss.find(f => f.volumes.some(v => v.id === this.expVol.id));
+      this.newFsId = cur ? cur.id : '';
+      this.showCreate = true;
+    },
+
+    // -- the rail as a drawer (phone) ---------------------------------------
+    // From md up the rail is a plain column and these do nothing visible.
+    _rail() { return bootstrap.Offcanvas.getOrCreateInstance(document.getElementById('rail')); },
+    _railHide() { this._rail().hide(); },
+    _railShowIfPhone() {
+      if (window.matchMedia('(max-width: 767.98px)').matches) this._rail().show();
+    },
+
     async renameFs(f) {
-      const name = await this.ask('Rename file', f.display_name, 'Rename');
+      const name = await this.ask('Rename drive', f.display_name, 'Rename');
       if (!name || name === f.display_name) return;
       const r = await this.api('PATCH', `/filesystems/${f.id}`, { display_name: name });
       if (!r.ok) this.addLog(`Rename failed: ${r.data?.error}`);
@@ -444,6 +462,7 @@ function app() {
       this.expVol = v; this.expPath = path || '/'; this.expEntries = []; this.expErr = '';
       this.expQuery = ''; this.expSel = []; this.expNeedPin = false;
       this._dropThumbs();
+      this._railHide();
       this._syncHash();
       this.loadFiles();
     },
@@ -453,6 +472,7 @@ function app() {
       this.expQuery = ''; this.expSel = []; this.expNeedPin = false;
       this._dropThumbs();
       this._syncHash();
+      this._railShowIfPhone();  // nothing open: the drawer is the way forward
     },
 
     // A volume is open AND this browser may use it: the file actions are live.
@@ -1404,9 +1424,9 @@ function app() {
         if (String.fromCharCode(...head) === magic) {
           // both outcomes are legitimate, so name them on the buttons rather
           // than making the user decode OK/Cancel
-          const imp = await this.confirm('That looks like an aloelite file',
-            `"${file.name}" is an aloelite filesystem. Import it as its own ` +
-            'filesystem, or store it as an ordinary file inside this volume?',
+          const imp = await this.confirm('That looks like a drive',
+            `"${file.name}" is an aloelite drive. Import it as its own ` +
+            'drive, or store it as an ordinary file inside this volume?',
             'Import it', false, 'Store as a file');
           if (imp) { await this._importFile(file); return; }
         }

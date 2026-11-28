@@ -336,3 +336,24 @@ first. `ruff format --check .` flags the same five files as main.
 Next: the owner reviews the draft pull request and the doc's open
 questions. The scratch Playwright script is not committed; folding its
 checks into script/ui_check.py is the follow-up if the layout is kept.
+
+## 2026-11-28 manager UI: the owner's answers
+
+Plan: the owner answered the design doc's open questions in the thread.
+Record them in the doc (several users with per-volume grants; "drive"
+for an aloelite file; three-dot menu; no-build-step stays the default;
+versions and Trash are worth new verbs; phone is critical and the rail
+becomes a drawer; pastes undecided; plus a SQLite explorer and a
+client-only wasm mode as new scope). In the prototype, same branch and
+pull request: say "drive" in the page, make the rail a drawer on a
+phone, and make several volumes in one drive practical.
+
+Done: the doc has Decisions, Added scope, a parked utility-bar idea and
+four new open questions. admin.html and admin.js: UI labels say drive
+(routes unchanged), the rail is a bootstrap responsive offcanvas that
+opens by itself while no volume is open, the New volume dialog always
+shows the drive select and starts on the open volume's drive.
+browser_check.py 8 of 8, ui_check.py 28 of 28, `pytest manager` 176.
+
+Next: the owner decides how far "drive" goes (API, CLI, docs), and the
+access-control design is its own piece of work before any code.

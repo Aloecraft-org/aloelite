@@ -36,18 +36,19 @@
     .app-main.drop-hover { outline: 2px dashed #0d6efd; outline-offset: -8px; }
     .app-details { flex: 0 0 18rem; overflow-y: auto; padding: 1rem;
                    background: #fff; border-left: 1px solid #dee2e6; }
+    /* bootstrap makes an .offcanvas-md transparent from md up; the rail is
+       a white column there, so say so after it */
+    .app-rail { background: #fff !important; }
     .only-phone { display: none; }
     @media (max-width: 991.98px) { .app-details { display: none; } }
-    /* Phone: one column at a time. The rail is the page until a volume is
-       open, then the explorer is, with a way back in the top bar. */
+    /* Phone: the rail is a drawer (bootstrap's responsive offcanvas), opened
+       from the top bar, and open by itself while no volume is. */
     @media (max-width: 767.98px) {
       .app-brand { flex-basis: auto; }
-      .app-rail { flex-basis: 100%; border-right: 0; }
-      body.has-vol .app-rail { display: none; }
-      body:not(.has-vol) .app-main { display: none; }
-      body:not(.has-vol) .app-filter { display: none; }
-      body.has-vol .only-phone { display: inline-block; }
-      body.has-vol .app-brand-name { display: none; }
+      .app-brand-name { display: none; }
+      .app-rail { --bs-offcanvas-width: min(19rem, 88vw); border-right: 0; }
+      .only-phone { display: inline-block; }
+      .app-main { padding: .75rem; }
     }
 
     /* --- rail ------------------------------------------------------------ */
@@ -180,14 +181,15 @@
 <!-- No x-init: Alpine calls a component's init() itself, and naming it here
      as well ran it twice -- two refreshes on every load, and two listeners on
      everything init() subscribes to. -->
-<body x-data="app()" :class="expVol ? 'has-vol' : ''"
+<body x-data="app()"
       @keydown.escape.window="selEscape()">
 
 <header class="app-top">
   <div class="app-brand">
-    <!-- phone only: the rail is hidden while a volume is open -->
+    <!-- phone only: the rail is a drawer there -->
     <button type="button" class="btn btn-sm btn-outline-secondary only-phone"
-            @click="closeExplorer()" aria-label="Back to volumes">&#8249; Volumes</button>
+            data-bs-toggle="offcanvas" data-bs-target="#rail" aria-controls="rail"
+            aria-label="Drives and volumes">&#9776;</button>
     <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6"
          viewBox="0 0 24 24" aria-hidden="true">
       <ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/>
@@ -214,7 +216,8 @@
 <div class="app-body">
 
 <!-- ======================= rail: create + volumes ======================= -->
-<aside class="app-rail" aria-label="Volumes">
+<aside class="app-rail offcanvas-md offcanvas-start" id="rail" tabindex="-1"
+       aria-label="Drives and volumes">
   <!-- One menu for everything that can be created. The file entries act on
        the open folder, so they are disabled until a volume is open. -->
   <div class="dropdown">
@@ -236,10 +239,10 @@
       <li><a class="dropdown-item" href="#" :class="expReady ? '' : 'disabled'"
              @click.prevent="openPastes()">Pastes</a></li>
       <li><hr class="dropdown-divider"></li>
-      <li><a class="dropdown-item" href="#" @click.prevent="showCreate = true">New volume</a></li>
+      <li><a class="dropdown-item" href="#" @click.prevent="newVolume()">New volume</a></li>
       <li>
         <label class="dropdown-item mb-0">
-          Import a filesystem
+          Import a drive
           <input type="file" hidden accept=".sqlite,.fs,.aloe,application/octet-stream"
                  @change="importFs($event)">
         </label>
@@ -251,11 +254,11 @@
   <div x-show="fss.length === 0 && apiOk" x-cloak class="text-center text-muted py-4">
     <div class="fs-4 mb-1">&#128190;</div>
     <div class="mb-2">Nothing here yet.</div>
-    <button class="btn btn-sm btn-primary" @click="showCreate = true">Create your first volume</button>
-    <div class="small mt-2">…or import an aloelite file you already have.</div>
+    <button class="btn btn-sm btn-primary" @click="newVolume()">Create your first volume</button>
+    <div class="small mt-2">…or import a drive (an aloelite file) you already have.</div>
   </div>
 
-  <!-- filesystems, each with its volumes -->
+  <!-- drives (one aloelite file each), each with its volumes -->
   <template x-for="f in fss" :key="f.id">
     <div>
       <div class="rail-fs">
@@ -266,9 +269,9 @@
                   :aria-label="'Actions for ' + f.display_name">&#8943;</button>
           <ul class="dropdown-menu dropdown-menu-end" style="font-size:.85rem;">
             <li><a class="dropdown-item" href="#" @click.prevent="addVolume(f)">Add a volume</a></li>
-            <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename</a></li>
+            <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename the drive</a></li>
             <li><a class="dropdown-item" href="#" @click.prevent="downloadFs(f)"
-                   title="Download the file — take it with you">Download the file</a></li>
+                   title="Download the drive as one file — take it with you">Download the drive</a></li>
           </ul>
         </div>
       </div>
@@ -369,7 +372,9 @@
   <!-- nothing open -->
   <div x-show="!expVol && apiOk" x-cloak class="text-center text-muted" style="margin-top:18vh;">
     <div class="fs-1 mb-2">&#128193;</div>
-    <div>Choose a volume on the left, or create one with <strong>+ New</strong>.</div>
+    <div>Choose a volume, or create one with <strong>+ New</strong>.</div>
+    <button type="button" class="btn btn-sm btn-outline-secondary mt-3 only-phone"
+            data-bs-toggle="offcanvas" data-bs-target="#rail">Show drives and volumes</button>
   </div>
 
   <!-- locked: the PIN is asked for where the files will be -->
@@ -628,13 +633,12 @@
             There is no recovery. If you lose the PIN, the data is gone.
           </div>
         </div>
-        <div x-show="fss.length && !newFsId" class="mb-2">
-          <a href="#" class="small" @click.prevent="newShowTarget = !newShowTarget">Advanced…</a>
-        </div>
-        <div x-show="newShowTarget || newFsId" class="mb-3">
-          <label class="form-label small">Add to file</label>
-          <select class="form-select form-select-sm" x-model="newFsId">
-            <option value="">(new file)</option>
+        <!-- Always offered once a drive exists: several volumes in one
+             drive is an ordinary thing to want, not an advanced one. -->
+        <div x-show="fss.length" class="mb-3">
+          <label class="form-label small" for="newDrive">Drive</label>
+          <select class="form-select form-select-sm" id="newDrive" x-model="newFsId">
+            <option value="">A new drive</option>
             <template x-for="f in fss" :key="f.id">
               <option :value="f.id" x-text="f.display_name"></option>
             </template>
@@ -744,8 +748,8 @@
         <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body small">
-        <strong x-text="delTarget?.name"></strong> and its backing file will be permanently removed.
-        This cannot be undone.
+        <strong x-text="delTarget?.name"></strong> will be permanently removed. If it is
+        the last volume in its drive, the drive's file is deleted too. This cannot be undone.
       </div>
       <div class="modal-footer py-2">
         <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Cancel</button>

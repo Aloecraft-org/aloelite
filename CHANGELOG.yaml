@@ -252,8 +252,11 @@ releases:
     changed:
       - |
         **The manager's file explorer is the page, not a modal.** Volumes
-        sit in a left rail, grouped under the filesystem file they live in,
-        and the open folder fills the page. The folder is in the URL
+        sit in a left rail, grouped under the drive they live in, and the
+        open folder fills the page. The page calls an aloelite file a
+        drive; the routes still say `filesystems`. On a phone the rail is a
+        drawer. The New volume dialog always offers the drive to add to,
+        and starts on the drive being looked at. The folder is in the URL
         (`/admin#/v/<volume id>/<path>`), so reload, back and forward, and
         bookmarks land where you were. One "+ New" menu holds upload, new
         folder, new text file, new sketch, pastes, new volume and import.

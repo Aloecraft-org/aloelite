@@ -282,9 +282,13 @@ def run_phone(page):
     """The columns fold away below md; the data must not go with them."""
     page.goto(f"{BASE}/admin")
     page.wait_for_timeout(1500)
-    page.locator(".rail-vol", has_text=VOL_NAME).first \
+    # nothing is open yet, so the rail's drawer has opened by itself
+    rail = page.locator("#rail")
+    check("phone: the drawer is open while no volume is", rail.is_visible())
+    rail.locator(".rail-vol", has_text=VOL_NAME).first \
         .locator(".rail-vol-open").click()
     page.wait_for_timeout(1600)
+    check("phone: opening a volume closes the drawer", not rail.is_visible())
     page.get_by_role("link", name=FOLDER).first.click()
     page.wait_for_timeout(1300)
     check("phone: Size column is hidden",
