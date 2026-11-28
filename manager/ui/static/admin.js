@@ -59,6 +59,15 @@ function app() {
     edView: 'edit', edLang: '',
     // paste bin: newest-first entries of the volume's /pastes folder
     pbText: '', pbEntries: [], pbBusy: false, pbErr: '',
+    // sign-in. usersOn: the host turned it on. me: who this browser is signed
+    // in as. needSignIn: it is on and nobody is, so only the sign-in pane shows.
+    usersOn: false, me: null, needSignIn: false, _started: false,
+    siName: '', siPass: '', siErr: '', siBusy: false,
+    // which page fills the main area: 'files' (the explorer) or 'users'
+    page: 'files',
+    users: [], usersErr: '', usersBusy: false,
+    nuName: '', nuPass: '', nuAdmin: false,
+    pwName: '', pwOwn: false, pwCur: '', pwNew: '', pwErr: '', pwBusy: false,
     // utility bar (top bar): which mode its one input is in. A mode is an
     // entry here plus a menu item and an input in admin.html.
     utilMode: 'filter',
@@ -167,18 +176,132 @@ function app() {
         () => this._skInit());
       try { this.expView = localStorage.getItem('aloe_view') === 'grid' ? 'grid' : 'list'; } catch {}
       try { if (localStorage.getItem('aloe_util') === 'paste') this.utilMode = 'paste'; } catch {}
+      await this.loadSession();
+      if (!this.needSignIn) await this._start();
+      // reopen showCreate watcher so Alpine show/hide still works alongside BS modals
+      this.$watch('showCreate', v => v ? this._modal('createModal').show() : this._modal('createModal').hide());
+    },
+
+    // Everything that needs the API to answer: run at load, and again after
+    // a sign-in.
+    async _start() {
       await this.refresh();
-      // The open folder is in the URL, so reload, back/forward and bookmarks
-      // all land where the user was.
-      window.addEventListener('hashchange', () => this._applyHash());
+      if (!this._started) {
+        this._started = true;
+        // The open folder is in the URL, so reload, back/forward and
+        // bookmarks all land where the user was.
+        window.addEventListener('hashchange', () => { if (!this.needSignIn) this._applyHash(); });
+      }
       this._applyHash();
-      if (!this.expVol) this._railShowIfPhone();
+      if (!this.expVol && this.page === 'files') this._railShowIfPhone();
       try {
         const h = await this.api('GET', '/health');
         if (h.ok) this.preflightWarnings = h.data.warnings || [];
       } catch {}
-      // reopen showCreate watcher so Alpine show/hide still works alongside BS modals
-      this.$watch('showCreate', v => v ? this._modal('createModal').show() : this._modal('createModal').hide());
+    },
+
+    // -- sign-in ------------------------------------------------------------
+    async loadSession() {
+      try {
+        const r = await this.api('GET', '/session');
+        if (r.ok) {
+          this.usersOn = !!r.data.users; this.me = r.data.user;
+          this.needSignIn = this.usersOn && !this.me;
+        }
+      } catch { /* refresh() reports an unreachable API */ }
+    },
+
+    async signIn() {
+      this.siBusy = true; this.siErr = '';
+      try {
+        const r = await this.api('POST', '/session', { username: this.siName, password: this.siPass });
+        if (r.ok) {
+          this.me = r.data.user; this.usersOn = true; this.needSignIn = false;
+          this.siPass = '';
+          await this._start();
+        } else {
+          this.siErr = r.data?.error || `Could not sign in (${r.status}).`;
+        }
+      } catch { this.siErr = 'Could not reach API.'; }
+      this.siBusy = false;
+    },
+
+    async signOut() {
+      try { await this.api('DELETE', '/session'); } catch {}
+      this._signedOut();
+    },
+
+    // Nobody is signed in any more (signed out here, or the session ended):
+    // forget what was on the page and show the sign-in pane.
+    _signedOut() {
+      if (!this.usersOn) return;
+      this.me = null; this.needSignIn = true;
+      this.fss = []; this.users = []; this.page = 'files';
+      this.expVol = null; this.expEntries = []; this.expSel = []; this.expNeedPin = false;
+      this._railHide();
+      this.$nextTick(() => document.querySelector('#signInPane input')?.focus());
+    },
+
+    // -- pages other than the explorer --------------------------------------
+    showPage(page) {
+      if (page === 'users' && !this.me?.admin) page = 'files';
+      this.page = page;
+      this._railHide();
+      this._syncHash();
+      if (page === 'users') this.loadUsers();
+    },
+
+    async loadUsers() {
+      this.usersErr = '';
+      const r = await this.api('GET', '/users');
+      if (r.ok) this.users = r.data;
+      else this.usersErr = r.data?.error || `Could not load users (${r.status}).`;
+    },
+
+    async userAdd() {
+      this.usersBusy = true; this.usersErr = '';
+      const r = await this.api('POST', '/users',
+        { username: this.nuName, password: this.nuPass, admin: this.nuAdmin });
+      this.usersBusy = false;
+      if (r.ok) {
+        this.toast(`Added ${r.data.name}`);
+        this.nuName = ''; this.nuPass = ''; this.nuAdmin = false;
+        await this.loadUsers();
+      } else this.usersErr = r.data?.error || `Could not add the user (${r.status}).`;
+    },
+
+    async userSetAdmin(u, admin) {
+      const r = await this.api('PATCH', `/users/${encodeURIComponent(u.name)}`, { admin });
+      if (!r.ok) this.toast(r.data?.error || 'Could not change the role', false);
+      await this.loadUsers();
+    },
+
+    async userRemove(u) {
+      if (!await this.confirm(`Remove ${u.name}?`,
+        `${u.name} is signed out everywhere and can no longer sign in.`, 'Remove', true)) return;
+      const r = await this.api('DELETE', `/users/${encodeURIComponent(u.name)}`);
+      if (!r.ok) this.toast(r.data?.error || 'Could not remove the user', false);
+      else this.toast(`Removed ${u.name}`);
+      await this.loadUsers();
+    },
+
+    pwOpen(name) {
+      this.pwName = name; this.pwOwn = name === this.me?.name;
+      this.pwCur = ''; this.pwNew = ''; this.pwErr = '';
+      this._modal('pwModal').show();
+    },
+
+    async pwSave() {
+      this.pwBusy = true; this.pwErr = '';
+      const body = { password: this.pwNew };
+      if (this.pwOwn) body.current_password = this.pwCur;
+      const r = await this.api('PATCH', `/users/${encodeURIComponent(this.pwName)}`, body);
+      this.pwBusy = false;
+      if (r.ok) {
+        this._modal('pwModal').hide();
+        this.toast(this.pwOwn ? 'Password changed' : `Password set for ${this.pwName}`);
+        this.pwCur = ''; this.pwNew = '';
+      } else this.pwErr = r.data?.error || `Could not save (${r.status}).`;
     },
 
     addLog(msg) {
@@ -201,6 +324,8 @@ function app() {
       const r = await fetch(this.apiBase + path, opts);
       const ct = r.headers.get('content-type') || '';
       const data = ct.includes('application/json') ? await r.json() : null;
+      // the session ended under us (expired, or signed out in another tab)
+      if (r.status === 401 && data?.error === 'sign in required') this._signedOut();
       return { ok: r.ok, status: r.status, data };
     },
 
@@ -493,6 +618,7 @@ function app() {
 
     // -- the open folder, in the URL: #/v/<volume id>/<path> ----------------
     _hash() {
+      if (this.page !== 'files') return '#/' + this.page;
       if (!this.expVol) return '';
       const segs = this.expPath.split('/').filter(Boolean).map(encodeURIComponent);
       return '#/v/' + this.expVol.id + (segs.length ? '/' + segs.join('/') : '');
@@ -510,6 +636,9 @@ function app() {
     // make the page agree with it. Our own _syncHash writes land here too and
     // fall through as "already there".
     _applyHash() {
+      const pg = (location.hash || '').match(/^#\/(users)$/);
+      if (pg) { if (this.page !== pg[1]) this.showPage(pg[1]); return; }
+      this.page = 'files';
       const m = (location.hash || '').match(/^#\/v\/([^/]+)(\/.*)?$/);
       if (!m) { if (this.expVol) this.closeExplorer(); return; }
       let path = '/';

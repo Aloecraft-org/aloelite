@@ -34,8 +34,9 @@ def main() -> int:
         "files in aloelite filesystems from a browser.",
         epilog="Environment variables ALOELITE_API_PORT, ALOELITE_API_HOST, "
         "ALOELITE_ROOT, ALOELITE_DIRECT_ONLY, ALOELITE_WEBDAV, "
-        "ALOELITE_TLS_CERT, ALOELITE_TLS_KEY, ALOELITE_TLS_SELF_SIGNED, and "
-        "ALOELITE_INSECURE are honored when the corresponding flag is absent.",
+        "ALOELITE_CONFIG, ALOELITE_TLS_CERT, ALOELITE_TLS_KEY, "
+        "ALOELITE_TLS_SELF_SIGNED, and ALOELITE_INSECURE are honored when the "
+        "corresponding flag is absent.",
     )
     ap.add_argument(
         "-v",
@@ -46,10 +47,24 @@ def main() -> int:
     ap.add_argument("-p", "--port", type=int, help="listen port (default 8080)")
     ap.add_argument(
         "--host",
-        help="bind address (default 127.0.0.1; the API has no "
-        "authentication, so binding wider exposes every volume)",
+        help="bind address (default 127.0.0.1; without a configured admin "
+        "the API has no authentication, so binding wider exposes every "
+        "volume)",
     )
     ap.add_argument("--root", help="data directory (default ~/.aloelite)")
+    ap.add_argument(
+        "--config",
+        metavar="PATH",
+        help="the host's settings file (default: drive-manager.yaml in the "
+        "data directory, if it exists). Naming an admin there turns sign-in "
+        "on; see manager/config.py for every setting.",
+    )
+    ap.add_argument(
+        "--hash-password",
+        action="store_true",
+        help="read a password (prompted, or from stdin when piped), print "
+        "its hash for admin.password_hash in the settings file, and exit",
+    )
     ap.add_argument(
         "--auth",
         choices=["cookie", "off"],
@@ -95,11 +110,36 @@ def main() -> int:
     ap.add_argument(
         "--insecure",
         action="store_true",
-        help="permit WebDAV on a non-loopback address without TLS. Only for "
-        "when something in front of this terminates TLS: otherwise the "
-        "Basic-auth PIN crosses the network in cleartext on every request.",
+        help="permit WebDAV, or sign-in, on a non-loopback address without "
+        "TLS. Only for when something in front of this terminates TLS: "
+        "otherwise the Basic-auth PIN, passwords and session cookies cross "
+        "the network in cleartext.",
     )
     args = ap.parse_args()
+
+    if args.hash_password:
+        import getpass
+        import sys
+
+        from .users import PASSWORD_MIN, hash_password
+
+        if sys.stdin.isatty():
+            secret = getpass.getpass("Password: ")
+            if secret != getpass.getpass("Again: "):
+                print("error: the two entries differ", file=sys.stderr)
+                return 2
+        else:
+            secret = sys.stdin.readline().rstrip("\r\n")
+        if len(secret) < PASSWORD_MIN:
+            print(
+                f"error: a password is at least {PASSWORD_MIN} characters",
+                file=sys.stderr,
+            )
+            return 2
+        print(hash_password(secret))
+        return 0
+    if args.config:
+        os.environ["ALOELITE_CONFIG"] = args.config
 
     if args.tls_cert:
         os.environ["ALOELITE_TLS_CERT"] = args.tls_cert

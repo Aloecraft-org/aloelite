@@ -85,6 +85,29 @@ releases:
       host path the manifest grants.
     added:
       - |
+        **The drive manager has users and sign-in, off until the host names
+        an admin.** A settings file (`drive-manager.yaml` in the data
+        directory, or `aloelite-web --config PATH`) or the `ALOELITE_ADMIN_*`
+        environment variables name the admin and its password;
+        `aloelite-web --hash-password` prints the hash to put there. With an
+        admin configured, the web UI shows a sign-in pane and every JSON
+        route answers `401 {"error": "sign in required"}` without a session,
+        except the page, `/health` and the `/session` routes. The admin adds
+        and removes users, sets passwords and grants the admin role on a
+        Users page (`/users` routes); a user changes their own password
+        with the current one. Every signed-in user may use every volume, and
+        an encrypted volume still asks each browser for its PIN. A direct
+        attach records the username as the engine mount's principal, and
+        "Who is attached" lists it. Passwords are stored as scrypt hashes
+        and sessions as hashes of a random token, in the manager's own
+        `drive-manager.db`, never in a drive. Five failed sign-ins in a row
+        pause that username for a minute. Sign-in on a non-loopback address
+        without TLS is refused at start, as WebDAV already is. WebDAV and S3
+        keep their own credentials. Without an admin nothing changes.
+        `manager/config.py` declares every setting once, with its
+        environment variable and whether it may later be changed at
+        runtime.
+      - |
         **A volume has a default retention policy, and a setting for what
         it keeps of a deleted entry. Schema era 4.** Retention was per entry
         only, so a volume of files nobody had configured kept every version

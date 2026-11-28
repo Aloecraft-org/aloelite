@@ -23,9 +23,31 @@ from .engine.supervisor import MountSupervisor
 VOLUMES_JSON = os.path.join(ALOELITE_ROOT, "volumes.json")
 
 
-def build(store=None, supervisor=None, registry=None):
+def load_host_config():
+    """The host's settings: $ALOELITE_CONFIG if set, else drive-manager.yaml
+    in the data root if there is one, then the environment over either. A
+    file that cannot be honoured stops the start rather than being half-read."""
+    from .config import CONFIG_ENV, ConfigError, default_path, load
+
+    path = os.environ.get(CONFIG_ENV) or None
+    if path is None and os.path.exists(default_path(ALOELITE_ROOT)):
+        path = default_path(ALOELITE_ROOT)
+    try:
+        config = load(path)
+        config.admin  # resolve now: a bad admin entry is a start-up error
+    except ConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        raise SystemExit(2) from e
+    return config
+
+
+def build(store=None, supervisor=None, registry=None, config=None, state=None):
     """Construct the (store, supervisor, app) triple. Exposed for tests."""
     from .engine.direct import DirectSessionRegistry
+    from .statedb import open_state, state_path
+
+    config = config or load_host_config()
+    state = state or open_state(state_path(ALOELITE_ROOT))
 
     store = store or JsonVolumeStore(VOLUMES_JSON)
     supervisor = supervisor or MountSupervisor(
@@ -38,6 +60,8 @@ def build(store=None, supervisor=None, registry=None):
         registry=registry,
         aloelite_root=ALOELITE_ROOT,
         host_mnt_prefix=HOST_MNT_PREFIX,
+        config=config,
+        state=state,
     )
     return store, supervisor, app
 
@@ -45,8 +69,12 @@ def build(store=None, supervisor=None, registry=None):
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
-def _tls_context(host: str):
+def _tls_context(host: str, users: bool = False):
     """Resolve TLS material, or refuse to serve credentials in the clear.
+
+    `users` says sign-in is on. A password crosses the wire at each sign-in
+    and the session cookie on every request after it, so sign-in off
+    loopback is held to the same rule as WebDAV below.
 
     Returns an ssl_context for app.run, or None for plain HTTP.
 
@@ -107,6 +135,19 @@ def _tls_context(host: str):
             file=sys.stderr,
         )
         raise SystemExit(2)
+    if users and host not in _LOOPBACK and not insecure:
+        print(
+            f"error: refusing to serve sign-in on {host} without TLS.\n"
+            "  Passwords and session cookies would cross the network in "
+            "cleartext.\n"
+            "  Fix by one of:\n"
+            "    --tls-self-signed          (encrypts; must be trusted per client)\n"
+            "    --tls-cert C --tls-key K   (a certificate clients already trust)\n"
+            "    --host 127.0.0.1           (keep it on loopback)\n"
+            "    --insecure                 (you terminate TLS in front of this)",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     return None
 
 
@@ -136,13 +177,15 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
 
-    # The manager has no authentication. In direct-only mode (the local,
-    # no-container on-ramp) bind loopback unless explicitly overridden; the
-    # container/provisioner deployment keeps the 0.0.0.0 default.
+    # Without a configured admin the manager has no authentication. In
+    # direct-only mode (the local, no-container on-ramp) bind loopback unless
+    # explicitly overridden; the container/provisioner deployment keeps the
+    # 0.0.0.0 default.
+    users_on = app.config["USERS"].enabled
     direct_only = os.environ.get("ALOELITE_DIRECT_ONLY", "") not in ("", "0")
     default_host = "127.0.0.1" if direct_only else "0.0.0.0"
     host = os.environ.get("ALOELITE_API_HOST", default_host)
-    if direct_only and host not in ("127.0.0.1", "localhost", "::1"):
+    if direct_only and not users_on and host not in ("127.0.0.1", "localhost", "::1"):
         app.logger.warning(
             "binding %s: the manager API has no authentication — anyone who "
             "can reach this address can read and write every volume",
@@ -150,12 +193,19 @@ def main() -> int:
         )
     port = int(os.environ.get("ALOELITE_API_PORT", "8080"))
 
-    ssl_context = _tls_context(host)
+    ssl_context = _tls_context(host, users=users_on)
     scheme = "https" if ssl_context else "http"
 
     display_host = "localhost" if host in ("127.0.0.1", "::1") else host
     print(f"aloelite drive manager: {scheme}://{display_host}:{port}/")
     print(f"  data root: {ALOELITE_ROOT}")
+    config = app.config["CONFIG"]
+    if config.source:
+        print(f"  config: {config.source}")
+    if users_on:
+        print(f"  sign-in: on (admin: {config.admin[0]})")
+    else:
+        print("  sign-in: off (configure an admin to turn it on)")
     if direct_only:
         print(
             "  mode: direct only (browser access; set ALOELITE_DIRECT_ONLY=0 for FUSE)"
@@ -171,6 +221,7 @@ def main() -> int:
             app.config["DIRECT_REGISTRY"].shutdown()
         finally:
             store.close()
+            app.config["STATE"].close()
     return 0
 
 

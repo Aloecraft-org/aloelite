@@ -72,8 +72,20 @@ from .sigv4 import verify as sigv4_verify
 # Names the manager serves itself. A volume with one of these names cannot be
 # reached through this frontend, and saying so beats a silent 404 from a route
 # that matched something else.
+# manager/test_api_spec.py holds this to the route table: a route added under a
+# new first path segment fails there until the segment is listed here.
 RESERVED_BUCKETS = frozenset(
-    {"admin", "filesystems", "health", "volumes", "dav", "static", "s3"}
+    {
+        "admin",
+        "dav",
+        "filesystems",
+        "health",
+        "s3",
+        "session",
+        "static",
+        "users",
+        "volumes",
+    }
 )
 
 # S3's own default and maximum for a list page.

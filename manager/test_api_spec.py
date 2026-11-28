@@ -84,6 +84,10 @@ def test_route_entries_are_well_formed():
             )
         auth = route.get("auth", "open")
         assert auth in ("open", "gated"), f"{key}: unknown auth mode {auth!r}"
+        session = route.get("session", "user")
+        assert session in ("open", "user", "admin"), (
+            f"{key}: unknown session requirement {session!r}"
+        )
 
 
 # The BEHAVIOR behind `auth: gated` (401 without a session, per-client
@@ -92,6 +96,18 @@ def test_route_entries_are_well_formed():
 # script/browser_check.py. This module deliberately checks only that the spec
 # and the route table agree — a second assertion of the same behavior here
 # would be a weaker duplicate of a stronger test.
+
+
+def test_the_s3_frontend_reserves_every_name_the_manager_serves():
+    """The S3 frontend answers at the root, so a volume named like one of the
+    manager's own first path segments would be shadowed. Each such segment
+    has to be a reserved bucket name."""
+    from manager.s3 import RESERVED_BUCKETS
+
+    own = {r["path"].split("/")[1] for r in _SPEC["routes"]} - {""}
+    assert not own - RESERVED_BUCKETS, (
+        f"add {sorted(own - RESERVED_BUCKETS)} to RESERVED_BUCKETS in manager/s3.py"
+    )
 
 
 def test_auth_section_documents_the_real_credential_names():

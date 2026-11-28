@@ -11,8 +11,8 @@
 # in the template, every utility bar mode here is in the script, every badge
 # here is on the page, and no retired word is shown to a person.
 #
-# Not here yet: version history, Trash, the SQLite explorer, Local Client
-# drives and access control. Each gets its section when it is built.
+# Not here yet: events, version history, Trash, the SQLite explorer, Local
+# Client drives and access control. Each gets its section when it is built.
 # ============================================================================
 
 meta:
@@ -125,6 +125,31 @@ regions:
       The open folder: breadcrumb, a toolbar for the selection, a list or a
       grid, and a details column for a single selected entry.
 
+  - id: signInPane
+    name: sign-in pane
+    where: the whole page below the top bar
+    what: >
+      Shown when the host has turned sign-in on and nobody is signed in. The
+      rail, the utility bar and every drive stay out of sight until someone is.
+  - id: userMenu
+    name: user menu
+    where: top bar, right
+    what: >
+      Who is signed in, with Users (admins), Change password and Sign out.
+      Absent when sign-in is off.
+  - id: usersPage
+    name: Users page
+    where: main, in place of the explorer
+    what: >
+      Admins only. Every user with their role, an action menu for each one
+      that is not set in the config file, and a form to add one.
+  - id: pwModal
+    name: password dialog
+    where: dialog
+    what: >
+      Changing your own password asks for the current one. An admin setting
+      someone else's is not asked for it.
+
 utility_bar:
   modes:
     filter:
@@ -142,3 +167,24 @@ utility_bar:
 # ----------------------------------------------------------------------------
 urls:
   "#/v/<volume id>/<path>": the open volume and folder
+  "#/users": the Users page (an ordinary user lands on the explorer instead)
+
+# ----------------------------------------------------------------------------
+# People. Sign-in is the host's choice (manager/config.py). The page asks
+# GET /session and behaves as one of these.
+# ----------------------------------------------------------------------------
+people:
+  sign_in_off:
+    sees: everything, with no user menu; the page as it was before users existed
+  signed_out:
+    sees: the sign-in pane and nothing else
+  user:
+    sees: every drive and volume; the user menu without Users
+  admin:
+    sees: what a user sees, and the Users page
+  rules:
+    - An encrypted volume asks each browser for its PIN whoever is signed in.
+    - >
+      When a request is answered "sign in required" the page drops what it
+      was showing and returns to the sign-in pane.
+    - A volume attached while signed in lists the user's name under "Who is attached".

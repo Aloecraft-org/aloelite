@@ -613,7 +613,18 @@ The rename into place is atomic; a failed export leaves the previous replica int
 
 **Node metadata** (paths, timestamps, node IDs, directory structure) is stored in plaintext in the SQLite schema. An observer with access to the file can read the filesystem tree even without the PIN. For sensitive deployments, place the backing file on an encrypted volume (LUKS, encrypted home directory, etc.) or use the `pack` primitive to seal a subtree before transport.
 
-The drive manager API is intended for trusted networks. PINs are transmitted in request bodies and never logged or persisted; the derived key is held only for the duration of the mount session.
+Without a configured admin the drive manager has no sign-in and is intended for trusted networks. PINs are transmitted in request bodies and never logged or persisted; the derived key is held only for the duration of the mount session.
+
+**Sign-in.** Naming an admin turns sign-in on for the web UI and the JSON API:
+
+```yaml
+# drive-manager.yaml in the data directory, or --config PATH
+admin:
+  username: admin
+  password_hash: "scrypt$15$8$1$..."   # printed by: aloelite-web --hash-password
+```
+
+The admin adds and removes users in the web UI. Every signed-in user can use every volume (an encrypted one still asks each browser for its PIN), and the username is recorded on each engine mount as its principal. Sign-in off loopback requires TLS, for the reason WebDAV does. WebDAV and S3 keep their own credentials. `manager/config.py` lists every setting and its environment variable.
 
 ## Performance
 

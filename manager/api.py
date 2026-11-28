@@ -38,6 +38,7 @@ import uuid
 from flask import (
     Flask,
     Response,
+    g,
     jsonify,
     redirect,
     render_template,
@@ -49,8 +50,13 @@ from aloelite._sqlite import sqlite3
 
 from . import errors as merr
 from . import httprange
+from .config import Config
+from .config import load as load_config
 from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry
 from .engine.store import FilesystemRecord, VolumeRecord, VolumeStore
+from .statedb import StateDb, open_state
+from .users import COOKIE as USER_COOKIE
+from .users import Throttled, UserError, Users
 
 
 def _default_root() -> str:
@@ -166,6 +172,8 @@ def create_app(
     webdav: bool | None = None,
     s3: bool | None = None,
     s3_credentials: dict | None = None,
+    config: Config | None = None,
+    state: StateDb | None = None,
 ) -> Flask:
     from .ui import STATIC_DIR, TEMPLATES_DIR
 
@@ -196,6 +204,61 @@ def create_app(
     if auth_mode not in ("off", "cookie"):
         raise ValueError(f"ALOELITE_AUTH must be 'off' or 'cookie', not {auth_mode!r}")
     cookie_auth = auth_mode == "cookie"
+
+    # -- who is asking -------------------------------------------------------
+    # Sign-in is off until the host configures an admin (manager/config.py),
+    # and then it gates everything below except the routes a person needs in
+    # order to sign in. `state` is the drive manager's own database; left out,
+    # it lives in memory, which is what a test wants and never what
+    # manager/__main__.py passes.
+    config = config or load_config()
+    state = state or open_state(":memory:")
+    users = Users(state, admin=config.admin, session_days=config.get("session.days"))
+    app.config["USERS"] = users
+    app.config["STATE"] = state
+    app.config["CONFIG"] = config
+    session_seconds = int(config.get("session.days")) * 86400
+
+    # Endpoints reachable without a session: the page (it holds the sign-in
+    # form), its assets, liveness, and the session routes themselves.
+    open_endpoints = frozenset(
+        {"static", "index", "admin", "health", "session_state", "sign_in", "sign_out"}
+    )
+    # Frontends that carry their own credentials on every request and whose
+    # clients (Finder, litestream) cannot hold a session cookie.
+    own_credentials = frozenset({"dav", "s3"})
+
+    def _has_custom_header() -> bool:
+        # A cross-site form cannot set either header, so one of them proves
+        # the request came from this origin's script (or a deliberate client).
+        return request.headers.get("X-Aloelite") == "1" or bool(
+            request.headers.get("X-Aloelite-Token")
+        )
+
+    @app.before_request
+    def _who_is_asking():
+        g.user = None
+        if not users.enabled:
+            return None
+        g.user = users.user_for(request.cookies.get(USER_COOKIE))
+        if request.blueprint in own_credentials or request.endpoint is None:
+            return None
+        if request.endpoint in open_endpoints:
+            return None
+        if g.user is None:
+            return jsonify(error="sign in required"), 401
+        if (
+            request.method not in ("GET", "HEAD", "OPTIONS")
+            and not _has_custom_header()
+        ):
+            # the session cookie is ambient, so a state change must prove it
+            # was not triggered from another site
+            return jsonify(error="missing X-Aloelite header"), 403
+        return None
+
+    def _principal() -> str | None:
+        """The signed-in user's name, which the engine records on a mount."""
+        return g.user.name if g.get("user") else None
 
     def _gated(rec: VolumeRecord) -> bool:
         return cookie_auth and rec.encrypted
@@ -391,9 +454,14 @@ def create_app(
                 if _gated(rec) and registry.is_unlocked(rec.id):
                     # additional client on an unlocked encrypted volume: its
                     # own engine mount row, and the PIN is re-proven here
-                    token = registry.attach(rec, pin_bytes)
+                    token = registry.attach(rec, pin_bytes, principal=_principal())
                 else:
-                    token = registry.unlock(rec, pin_bytes, store.sqlite_path_of(rec))
+                    token = registry.unlock(
+                        rec,
+                        pin_bytes,
+                        store.sqlite_path_of(rec),
+                        principal=_principal(),
+                    )
             except merr.AlreadyMounted:
                 return jsonify(error="already mounted"), 409
             except merr.NotMounted:
@@ -613,6 +681,7 @@ def create_app(
         with Aloelite(store.sqlite_path_of(rec)) as fs:
             names = {v.id: v.name for v in fs.list_volumes()}
             mounts = fs.list_mounts(include_unmounted=include)
+        who = registry.principals(rec.id)
         out = [
             {
                 "id": m.id,
@@ -622,6 +691,10 @@ def create_app(
                 "state": m.state.value,
                 "expires_at": m.expires_at,
                 "created_at": m.created_at,
+                # who attached it, for a mount this manager holds; None for
+                # one it does not (a FUSE daemon's, another process's) and
+                # whenever sign-in is off
+                "principal": who.get(m.id),
             }
             for m in mounts
         ]
@@ -1106,6 +1179,133 @@ def create_app(
             store.put(rec)
             vols.append(_volume_item(rec))
         return jsonify(id=fs_id, display_name=display, volumes=vols), 201
+
+    # -- users and sessions ---------------------------------------------------
+    def _users_off():
+        return jsonify(error="sign-in is not enabled on this drive manager"), 409
+
+    def _session_cookie(resp, token: str):
+        resp.set_cookie(
+            USER_COOKIE,
+            token,
+            path="/",
+            httponly=True,
+            samesite="Lax",
+            secure=request.is_secure,
+            max_age=session_seconds,
+        )
+        return resp
+
+    @app.get("/session")
+    def session_state():
+        return jsonify(
+            users=users.enabled, user=g.user.to_dict() if g.user else None
+        ), 200
+
+    @app.post("/session")
+    def sign_in():
+        if not users.enabled:
+            return _users_off()
+        if not _has_custom_header():
+            return jsonify(error="missing X-Aloelite header"), 403
+        body = request.get_json(silent=True) or {}
+        try:
+            token, user = users.sign_in(body.get("username"), body.get("password"))
+        except Throttled as e:
+            resp = jsonify(error=str(e))
+            resp.headers["Retry-After"] = str(e.retry_after)
+            return resp, 429
+        except UserError as e:
+            return jsonify(error=str(e)), e.status
+        return _session_cookie(jsonify(users=True, user=user.to_dict()), token), 200
+
+    @app.delete("/session")
+    def sign_out():
+        if not _has_custom_header():
+            return jsonify(error="missing X-Aloelite header"), 403
+        users.sign_out(request.cookies.get(USER_COOKIE))
+        resp = jsonify(users=users.enabled, user=None)
+        resp.delete_cookie(USER_COOKIE, path="/")
+        return resp, 200
+
+    def _admin_only():
+        """An error response unless the caller is a signed-in admin."""
+        if not users.enabled:
+            return _users_off()
+        if g.user is None or not g.user.admin:
+            return jsonify(error="admins only"), 403
+        return None
+
+    @app.get("/users")
+    def list_users():
+        if (err := _admin_only()) is not None:
+            return err
+        return jsonify([u.to_dict() for u in users.list()]), 200
+
+    @app.post("/users")
+    def add_user():
+        if (err := _admin_only()) is not None:
+            return err
+        body = request.get_json(silent=True) or {}
+        try:
+            user = users.add(
+                body.get("username"),
+                body.get("password"),
+                admin=bool(body.get("admin", False)),
+                by=g.user.name,
+            )
+        except UserError as e:
+            return jsonify(error=str(e)), e.status
+        return jsonify(user.to_dict()), 201
+
+    @app.patch("/users/<name>")
+    def change_user(name):
+        if not users.enabled:
+            return _users_off()
+        body = request.get_json(silent=True) or {}
+        try:
+            target = users.get(name)
+            own = target.name == g.user.name
+            if not g.user.admin and not own:
+                return jsonify(error="admins only"), 403
+            if "admin" in body:
+                if not g.user.admin:
+                    return jsonify(error="admins only"), 403
+                if own:
+                    return jsonify(
+                        error="another admin has to change your own admin role"
+                    ), 409
+                target = users.set_admin(target.name, bool(body["admin"]))
+            resp_token = None
+            if "password" in body:
+                if own and not users.check_password(
+                    target.name, body.get("current_password")
+                ):
+                    return jsonify(error="the current password is wrong"), 403
+                users.set_password(target.name, body["password"])
+                if own:
+                    # the change ended every sign-in made with the old
+                    # password, this one included: start a new one
+                    resp_token, _ = users.sign_in(target.name, body["password"])
+        except UserError as e:
+            return jsonify(error=str(e)), e.status
+        resp = jsonify(target.to_dict())
+        if resp_token:
+            _session_cookie(resp, resp_token)
+        return resp, 200
+
+    @app.delete("/users/<name>")
+    def remove_user(name):
+        if (err := _admin_only()) is not None:
+            return err
+        try:
+            target = users.get(name)
+            if target.name == g.user.name:
+                return jsonify(error="you cannot remove yourself"), 409
+            users.remove(target.name)
+        except UserError as e:
+            return jsonify(error=str(e)), e.status
+        return jsonify(removed=target.name), 200
 
     @app.get("/health")
     def health():

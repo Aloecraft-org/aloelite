@@ -101,6 +101,15 @@ def test_utility_bar_modes_match_the_script():
         assert f"setUtil('{mode}')" in _TEMPLATE, f"{mode}: not in the mode menu"
 
 
+def test_every_page_address_is_routed_by_the_script():
+    """A `#/<page>` address in the spec is one _applyHash knows."""
+    route = re.search(r"match\(/\^#\\/\(([a-z|]+)\)\$/\)", _SCRIPT)
+    assert route, "admin.js no longer routes page addresses in _applyHash"
+    routed = set(route.group(1).split("|"))
+    in_spec = {u[2:] for u in _SPEC["urls"] if re.fullmatch(r"#/[a-z]+", u)}
+    assert routed == in_spec
+
+
 def test_every_badge_is_on_the_page():
     shown = " ".join(_shown_by_template())
     for state, entry in _SPEC["volume_states"].items():

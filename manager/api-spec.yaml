@@ -19,6 +19,10 @@
 #   * Error bodies are always {"error": "<human sentence>"}; success bodies
 #     are described per route. Status codes listed are those the handler
 #     itself returns.
+#   * `session` says who may call a route once sign-in is on (see `users`
+#     below): `open` needs nobody signed in, `admin` needs an admin, and a
+#     route without the key needs any signed-in user. With sign-in off the
+#     key means nothing and every route behaves as it always did.
 #   * Anything not listed here (Flask's /static/<path>, the framework's own
 #     404/405) is not part of the contract.
 # ============================================================================
@@ -76,9 +80,122 @@ auth:
     the PIN, not reachability, is what admits a device.
 
 # ----------------------------------------------------------------------------
+# Users
+# ----------------------------------------------------------------------------
+users:
+  enabled_by: >
+    An admin in the host's configuration (manager/config.py: admin.username
+    with one of admin.password_hash, admin.password_file or admin.password,
+    from the config file or the ALOELITE_ADMIN_* environment variables).
+    Without one, sign-in is off, GET /session says so, and nothing below
+    applies.
+  rule: >
+    Every signed-in user may use every route that is not marked
+    `session: admin`. Which volumes a user may reach is access control,
+    which is not part of this interface yet. The volume gate above is
+    separate and still applies: an encrypted volume needs its PIN from each
+    client, signed in or not.
+  credential:
+    cookie: aloe_u
+    note: >
+      HttpOnly, SameSite=Lax, Path=/, Secure when served over TLS. Its value
+      is a random token; the server keeps only a hash of it. A sign-in
+      lasts session.days (default 7) from its last use.
+  unauthenticated: >
+    401 {"error": "sign in required"} for any route not marked
+    `session: open`.
+  csrf: >
+    A non-GET request must carry X-Aloelite: 1 (or X-Aloelite-Token), the
+    same header the volume gate asks for, because the session cookie is
+    ambient. Without it the answer is 403.
+  not_covered: >
+    The WebDAV and S3 frontends authenticate each request with their own
+    credentials (the volume PIN, a SigV4 key) and do not read the session
+    cookie: their clients cannot hold one.
+  principal: >
+    A direct attach made while signed in passes the username to the engine
+    as the mount's principal, and GET /volumes/<vid>/mounts reports it.
+  throttle: >
+    Five failed sign-ins in a row for one username pause that username for
+    60 seconds: 429 with Retry-After.
+
+# ----------------------------------------------------------------------------
 # Routes
 # ----------------------------------------------------------------------------
 routes:
+
+  # --- sessions and users ---------------------------------------------------
+  - path: /session
+    method: GET
+    summary: whether sign-in is on, and who this client is signed in as
+    responses: {200: "{users: bool, user: User | null}"}
+    session: open
+
+  - path: /session
+    method: POST
+    summary: sign in
+    body:
+      username: "string, required"
+      password: "string, required"
+    responses:
+      200: "{users: true, user: User}; sets the aloe_u cookie"
+      401: "wrong username or password (the same answer for either)"
+      403: "missing X-Aloelite header"
+      409: "sign-in is not enabled"
+      429: "too many failed sign-ins for this username; Retry-After"
+    session: open
+
+  - path: /session
+    method: DELETE
+    summary: sign out; ends this session only
+    responses: {200: "{users, user: null}", 403: "missing X-Aloelite header"}
+    session: open
+
+  - path: /users
+    method: GET
+    summary: every user, the configured admin first
+    responses: {200: "[User]", 403: "admins only", 409: "sign-in is not enabled"}
+    session: admin
+
+  - path: /users
+    method: POST
+    summary: add a user
+    body:
+      username: "string, required; 1-64 of a-z 0-9 . _ @ -, stored lower case"
+      password: "string, required; at least 8 characters"
+      admin: "bool, default false"
+    responses:
+      201: "User"
+      400: "bad username or password"
+      403: "admins only"
+      409: "the name is taken, or sign-in is not enabled"
+    session: admin
+
+  - path: /users/<name>
+    method: PATCH
+    summary: change a password or the admin role
+    body:
+      password: "string; a user may change their own, an admin anyone's"
+      current_password: "string, required when changing your own password"
+      admin: "bool; admins only, and never on yourself"
+    responses:
+      200: "User; a changed own password also sets a fresh aloe_u cookie"
+      400: "bad password"
+      403: "admins only, or the current password is wrong"
+      404: "no such user"
+      409: "the configured admin is changed in the config, not here; or your own admin role"
+    note: >
+      Changing a password ends every session made with the old one.
+
+  - path: /users/<name>
+    method: DELETE
+    summary: remove a user and end their sessions
+    responses:
+      200: "{removed: name}"
+      403: "admins only"
+      404: "no such user"
+      409: "yourself, or the configured admin"
+    session: admin
 
   # --- volumes --------------------------------------------------------------
   - path: /volumes
@@ -147,7 +264,7 @@ routes:
     method: GET
     summary: the engine mount rows for this volume — the audit of who is attached
     query: {all: "'1' to include unmounted (historical) rows"}
-    responses: {200: "[MountInfo]", 401: "gated, no session", 404: "no such volume"}
+    responses: {200: "[MountInfo + principal]", 401: "gated, no session", 404: "no such volume"}
     auth: gated
 
   - path: /volumes/<vid>/stat
@@ -265,6 +382,7 @@ routes:
   # --- service --------------------------------------------------------------
   - path: /health
     method: GET
+    session: open
     summary: liveness plus a real render of the UI template
     responses: {200: "{status: 'ok', ...}", 503: "degraded — template or store unreadable"}
     note: >
@@ -273,10 +391,12 @@ routes:
 
   - path: /
     method: GET
+    session: open
     summary: the Drive Manager web UI (manager/ui; manager/ui-spec.yaml describes it)
     responses: {200: "text/html"}
 
   - path: /admin
     method: GET
+    session: open
     summary: where the UI lived before it moved to /; kept so bookmarks work
     responses: {302: "-> /"}

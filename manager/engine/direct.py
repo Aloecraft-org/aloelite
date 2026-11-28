@@ -67,6 +67,10 @@ class DirectSession:
     # of who is attached. The primary mount above is clients[primary_token].
     clients: dict[str, Any] = field(default_factory=dict)
     primary_token: str = ""
+    # engine mount id -> the signed-in user who attached it (None when the
+    # drive manager runs without sign-in). The engine stores the same name as
+    # the mount's principal; this copy is what the manager can list.
+    principals: dict[str, str | None] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -76,6 +80,16 @@ def _token_hex(mount: Any) -> str:
     manager-minted random id (a plain volume has no crypto session)."""
     t = getattr(mount, "token", None)
     return (t or os.urandom(16)).hex()
+
+
+def _mount_id(mount: Any) -> str:
+    return str(getattr(mount, "id", "") or id(mount))
+
+
+def _named(principal: str | None) -> dict:
+    """The mount keyword for a principal, omitted when there is none so an
+    engine handle that predates the parameter is still callable."""
+    return {"principal": principal} if principal else {}
 
 
 class DirectSessionRegistry:
@@ -95,18 +109,31 @@ class DirectSessionRegistry:
         return Aloelite(sqlite_path, check_same_thread=False)
 
     # -- lifecycle -----------------------------------------------------------
-    def unlock(self, record: VolumeRecord, pin: bytes | None, sqlite_path: str) -> str:
+    def unlock(
+        self,
+        record: VolumeRecord,
+        pin: bytes | None,
+        sqlite_path: str,
+        principal: str | None = None,
+    ) -> str:
         """Open the engine session for a volume; returns the first client's
         token (hex, cookie-ready). `sqlite_path` is resolved by the caller
         (store.sqlite_path_of) so the registry needs no store. BadKey ->
         BadPin and EncryptionRequired -> EncryptionMismatch, matching the
-        supervisor."""
+        supervisor. `principal` names who is attaching; the engine records
+        it on the mount row."""
         with self._lock:
             if record.id in self._sessions:
                 raise AlreadyMounted(f"volume {record.id} already unlocked")
         fs = self._fs_factory(sqlite_path)
         try:
-            mount = fs.mount(record.name, pin=pin, create=True, allow_overlap=True)
+            mount = fs.mount(
+                record.name,
+                pin=pin,
+                create=True,
+                allow_overlap=True,
+                **_named(principal),
+            )
         except BaseException as e:
             fs.close()
             name = type(e).__name__
@@ -123,6 +150,7 @@ class DirectSessionRegistry:
             session=dict(snapshot) if snapshot else None,
             clients={token: mount},
             primary_token=token,
+            principals={_mount_id(mount): principal},
         )
         with self._lock:
             if record.id in self._sessions:  # lost a race to another unlock
@@ -132,7 +160,9 @@ class DirectSessionRegistry:
             self._sessions[record.id] = entry
         return token
 
-    def attach(self, record: VolumeRecord, pin: bytes | None) -> str:
+    def attach(
+        self, record: VolumeRecord, pin: bytes | None, principal: str | None = None
+    ) -> str:
         """A NEW engine mount for an additional client on an already-unlocked
         volume; returns its token (hex). Encrypted volumes require the PIN
         again -- each device proves it may hold the key; a wrong PIN leaves
@@ -147,7 +177,9 @@ class DirectSessionRegistry:
                 if self._sessions.get(record.id) is not entry:
                     raise NotMounted(f"volume {record.id} is not unlocked")
             try:
-                mount = entry.fs.mount(record.name, pin=pin, allow_overlap=True)
+                mount = entry.fs.mount(
+                    record.name, pin=pin, allow_overlap=True, **_named(principal)
+                )
             except BaseException as e:
                 name = type(e).__name__
                 if name == "BadKey":
@@ -157,7 +189,14 @@ class DirectSessionRegistry:
                 raise MountFailed(f"{name}: {e}") from e
             token = _token_hex(mount)
             entry.clients[token] = mount
+            entry.principals[_mount_id(mount)] = principal
         return token
+
+    def principals(self, volume_id: str) -> dict[str, str | None]:
+        """engine mount id -> who attached it, for the volume's live mounts."""
+        with self._lock:
+            entry = self._sessions.get(volume_id)
+            return dict(entry.principals) if entry else {}
 
     def detach(self, record: VolumeRecord, token: str) -> bool:
         """Unmount ONE client's engine mount. Returns True when it was the
@@ -172,6 +211,7 @@ class DirectSessionRegistry:
             if match is None:
                 raise NotAuthorized("no session for this client")
             mount = entry.clients.pop(match)
+            entry.principals.pop(_mount_id(mount), None)
             # ops.unmount tears down the CONNECTION-wide cipher iff the mount
             # being closed is the connection's most recent (active_session)
             # one -- correct for the engine's single-session model, wrong for
