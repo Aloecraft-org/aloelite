@@ -10,12 +10,12 @@ is open (or admin-only) when it is not.
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 
 import pytest
 import yaml
 
+from aloelite._sqlite import sqlite3
 from manager import config as mconfig
 from manager import users as musers
 from manager.api import create_app

@@ -25,8 +25,9 @@ Fan-out: SCHEMA. A module that keeps state here adds its tables to it.
 from __future__ import annotations
 
 import os
-import sqlite3
 import threading
+
+from aloelite._sqlite import sqlite3
 
 STATE_NAME = "drive-manager.db"
 
