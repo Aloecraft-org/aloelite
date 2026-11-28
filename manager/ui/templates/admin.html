@@ -71,6 +71,12 @@
                  border-radius: .375rem; line-height: 1.6; }
     .rail-menu:hover { background: rgba(0,0,0,.08); color: #212529; }
     .rail-extra { padding: 0 .35rem .25rem 1.9rem; }
+    /* pages that are not a volume: below the drives */
+    .rail-nav { margin-top: 1rem; padding-top: .5rem; border-top: 1px solid #dee2e6; }
+    .rail-nav a { display: flex; align-items: center; gap: .5rem; padding: .3rem .6rem;
+                  border-radius: .5rem; color: inherit; text-decoration: none; }
+    .rail-nav a:hover { background: rgba(0,0,0,.05); }
+    .rail-nav a.active { background: #e7f1ff; font-weight: 600; }
 
     .mono { font-family: monospace; font-size: .78rem; color: #6c757d; word-break: break-all; }
     .log-box { background: #212529; color: #adb5bd; font-family: monospace; font-size: .72rem;
@@ -118,9 +124,16 @@
     .exp-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
     .attach-pane { max-width: 20rem; margin: 12vh auto 0; text-align: center; }
     #signInPane { padding: 0 1rem; }
-    /* a page that is not the explorer: users, and later events */
+    /* a page that is not the explorer: users, events */
     .app-page { max-width: 60rem; }
     .app-page-head { display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; }
+    /* plain classes, NOT d-flex: x-show controls what is inside (see above) */
+    .ev-filters { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; }
+    .ev-filters .form-select { flex: 1 1 12rem; max-width: 18rem; }
+    .ev-pager { display: flex; align-items: center; gap: .5rem; }
+    .ev-when { white-space: nowrap; color: #6c757d; font-size: .85rem; }
+    .ev-what { word-break: break-word; }
+    .ev-who { font-weight: 600; }
     .det-thumb { height: 9rem; display: flex; align-items: center; justify-content: center;
                  font-size: 3rem; background: #f1f3f5; border-radius: .5rem;
                  overflow: hidden; margin-bottom: .75rem; }
@@ -221,16 +234,16 @@
     </ul>
     <input id="expFilter" class="form-control" type="search" x-show="utilMode === 'filter'"
            placeholder="Filter this folder…" x-model="expQuery"
-           :disabled="!expReady"
+           :disabled="!utilReady"
            autocapitalize="off" autocomplete="off" spellcheck="false"
            aria-label="Filter files in this folder">
     <input id="utilPaste" class="form-control" type="text" x-show="utilMode === 'paste'" x-cloak
-           :placeholder="expReady ? 'Paste text, then press Enter…' : 'Open a volume to paste into it'"
-           x-model="pbText" :disabled="!expReady || pbBusy" @keydown.enter="pbSave()"
+           :placeholder="utilReady ? 'Paste text, then press Enter…' : 'Open a volume to paste into it'"
+           x-model="pbText" :disabled="!utilReady || pbBusy" @keydown.enter="pbSave()"
            autocapitalize="off" autocomplete="off" spellcheck="false"
            aria-label="Text to save in this volume's paste bin">
     <button class="btn btn-outline-secondary" type="button" x-show="utilMode === 'paste'" x-cloak
-            :disabled="!expReady" @click="openPastes(true)" title="Show saved pastes">Pastes</button>
+            :disabled="!utilReady" @click="openPastes(true)" title="Show saved pastes">Pastes</button>
   </div>
   <button class="btn btn-sm btn-outline-secondary ms-auto" @click="refresh()"
           x-show="!needSignIn"
@@ -366,6 +379,7 @@
                 <li><a class="dropdown-item" href="#" @click.prevent="doStat(v)">Stat</a></li>
                 <li><a class="dropdown-item" href="#" @click.prevent="doCheckpoint(v)">Checkpoint</a></li>
                 <li><a class="dropdown-item" href="#" @click.prevent="doMounts(v)">Who is attached</a></li>
+                <li><a class="dropdown-item" href="#" @click.prevent="eventsFor(v)">Events</a></li>
                 <li><hr class="dropdown-divider"></li>
                 <li><a class="dropdown-item text-danger" href="#"
                        @click.prevent="confirmDelete(v)">Delete volume</a></li>
@@ -399,6 +413,13 @@
       </template>
     </div>
   </template>
+
+  <!-- pages that are not a volume -->
+  <nav class="rail-nav" aria-label="Pages">
+    <a href="#/events" :class="page === 'events' ? 'active' : ''"
+       :aria-current="page === 'events' ? 'page' : false">
+      <span aria-hidden="true">&#128340;</span> Events</a>
+  </nav>
 
   <!-- activity log -->
   <template x-if="log.length">
@@ -681,6 +702,64 @@
         <button class="btn btn-sm btn-primary" :disabled="usersBusy || !nuName || nuPass.length < 8">Add</button>
       </div>
     </form>
+  </section>
+
+  <!-- ===================== events ====================================== -->
+  <!-- The server's history (GET /events), one page at a time, newest first.
+       Not the "Activity" box in the rail, which is this tab's own log. -->
+  <section id="eventsPage" class="app-page" x-show="page === 'events'" x-cloak aria-label="Events">
+    <div class="app-page-head">
+      <h5 class="mb-0">Events</h5>
+      <button class="btn btn-sm btn-outline-secondary ms-auto" @click="loadEvents('same')"
+              :disabled="evBusy" aria-label="Refresh events" title="Refresh events">
+        <span :class="evBusy ? 'spin' : ''">&#8635;</span>
+      </button>
+      <a class="btn btn-sm btn-outline-secondary" href="#" @click.prevent="showPage('files')">Back to files</a>
+    </div>
+    <p class="text-muted small">What was done through the Drive Manager, newest first.
+      Changes to single files are not listed, and neither is anything done
+      through a FUSE mount, WebDAV or S3.</p>
+    <div class="ev-filters">
+      <select id="evKind" class="form-select form-select-sm" x-model="evKind"
+              @change="loadEvents()" aria-label="Kind of event">
+        <option value="">Every kind of event</option>
+        <template x-for="k in Object.keys(evKinds)" :key="k">
+          <option :value="k" x-text="evKinds[k]" :selected="k === evKind"></option>
+        </template>
+      </select>
+      <select id="evVolume" class="form-select form-select-sm" x-model="evVolume"
+              @change="loadEvents()" aria-label="Volume">
+        <option value="">Every volume</option>
+        <template x-for="o in evVolumes" :key="o.id">
+          <option :value="o.id" x-text="o.label" :selected="o.id === evVolume"></option>
+        </template>
+      </select>
+    </div>
+    <div x-show="evErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="evErr"></div>
+    <table class="table table-sm align-middle bg-white" x-show="events.length">
+      <!-- On a phone the Who column folds into What, so a row reads as a
+           sentence and the phrase keeps the width. -->
+      <thead><tr><th>When</th><th class="not-phone" x-show="usersOn">Who</th><th>What</th></tr></thead>
+      <tbody>
+        <template x-for="e in events" :key="e.id">
+          <tr class="ev-row">
+            <td class="ev-when" x-text="fmtWhen(e.at)" :title="fmtTimeFull(e.at)"></td>
+            <td class="user-name not-phone" x-show="usersOn" x-text="e.user || '—'"></td>
+            <td class="ev-what"><span class="ev-who only-phone" x-show="usersOn && e.user"
+                                      x-text="e.user"></span> <span x-text="e.text"></span></td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+    <div id="evEmpty" x-show="!events.length && !evBusy && !evErr" x-cloak class="text-muted py-3"
+         x-text="evKind || evVolume ? 'No events match.' : 'Nothing has happened yet.'"></div>
+    <div class="ev-pager" x-show="evTrail.length || evNext" x-cloak>
+      <button id="evNewer" class="btn btn-sm btn-outline-secondary" @click="loadEvents('newer')"
+              :disabled="evBusy || !evTrail.length">&#8592; Newer</button>
+      <button id="evOlder" class="btn btn-sm btn-outline-secondary" @click="loadEvents('older')"
+              :disabled="evBusy || !evNext">Older &#8594;</button>
+      <span class="text-muted small" x-text="'Page ' + (evTrail.length + 1)"></span>
+    </div>
   </section>
 </main>
 

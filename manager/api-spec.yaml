@@ -120,6 +120,55 @@ users:
     60 seconds: 429 with Retry-After.
 
 # ----------------------------------------------------------------------------
+# Events
+# ----------------------------------------------------------------------------
+events:
+  what: >
+    A history of what was done through this API and who did it
+    (manager/events.py), kept in the manager's own database, never in a
+    drive. Each event carries the volume's and the drive's name as it was,
+    so it still reads after a rename or a delete.
+  kinds:
+    - manager.started
+    - user.signed_in
+    - user.signed_out
+    - user.sign_in_paused
+    - user.added
+    - user.removed
+    - user.password_changed
+    - user.admin_granted
+    - user.admin_revoked
+    - drive.created
+    - drive.imported
+    - drive.renamed
+    - drive.downloaded
+    - drive.deleted
+    - volume.created
+    - volume.deleted
+    - volume.attached
+    - volume.detached
+    - volume.mounted
+    - volume.unmounted
+  user: >
+    The signed-in user's name, or null when nobody is: with sign-in off, on
+    manager.started, and on user.sign_in_paused unless the attempts came
+    from a browser that is signed in.
+  not_recorded: >
+    Changes to single files (upload, delete, move), and anything done
+    without this API: a program writing through a FUSE mount, a WebDAV
+    client, an S3 client, a mount restored at start-up.
+  restart: >
+    A restart ends every attachment without a volume.detached for each;
+    manager.started marks where that happened.
+  failed_sign_in: >
+    Recorded only as user.sign_in_paused, once per pause and only for an
+    account that exists, so that someone who is not signed in cannot fill
+    the history.
+  kept: >
+    The newest events.keep events (default 100000, ALOELITE_EVENTS_KEEP);
+    older ones are dropped.
+
+# ----------------------------------------------------------------------------
 # Routes
 # ----------------------------------------------------------------------------
 routes:
@@ -196,6 +245,26 @@ routes:
       404: "no such user"
       409: "yourself, or the configured admin"
     session: admin
+
+  # --- events ---------------------------------------------------------------
+  - path: /events
+    method: GET
+    summary: the history, newest first, a page at a time
+    query:
+      before: "event id; only events older than it (the previous page's `next`)"
+      limit: "rows in the page; default 50, at most 200"
+      kind: "one of events.kinds"
+      volume: "a volume id"
+      drive: "a filesystem id"
+      user: "a username"
+    responses:
+      200: "{events: [Event], next: id | null, kinds: {kind: label}}"
+      400: "unknown kind, or before/limit is not a whole number"
+    note: >
+      Event is {id, at (unix seconds), kind, text, user, volume, volume_name,
+      drive, drive_name, subject, detail}. `text` is the event as a phrase
+      that follows the user's name ("attached volume vault"). `next` is null
+      on the last page.
 
   # --- volumes --------------------------------------------------------------
   - path: /volumes

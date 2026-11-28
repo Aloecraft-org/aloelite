@@ -3,7 +3,8 @@
 """
 manager.statedb — the drive manager's own database.
 
-Users and their sessions live here, in one SQLite file beside volumes.json.
+Users, their sessions and the event history live here, in one SQLite file
+beside volumes.json.
 Never inside a drive: signing in, or looking at a drive, must not change the
 drive, and a drive that is copied elsewhere must not carry this host's
 accounts with it.
@@ -49,6 +50,23 @@ SCHEMA: dict[str, str] = {
           expires_at REAL NOT NULL
         ) STRICT;
         CREATE INDEX IF NOT EXISTS session_user ON session (user);
+    """,
+    # manager/events.py
+    "events": """
+        CREATE TABLE IF NOT EXISTS event (
+          id          INTEGER PRIMARY KEY AUTOINCREMENT,
+          at          REAL NOT NULL,        -- unix seconds
+          kind        TEXT NOT NULL,        -- a key of events.KINDS
+          user        TEXT,                 -- who did it; NULL with sign-in off
+          volume      TEXT,                 -- the manager's volume id
+          volume_name TEXT,                 -- as it was named then
+          drive       TEXT,                 -- the manager's filesystem id
+          drive_name  TEXT,
+          subject     TEXT,                 -- what else: a username, a path
+          detail      TEXT                  -- JSON, per kind
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS event_volume ON event (volume, id);
+        CREATE INDEX IF NOT EXISTS event_kind ON event (kind, id);
     """,
 }
 

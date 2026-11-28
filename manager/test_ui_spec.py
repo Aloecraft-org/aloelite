@@ -19,6 +19,7 @@ import yaml
 
 from manager.api import create_app
 from manager.engine.store import JsonVolumeStore
+from manager.events import KINDS as _EVENT_KINDS
 
 _HERE = Path(__file__).resolve().parent
 _SPEC = yaml.safe_load((_HERE / "ui-spec.yaml").read_text())
@@ -82,6 +83,11 @@ def _sentences_in_script() -> list[str]:
     return out
 
 
+def _event_phrases() -> list[str]:
+    """The Events page prints these as the server sends them."""
+    return [text for kind in _EVENT_KINDS.values() for text in (kind.label, kind.text)]
+
+
 def test_every_region_is_in_the_template():
     for region in _SPEC["regions"]:
         assert f'id="{region["id"]}"' in _TEMPLATE, (
@@ -110,6 +116,13 @@ def test_every_page_address_is_routed_by_the_script():
     assert routed == in_spec
 
 
+def test_the_events_page_has_its_filters_and_pager():
+    for name in _SPEC["events"]["filters"]:
+        assert f'id="{name}"' in _TEMPLATE, f"no filter with id {name!r}"
+    for button in ("evNewer", "evOlder"):
+        assert f'id="{button}"' in _TEMPLATE, f"no pager button with id {button!r}"
+
+
 def test_every_badge_is_on_the_page():
     shown = " ".join(_shown_by_template())
     for state, entry in _SPEC["volume_states"].items():
@@ -123,6 +136,7 @@ def test_no_retired_word_is_shown(word):
     for where, texts in (
         ("admin.html", _shown_by_template()),
         ("admin.js", _sentences_in_script()),
+        ("events.py", _event_phrases()),
     ):
         hits = [t.strip()[:80] for t in texts if pattern.search(t)]
         assert not hits, f"{where} shows the retired word {word!r}: {hits}"

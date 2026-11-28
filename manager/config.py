@@ -92,6 +92,14 @@ SETTINGS: tuple[Setting, ...] = (
         "Days a sign-in lasts without being used.",
         runtime=True,
     ),
+    Setting(
+        "events.keep",
+        int,
+        100_000,
+        "ALOELITE_EVENTS_KEEP",
+        "How many events the history keeps; the oldest go first.",
+        runtime=True,
+    ),
 )
 
 _BY_NAME = {s.name: s for s in SETTINGS}

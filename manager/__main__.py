@@ -166,6 +166,7 @@ def main() -> int:
     ]
     for mp in supervisor.auto_mount_all(log=app.logger.warning):
         app.logger.info("auto-mounted %s", mp)
+    app.config["EVENTS"].note("manager.started")
 
     def _shutdown(signum, _frame):
         # Do NOT tear down here: blocking in a signal handler leaves the

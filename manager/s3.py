@@ -78,6 +78,7 @@ RESERVED_BUCKETS = frozenset(
     {
         "admin",
         "dav",
+        "events",
         "filesystems",
         "health",
         "s3",

@@ -11,8 +11,8 @@
 # in the template, every utility bar mode here is in the script, every badge
 # here is on the page, and no retired word is shown to a person.
 #
-# Not here yet: events, version history, Trash, the SQLite explorer, Local
-# Client drives and access control. Each gets its section when it is built.
+# Not here yet: version history, Trash, the SQLite explorer, Local Client
+# drives and access control. Each gets its section when it is built.
 # ============================================================================
 
 meta:
@@ -106,8 +106,9 @@ regions:
     name: rail
     where: left; a drawer on a phone
     what: >
-      The "+ New" menu, then each drive with its volumes. A drive's actions
-      are in its three-dot menu; so are a volume's.
+      The "+ New" menu, then each drive with its volumes, then the pages
+      that are not a volume (Events). A drive's actions are in its three-dot
+      menu; so are a volume's.
   - id: newMenu
     name: New menu
     where: rail
@@ -143,6 +144,14 @@ regions:
     what: >
       Admins only. Every user with their role, an action menu for each one
       that is not set in the config file, and a form to add one.
+  - id: eventsPage
+    name: Events page
+    where: main, in place of the explorer
+    what: >
+      The server's history (GET /events), newest first, one page at a time:
+      when, who and what. Open to everyone who can use the page. Reached
+      from the rail, and from a volume's three-dot menu with that volume
+      already chosen.
   - id: pwModal
     name: password dialog
     where: dialog
@@ -168,6 +177,7 @@ utility_bar:
 urls:
   "#/v/<volume id>/<path>": the open volume and folder
   "#/users": the Users page (an ordinary user lands on the explorer instead)
+  "#/events": the Events page
 
 # ----------------------------------------------------------------------------
 # People. Sign-in is the host's choice (manager/config.py). The page asks
@@ -188,3 +198,28 @@ people:
       When a request is answered "sign in required" the page drops what it
       was showing and returns to the sign-in pane.
     - A volume attached while signed in lists the user's name under "Who is attached".
+
+# ----------------------------------------------------------------------------
+# Events. The page shows what the server recorded; api-spec.yaml (events)
+# says which actions those are and which are not.
+# ----------------------------------------------------------------------------
+events:
+  columns:
+    when: >
+      The time of day, with the date unless it is today; the full stamp is
+      the cell's tooltip.
+    who: >
+      The user's name, or a dash where nobody was signed in. The column is
+      absent while sign-in is off.
+    what: >
+      The server's phrase for the event ("attached volume vault"), in the
+      words of the vocabulary above. The page does not build it.
+  filters:
+    evKind: one kind of event; the list comes from the server with each page
+    evVolume: one of the volumes in the rail
+  paging: >
+    Newer and Older buttons (evNewer, evOlder) and the page's number. A
+    change of filter starts again from the newest page.
+  not_the_activity_box: >
+    The "Activity" box at the foot of the rail is this tab's own log of
+    what it asked for, gone on reload. Events is the server's history.

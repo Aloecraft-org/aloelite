@@ -63,9 +63,17 @@ function app() {
     // in as. needSignIn: it is on and nobody is, so only the sign-in pane shows.
     usersOn: false, me: null, needSignIn: false, _started: false,
     siName: '', siPass: '', siErr: '', siBusy: false,
-    // which page fills the main area: 'files' (the explorer) or 'users'
+    // which page fills the main area: 'files' (the explorer), 'users' or
+    // 'events'. A page is a name here, a <section> in admin.html, and a place
+    // in _applyHash's pattern.
     page: 'files',
     users: [], usersErr: '', usersBusy: false,
+    // events: one page of the server's history, newest first. evBefore is
+    // the cursor this page was asked with (null: the newest page) and
+    // evTrail the cursors of the pages before it, which is how "Newer" goes
+    // back without the server counting rows. evNext asks for the next page.
+    events: [], evKinds: {}, evKind: '', evVolume: '',
+    evBefore: null, evTrail: [], evNext: null, evBusy: false, evErr: '',
     nuName: '', nuPass: '', nuAdmin: false,
     pwName: '', pwOwn: false, pwCur: '', pwNew: '', pwErr: '', pwBusy: false,
     // utility bar (top bar): which mode its one input is in. A mode is an
@@ -236,7 +244,7 @@ function app() {
     _signedOut() {
       if (!this.usersOn) return;
       this.me = null; this.needSignIn = true;
-      this.fss = []; this.users = []; this.page = 'files';
+      this.fss = []; this.users = []; this.events = []; this.page = 'files';
       this.expVol = null; this.expEntries = []; this.expSel = []; this.expNeedPin = false;
       this._railHide();
       this.$nextTick(() => document.querySelector('#signInPane input')?.focus());
@@ -249,6 +257,47 @@ function app() {
       this._railHide();
       this._syncHash();
       if (page === 'users') this.loadUsers();
+      if (page === 'events') this.loadEvents();
+    },
+
+    // -- events -------------------------------------------------------------
+    // where: 'first' (the newest page; also after a filter change), 'older',
+    // 'newer', or 'same' (ask for this page again).
+    async loadEvents(where = 'first') {
+      let before = null, trail = [];
+      if (where === 'older') { before = this.evNext; trail = [...this.evTrail, this.evBefore]; }
+      else if (where === 'newer') {
+        before = this.evTrail[this.evTrail.length - 1] ?? null;
+        trail = this.evTrail.slice(0, -1);
+      } else if (where === 'same') { before = this.evBefore; trail = this.evTrail; }
+      const q = new URLSearchParams();
+      if (before != null) q.set('before', before);
+      if (this.evKind) q.set('kind', this.evKind);
+      if (this.evVolume) q.set('volume', this.evVolume);
+      const qs = q.toString();
+      this.evBusy = true; this.evErr = '';
+      try {
+        const r = await this.api('GET', '/events' + (qs ? '?' + qs : ''));
+        if (r.ok) {
+          this.events = r.data.events; this.evNext = r.data.next;
+          this.evKinds = r.data.kinds; this.evBefore = before; this.evTrail = trail;
+        } else this.evErr = r.data?.error || `Could not load events (${r.status}).`;
+      } catch { this.evErr = 'Could not reach API.'; }
+      this.evBusy = false;
+    },
+
+    // every volume, for the Events filter: "drive / volume" when the names differ
+    get evVolumes() {
+      return this.fss.flatMap(f => f.volumes.map(v => ({
+        id: v.id,
+        label: f.display_name === v.name ? v.name : `${f.display_name} / ${v.name}`,
+      })));
+    },
+
+    // a volume's own history, from its menu
+    eventsFor(v) {
+      this.evVolume = v.id; this.evKind = '';
+      if (this.page === 'events') this.loadEvents(); else this.showPage('events');
     },
 
     async loadUsers() {
@@ -615,6 +664,9 @@ function app() {
 
     // A volume is open AND this browser may use it: the file actions are live.
     get expReady() { return !!this.expVol && !this.expNeedPin; },
+    // ...and its folder is what the page shows: the utility bar acts on that
+    // folder, so it rests while Users or Events is in its place.
+    get utilReady() { return this.expReady && this.page === 'files'; },
 
     // -- the open folder, in the URL: #/v/<volume id>/<path> ----------------
     _hash() {
@@ -636,7 +688,7 @@ function app() {
     // make the page agree with it. Our own _syncHash writes land here too and
     // fall through as "already there".
     _applyHash() {
-      const pg = (location.hash || '').match(/^#\/(users)$/);
+      const pg = (location.hash || '').match(/^#\/(users|events)$/);
       if (pg) { if (this.page !== pg[1]) this.showPage(pg[1]); return; }
       this.page = 'files';
       const m = (location.hash || '').match(/^#\/v\/([^/]+)(\/.*)?$/);
@@ -1695,5 +1747,17 @@ function app() {
     },
 
     fmtTimeFull(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ''; },
+
+    // For a history: the time of day always, and the date unless it is today.
+    fmtWhen(ts) {
+      if (!ts) return '';
+      const d = new Date(ts * 1000), now = new Date();
+      const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      if (d.toDateString() === now.toDateString()) return time;
+      const date = d.toLocaleDateString([], d.getFullYear() === now.getFullYear()
+        ? { month: 'short', day: 'numeric' }
+        : { year: 'numeric', month: 'short', day: 'numeric' });
+      return `${date}, ${time}`;
+    },
   };
 }

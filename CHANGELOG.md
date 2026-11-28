@@ -28,6 +28,24 @@ host path the manifest grants.
 
 ### Added
 
+- **The drive manager keeps a history of events, with an Events
+  page.** Signing in and out, adding and removing users, a changed
+  password or admin role, and a drive or volume being created,
+  imported, renamed, downloaded, attached, detached, mounted,
+  unmounted or deleted are each recorded with the signed-in user's
+  name, in the manager's own `drive-manager.db`. An event keeps the
+  volume's and the drive's name as it was, so the history still reads
+  after a rename or a delete. `GET /events` returns it newest first, a
+  page at a time (`before`, `limit`), filtered by `kind`, `volume`,
+  `drive` or `user`; the Events page in the web UI shows it with a
+  kind and a volume filter, and a volume's menu opens that volume's
+  own history. Every signed-in user may read it. Changes to single
+  files are not recorded, and neither is anything done through a FUSE
+  mount, WebDAV or S3. Repeated failed sign-ins are recorded once per
+  pause and only for an account that exists, so someone who is not
+  signed in cannot fill the history. It keeps the newest 100000
+  events (`events.keep`, `ALOELITE_EVENTS_KEEP`). A new kind of event
+  is one line in `manager/events.py` and one call where it happens.
 - **The drive manager has users and sign-in, off until the host names
   an admin.** A settings file (`drive-manager.yaml` in the data
   directory, or `aloelite-web --config PATH`) or the `ALOELITE_ADMIN_*`

@@ -86,6 +86,12 @@ class Refused(UserError):
 class BadCredentials(UserError):
     status = 401
 
+    def __init__(self, message: str, paused: str | None = None) -> None:
+        super().__init__(message)
+        # The account this failure paused sign-in for: set only on the
+        # failure that starts a pause, and only for an account that exists.
+        self.paused = paused
+
 
 class Throttled(UserError):
     status = 429
@@ -230,7 +236,10 @@ class Users:
                 count = self._failures.get(key, (0, 0.0))[0] + 1
                 until = now + THROTTLE_SECONDS if count >= THROTTLE_AFTER else 0.0
                 self._failures[key] = (0 if until else count, until)
-            raise BadCredentials("wrong username or password")
+            raise BadCredentials(
+                "wrong username or password",
+                paused=user.name if user is not None and until else None,
+            )
         with self._lock:
             self._failures.pop(key, None)
         token = secrets.token_urlsafe(32)
