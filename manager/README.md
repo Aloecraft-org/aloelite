@@ -10,6 +10,12 @@ reimplements versus what it inherits verbatim**.
 manager/
   api-spec.yaml the HTTP contract, as data — the port's checklist
   api.py        the reference implementation of that contract
+  config.py     the host's settings, each declared once
+  users.py      accounts, password hashes and sessions (sign-in)
+  events.py     the history of what was done, and by whom
+  statedb.py    the manager's own database (drive-manager.db), never a drive
+  httprange.py  entity tags and byte ranges, shared by api.py and dav.py
+  ui-spec.yaml  the web UI's spec, held to the page by test_ui_spec.py
   ui/           the Drive Manager web UI — INHERITED verbatim (asset bundle)
   engine/       the Python-engine adapters — REPLACED per language
   errors.py     shared error vocabulary (api <-> engine)

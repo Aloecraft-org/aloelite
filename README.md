@@ -530,7 +530,7 @@ docker run -d --privileged \
 | `GET` | `/volumes/<id>/export` | Checkpoint + stream the SQLite file |
 | `POST` | `/volumes/<id>/checkpoint` | Run `WAL_CHECKPOINT(TRUNCATE)` |
 | `GET` | `/volumes/<id>/files?path=/` | List a directory in a mounted volume |
-| `GET` | `/volumes/<id>/files/download?path=/f` | Download a file |
+| `GET` | `/volumes/<id>/files/download?path=/f` | Download a file, whole or one byte `Range` of it |
 | `POST` | `/volumes/<id>/files/upload?path=/dir` | Upload a file (multipart field `file`) |
 | `POST` | `/volumes/<id>/files/mkdir?path=/dir` | Create a directory |
 | `DELETE` | `/volumes/<id>/files?path=/f` | Delete a file or directory (recursive) |
@@ -539,6 +539,14 @@ docker run -d --privileged \
 | `PATCH` | `/filesystems/<id>` | Rename a filesystem file (`display_name`) |
 | `GET` | `/filesystems/<id>/export` | Checkpoint + stream the file, named by `display_name` |
 | `POST` | `/filesystems/import` | Upload an Aloelite `.sqlite` file and register its volumes (multipart field `file`) |
+| `GET` | `/session` | Whether sign-in is on, and who this client is signed in as |
+| `POST` | `/session` | Sign in (`username`, `password`) |
+| `DELETE` | `/session` | Sign out |
+| `GET` | `/users` | List users (admins) |
+| `POST` | `/users` | Add a user (admins) |
+| `PATCH` | `/users/<name>` | Change a password or the admin role |
+| `DELETE` | `/users/<name>` | Remove a user (admins) |
+| `GET` | `/events` | What was done through the manager and by whom, newest first (`?before=`, `?kind=`, `?volume=`) |
 | `GET` | `/health` | Preflight results and warnings |
 | `GET` | `/` | The Drive Manager web UI |
 | `GET` | `/admin` | Redirects to `/` (where the UI used to live) |
@@ -613,7 +621,20 @@ The rename into place is atomic; a failed export leaves the previous replica int
 
 **Node metadata** (paths, timestamps, node IDs, directory structure) is stored in plaintext in the SQLite schema. An observer with access to the file can read the filesystem tree even without the PIN. For sensitive deployments, place the backing file on an encrypted volume (LUKS, encrypted home directory, etc.) or use the `pack` primitive to seal a subtree before transport.
 
-The drive manager API is intended for trusted networks. PINs are transmitted in request bodies and never logged or persisted; the derived key is held only for the duration of the mount session.
+Without a configured admin the drive manager has no sign-in and is intended for trusted networks. PINs are transmitted in request bodies and never logged or persisted; the derived key is held only for the duration of the mount session.
+
+**Sign-in.** Naming an admin turns sign-in on for the web UI and the JSON API:
+
+```yaml
+# drive-manager.yaml in the data directory, or --config PATH
+admin:
+  username: admin
+  password_hash: "scrypt$15$8$1$..."   # printed by: aloelite-web --hash-password
+```
+
+The admin adds and removes users in the web UI. Every signed-in user can use every volume (an encrypted one still asks each browser for its PIN), and the username is recorded on each engine mount as its principal. Sign-in off loopback requires TLS, for the reason WebDAV does. WebDAV and S3 keep their own credentials. `manager/config.py` lists every setting and its environment variable.
+
+**Events.** The drive manager records what is done through it (sign-ins, and drives and volumes being created, attached, mounted, renamed, downloaded or deleted) with the signed-in user's name, and shows it on the Events page. It does not see changes to single files, or anything done through a FUSE mount, WebDAV or S3.
 
 ## Performance
 

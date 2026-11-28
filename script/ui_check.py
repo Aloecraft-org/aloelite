@@ -311,6 +311,25 @@ def run(page):
     check("utility bar: cleanup removed /pastes",
           r.ok and len(names(page)) == n_before)
 
+    # -- Events, with sign-in off (events_check.py covers it with sign-in on) -
+    where = page.evaluate("location.hash")
+    page.locator("#rail").get_by_role("link", name="Events").click()
+    ev = page.locator("#eventsPage")
+    ev.wait_for(state="visible", timeout=5000)
+    page.wait_for_timeout(900)
+    check("events: the page lists what was done here",
+          f"created volume {VOL_NAME}" in ev.inner_text())
+    check("events: no Who column while sign-in is off",
+          not ev.locator("th", has_text="Who").is_visible())
+    check("events: the utility bar rests while the folder is out of sight",
+          page.locator("#expFilter").is_disabled())
+    ev.get_by_role("link", name="Back to files").click()
+    page.wait_for_timeout(900)
+    check("events: Back to files returns to the folder that was open",
+          page.locator("#explorer").is_visible()
+          and page.evaluate("location.hash") == where
+          and page.locator("#expFilter").is_enabled())
+
 
 def run_phone(page):
     """The columns fold away below md; the data must not go with them."""

@@ -28,6 +28,8 @@ Scenario (requires ALOELITE_AUTH=cookie):
       it -> PIN prompt directly.
   B2. After PIN: the listing is NOT empty (shows A's file).
   B3. B creates its own file -> save succeeds (no 'attach required').
+  B4. B previews an audio file -> it plays from the download route by byte
+      range and seeks; with the session cookie gone it falls back to a blob.
 """
 
 import os
@@ -56,6 +58,25 @@ def unlock(page):
     pane.wait_for(state="visible", timeout=5000)
     pane.locator("input").first.fill(PIN)
     pane.get_by_role("button", name="Attach").click()
+
+
+def wav_bytes(seconds):
+    """A quiet mono tone, long enough that a seek has somewhere to go."""
+    import io
+    import math
+    import struct
+    import wave
+
+    rate = 8000
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"".join(
+            struct.pack("<h", int(3000 * math.sin(2 * math.pi * 440 * i / rate)))
+            for i in range(rate * seconds)))
+    return buf.getvalue()
 
 
 def explorer_visible(page):
@@ -150,6 +171,47 @@ with sync_playwright() as pw:
     names = listed_files(b)
     check("B3: B's file appears in the listing",
           any("from-b.txt" in n for n in names))
+
+    # ---- B4: media plays from the download route, by byte range -----------
+    # An encrypted volume is the hard case: a media element cannot send the
+    # session header, so it has to get in on the session cookie.
+    seen = []
+    b.on("response", lambda r: seen.append((r.status, r.headers.get("content-range")))
+         if "tone.wav" in r.url and "/download" in r.url else None)
+    b.locator("#rail input[type=file][multiple]").set_input_files([
+        {"name": name, "mimeType": "audio/wav", "buffer": wav_bytes(seconds=20)}
+        for name in ("tone.wav", "tone-2.wav")])
+    b.locator("#explorer tbody tr", has_text="tone-2.wav").wait_for(timeout=8000)
+    b.locator("#explorer tbody tr a:visible", has_text="tone.wav").click()
+    audio = b.locator("#pvModal audio")
+    audio.wait_for(state="visible", timeout=5000)
+    b.wait_for_function(
+        "document.querySelector('#pvModal audio').readyState >= 1", timeout=8000)
+    src = audio.evaluate("a => a.currentSrc")
+    check("B4: audio plays from the route, not from a blob held in memory",
+          "/files/download" in src and not src.startswith("blob:"))
+    check("B4: the route answered with a byte range (206)",
+          any(st == 206 and cr for st, cr in seen))
+    audio.evaluate("a => { a.currentTime = 15; }")
+    b.wait_for_function(
+        "document.querySelector('#pvModal audio').readyState >= 2"
+        " && document.querySelector('#pvModal audio').currentTime >= 14", timeout=8000)
+    check("B4: seeking lands where it was asked to",
+          abs(audio.evaluate("a => a.duration") - 20) < 0.5)
+    b.locator("#pvModal .btn-close").click()
+    b.locator("#pvModal").wait_for(state="hidden", timeout=5000)
+
+    # The cookie is gone but this browser still holds the token (a restarted
+    # browser): streaming is refused, and the preview loads the file whole.
+    # A second file, because the browser keeps what it already played.
+    B.clear_cookies()
+    b.locator("#explorer tbody tr a:visible", has_text="tone-2.wav").click()
+    audio.wait_for(state="visible", timeout=5000)
+    b.wait_for_function(
+        "document.querySelector('#pvModal audio').currentSrc.startsWith('blob:')"
+        " && document.querySelector('#pvModal audio').readyState >= 1", timeout=8000)
+    check("B4: without the cookie the preview falls back to a blob and still plays",
+          abs(audio.evaluate("a => a.duration") - 20) < 0.5)
 
     browser.close()
 

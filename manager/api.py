@@ -20,6 +20,7 @@ Endpoints:
   GET    /volumes/<id>/stat       backing-file metadata (cheap poll target)
   GET    /volumes/<id>/export     checkpoint + stream the .sqlite
   POST   /volumes/<id>/checkpoint wal_checkpoint(TRUNCATE)
+  GET    /events                  what was done here, and by whom (events.py)
   GET    /                        the Drive Manager web UI (manager/ui)
   GET    /admin                   where the UI used to live; redirects to /
 
@@ -38,6 +39,7 @@ import uuid
 from flask import (
     Flask,
     Response,
+    g,
     jsonify,
     redirect,
     render_template,
@@ -48,8 +50,18 @@ from flask import (
 from aloelite._sqlite import sqlite3
 
 from . import errors as merr
+from . import httprange
+from .config import Config
+from .config import load as load_config
 from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry
 from .engine.store import FilesystemRecord, VolumeRecord, VolumeStore
+from .events import KINDS as EVENT_KINDS
+from .events import PAGE_DEFAULT as EVENTS_PAGE
+from .events import Events
+from .events import labels as event_labels
+from .statedb import StateDb, open_state
+from .users import COOKIE as USER_COOKIE
+from .users import BadCredentials, Throttled, UserError, Users
 
 
 def _default_root() -> str:
@@ -165,6 +177,8 @@ def create_app(
     webdav: bool | None = None,
     s3: bool | None = None,
     s3_credentials: dict | None = None,
+    config: Config | None = None,
+    state: StateDb | None = None,
 ) -> Flask:
     from .ui import STATIC_DIR, TEMPLATES_DIR
 
@@ -195,6 +209,90 @@ def create_app(
     if auth_mode not in ("off", "cookie"):
         raise ValueError(f"ALOELITE_AUTH must be 'off' or 'cookie', not {auth_mode!r}")
     cookie_auth = auth_mode == "cookie"
+
+    # -- who is asking -------------------------------------------------------
+    # Sign-in is off until the host configures an admin (manager/config.py),
+    # and then it gates everything below except the routes a person needs in
+    # order to sign in. `state` is the drive manager's own database; left out,
+    # it lives in memory, which is what a test wants and never what
+    # manager/__main__.py passes.
+    config = config or load_config()
+    state = state or open_state(":memory:")
+    users = Users(state, admin=config.admin, session_days=config.get("session.days"))
+    app.config["USERS"] = users
+    app.config["STATE"] = state
+    app.config["CONFIG"] = config
+    session_seconds = int(config.get("session.days")) * 86400
+    events = Events(state, keep=config.get("events.keep"))
+    app.config["EVENTS"] = events
+
+    # Endpoints reachable without a session: the page (it holds the sign-in
+    # form), its assets, liveness, and the session routes themselves.
+    open_endpoints = frozenset(
+        {"static", "index", "admin", "health", "session_state", "sign_in", "sign_out"}
+    )
+    # Frontends that carry their own credentials on every request and whose
+    # clients (Finder, litestream) cannot hold a session cookie.
+    own_credentials = frozenset({"dav", "s3"})
+
+    def _has_custom_header() -> bool:
+        # A cross-site form cannot set either header, so one of them proves
+        # the request came from this origin's script (or a deliberate client).
+        return request.headers.get("X-Aloelite") == "1" or bool(
+            request.headers.get("X-Aloelite-Token")
+        )
+
+    @app.before_request
+    def _who_is_asking():
+        g.user = None
+        if not users.enabled:
+            return None
+        g.user = users.user_for(request.cookies.get(USER_COOKIE))
+        if request.blueprint in own_credentials or request.endpoint is None:
+            return None
+        if request.endpoint in open_endpoints:
+            return None
+        if g.user is None:
+            return jsonify(error="sign in required"), 401
+        if (
+            request.method not in ("GET", "HEAD", "OPTIONS")
+            and not _has_custom_header()
+        ):
+            # the session cookie is ambient, so a state change must prove it
+            # was not triggered from another site
+            return jsonify(error="missing X-Aloelite header"), 403
+        return None
+
+    def _principal() -> str | None:
+        """The signed-in user's name, which the engine records on a mount."""
+        return g.user.name if g.get("user") else None
+
+    def _note(
+        kind: str,
+        *,
+        rec: VolumeRecord | None = None,
+        fsr: FilesystemRecord | None = None,
+        user: str | None = None,
+        subject: str | None = None,
+        detail: dict | None = None,
+    ) -> None:
+        """Add one event to the history, after the thing it names has
+        happened (Events.note: a history that cannot be written is logged,
+        and does not fail a request whose work is done). `rec` and `fsr` say
+        which volume and drive; a volume brings its drive along. The user is
+        whoever is signed in unless given."""
+        if rec is not None and fsr is None:
+            fsr = store.get_fs(rec.fs_id)
+        events.note(
+            kind,
+            user=user or _principal(),
+            volume=rec.id if rec else None,
+            volume_name=rec.name if rec else None,
+            drive=fsr.id if fsr else None,
+            drive_name=fsr.display_name if fsr else None,
+            subject=subject,
+            detail=detail,
+        )
 
     def _gated(rec: VolumeRecord) -> bool:
         return cookie_auth and rec.encrypted
@@ -291,11 +389,11 @@ def create_app(
 
         now = time.time()
         if new_fs:
-            store.put_fs(
-                FilesystemRecord(
-                    id=fs_id, display_name=name, sqlite_path=sqlite_path, created_at=now
-                )
+            fsr = FilesystemRecord(
+                id=fs_id, display_name=name, sqlite_path=sqlite_path, created_at=now
             )
+            store.put_fs(fsr)
+            _note("drive.created", fsr=fsr)
         rec = VolumeRecord(
             id=vid,
             name=name,
@@ -306,6 +404,7 @@ def create_app(
             mountpoint=None,
         )
         store.put(rec)
+        _note("volume.created", rec=rec, fsr=fsr, detail={"encrypted": encrypted})
         return jsonify(id=vid, name=name, encrypted=encrypted, mounted=False), 201
 
     # -- DELETE /volumes/<id> ----------------------------------------------
@@ -324,7 +423,9 @@ def create_app(
                 pass  # store said mounted but session already gone; proceed
             rec = _require(vid) or rec
         sqlite_path = store.sqlite_path_of(rec)
+        fsr = store.get_fs(rec.fs_id)
         store.delete(vid)
+        _note("volume.deleted", rec=rec, fsr=fsr)
         if not store.volumes_of(rec.fs_id):
             # last volume in the file: retire the filesystem record + file
             store.delete_fs(rec.fs_id)
@@ -333,6 +434,7 @@ def create_app(
                     os.unlink(path)
                 except FileNotFoundError:
                     pass
+            _note("drive.deleted", fsr=fsr)
         return "", 204
 
     # -- GET /volumes -------------------------------------------------------
@@ -390,9 +492,14 @@ def create_app(
                 if _gated(rec) and registry.is_unlocked(rec.id):
                     # additional client on an unlocked encrypted volume: its
                     # own engine mount row, and the PIN is re-proven here
-                    token = registry.attach(rec, pin_bytes)
+                    token = registry.attach(rec, pin_bytes, principal=_principal())
                 else:
-                    token = registry.unlock(rec, pin_bytes, store.sqlite_path_of(rec))
+                    token = registry.unlock(
+                        rec,
+                        pin_bytes,
+                        store.sqlite_path_of(rec),
+                        principal=_principal(),
+                    )
             except merr.AlreadyMounted:
                 return jsonify(error="already mounted"), 409
             except merr.NotMounted:
@@ -405,6 +512,7 @@ def create_app(
             rec.mountpoint = None
             rec.frontend = FRONTEND_DIRECT
             store.put(rec)
+            _note("volume.attached", rec=rec)
             body = {"id": vid, "frontend": FRONTEND_DIRECT}
             if _gated(rec):
                 # the token IS the session: returned in-body so the UI can
@@ -431,6 +539,12 @@ def create_app(
         rec.mounted = True
         rec.mountpoint = mountpoint
         rec.frontend = "fuse"
+        _note(
+            "volume.mounted",
+            rec=rec,
+            subject=mountpoint,
+            detail={"host_path": _host_path(mount_name)},
+        )
         if body.get("persist"):
             if rec.encrypted and not (body.get("pin_env") or body.get("pin_file")):
                 # roll back nothing: the mount succeeded; just refuse to persist
@@ -453,6 +567,7 @@ def create_app(
         rec = _require(vid)
         if rec is None:
             return jsonify(error="no such volume"), 404
+        was_fuse = rec.frontend != FRONTEND_DIRECT
         try:
             if rec.frontend == FRONTEND_DIRECT:
                 token = _client_token(vid) if _gated(rec) else None
@@ -469,6 +584,7 @@ def create_app(
                     except merr.NotAuthorized:
                         return jsonify(error="no session for this client"), 401
                     if not last:
+                        _note("volume.detached", rec=rec)
                         resp = jsonify(locked=False)
                         resp.delete_cookie(_cookie_name(vid), path="/volumes")
                         return resp, 200
@@ -483,6 +599,7 @@ def create_app(
         rec.frontend = None
         rec.auto_mount = False
         store.put(rec)
+        _note("volume.unmounted" if was_fuse else "volume.detached", rec=rec)
         return "", 204
 
     # -- GET /volumes/<id>/mount -------------------------------------------
@@ -590,9 +707,11 @@ def create_app(
         if (err := _client_guard(rec)) is not None:
             return err
         fsr = store.get_fs(rec.fs_id)
-        return _export_response(
+        resp = _export_response(
             store.sqlite_path_of(rec), _export_name(fsr.display_name), vid
         )
+        _note("drive.downloaded", fsr=fsr)
+        return resp
 
     # -- GET /volumes/<id>/mounts --------------------------------------------
     @app.get("/volumes/<vid>/mounts")
@@ -612,6 +731,7 @@ def create_app(
         with Aloelite(store.sqlite_path_of(rec)) as fs:
             names = {v.id: v.name for v in fs.list_volumes()}
             mounts = fs.list_mounts(include_unmounted=include)
+        who = registry.principals(rec.id)
         out = [
             {
                 "id": m.id,
@@ -621,6 +741,10 @@ def create_app(
                 "state": m.state.value,
                 "expires_at": m.expires_at,
                 "created_at": m.created_at,
+                # who attached it, for a mount this manager holds; None for
+                # one it does not (a FUSE daemon's, another process's) and
+                # whenever sign-in is off
+                "principal": who.get(m.id),
             }
             for m in mounts
         ]
@@ -720,23 +844,41 @@ def create_app(
         path = _req_path()
 
         def run():
-            # Hold the session for the whole transfer: size and descriptor are
-            # taken under one lock acquisition, so headers match the bytes.
-            # (Serializes other ops on this volume for the duration — known
-            # cost for now.) Werkzeug closes the generator on disconnect, so
-            # the stack always unwinds.
+            # Hold the session for the whole transfer: size, validator and
+            # descriptor are taken under one lock acquisition, so the headers
+            # match the bytes. (Serializes other ops on this volume for the
+            # duration -- known cost for now.)
             stack = ExitStack()
             m = stack.enter_context(_session(rec))
             try:
-                size = m.stat(path).size or 0
+                info = m.stat(path)
+                size = info.size or 0
+                tag = httprange.etag(info)
+                # One byte range, or the whole file: media seeking, resumed
+                # downloads and `curl -C -` all ask this way. If-Range keeps
+                # a resume from splicing two versions together.
+                rng = httprange.byte_range(request.headers.get("Range"), size)
+                if rng is not None and not httprange.if_range_holds(
+                    request.headers.get("If-Range"), tag
+                ):
+                    rng = None
                 r = stack.enter_context(m.open_read(path))
+                start, end = rng if rng is not None else (0, size - 1)
+                if start:
+                    r.seek(start)
+            except httprange.Unsatisfiable as e:
+                stack.close()
+                resp = jsonify(error="unsatisfiable range")
+                resp.headers["Content-Range"] = e.content_range
+                return resp, 416
             except BaseException:
                 stack.close()
                 raise
+            length = end - start + 1
 
             def generate():
                 try:
-                    remaining = size
+                    remaining = length
                     while remaining > 0:
                         chunk = r.read(min(_STREAM_CHUNK, remaining))
                         if not chunk:
@@ -750,17 +892,30 @@ def create_app(
             inline = request.args.get("inline") in ("1", "true")
             mt = _inline_mimetype(name) if inline else "application/octet-stream"
             disp = "inline" if inline else "attachment"
-            return Response(
+            headers = {
+                "Content-Length": str(length),
+                "Content-Disposition": f'{disp}; filename="{name}"',
+                "Accept-Ranges": "bytes",
+                "ETag": tag,
+                # volume content (pastes may hold secrets) must never
+                # persist in a browser/proxy cache
+                "Cache-Control": "no-store",
+            }
+            if rng is not None:
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+            resp = Response(
                 generate(),
+                status=206 if rng is not None else 200,
                 mimetype=mt,
-                headers={
-                    "Content-Length": str(size),
-                    "Content-Disposition": f'{disp}; filename="{name}"',
-                    # volume content (pastes may hold secrets) must never
-                    # persist in a browser/proxy cache
-                    "Cache-Control": "no-store",
-                },
+                headers=headers,
             )
+            # The generator's `finally` covers a body that is consumed or
+            # abandoned part-way. This covers the body that is never iterated
+            # at all (a HEAD, or a client gone between headers and first
+            # chunk), which would otherwise hold the volume's session lock for
+            # the life of the process. ExitStack.close is idempotent.
+            resp.call_on_close(stack.close)
+            return resp
 
         return _direct_call(run)
 
@@ -868,7 +1023,8 @@ def create_app(
         inline = request.args.get("inline") in ("1", "true")
         name = os.path.basename(p)
         # same inline-preview typing as the direct path, so a volume previews
-        # identically whichever frontend is serving it
+        # identically whichever frontend is serving it. send_file answers a
+        # Range (and If-Range) itself: conditional responses are its default.
         resp = send_file(
             p,
             as_attachment=not inline,
@@ -1003,8 +1159,11 @@ def create_app(
         name = (body.get("display_name") or "").strip()
         if not name:
             return jsonify(error="display_name is required"), 400
+        was = fsr.display_name
         fsr.display_name = name
         store.put_fs(fsr)
+        if name != was:
+            _note("drive.renamed", fsr=fsr, subject=was)
         return jsonify(id=fid, display_name=name), 200
 
     @app.get("/filesystems/<fid>/export")
@@ -1012,7 +1171,9 @@ def create_app(
         fsr = store.get_fs(fid)
         if fsr is None:
             return jsonify(error="no such filesystem"), 404
-        return _export_response(fsr.sqlite_path, _export_name(fsr.display_name), fid)
+        resp = _export_response(fsr.sqlite_path, _export_name(fsr.display_name), fid)
+        _note("drive.downloaded", fsr=fsr)
+        return resp
 
     @app.post("/filesystems/import")
     def import_filesystem():
@@ -1051,14 +1212,13 @@ def create_app(
             return jsonify(error=f"not an aloelite filesystem: {e}"), 400
 
         display = os.path.basename(f.filename.replace("\\", "/")) or fs_id
-        store.put_fs(
-            FilesystemRecord(
-                id=fs_id,
-                display_name=display,
-                sqlite_path=sqlite_path,
-                created_at=time.time(),
-            )
+        fsr = FilesystemRecord(
+            id=fs_id,
+            display_name=display,
+            sqlite_path=sqlite_path,
+            created_at=time.time(),
         )
+        store.put_fs(fsr)
         vols = []
         for volume_id, vname, enc_mode, created_at in rows:
             rec = VolumeRecord(
@@ -1072,7 +1232,175 @@ def create_app(
             )
             store.put(rec)
             vols.append(_volume_item(rec))
+        _note("drive.imported", fsr=fsr, detail={"volumes": len(vols)})
         return jsonify(id=fs_id, display_name=display, volumes=vols), 201
+
+    # -- users and sessions ---------------------------------------------------
+    def _users_off():
+        return jsonify(error="sign-in is not enabled on this drive manager"), 409
+
+    def _session_cookie(resp, token: str):
+        resp.set_cookie(
+            USER_COOKIE,
+            token,
+            path="/",
+            httponly=True,
+            samesite="Lax",
+            secure=request.is_secure,
+            max_age=session_seconds,
+        )
+        return resp
+
+    @app.get("/session")
+    def session_state():
+        return jsonify(
+            users=users.enabled, user=g.user.to_dict() if g.user else None
+        ), 200
+
+    @app.post("/session")
+    def sign_in():
+        if not users.enabled:
+            return _users_off()
+        if not _has_custom_header():
+            return jsonify(error="missing X-Aloelite header"), 403
+        body = request.get_json(silent=True) or {}
+        try:
+            token, user = users.sign_in(body.get("username"), body.get("password"))
+        except Throttled as e:
+            resp = jsonify(error=str(e))
+            resp.headers["Retry-After"] = str(e.retry_after)
+            return resp, 429
+        except BadCredentials as e:
+            if e.paused:
+                _note("user.sign_in_paused", subject=e.paused)
+            return jsonify(error=str(e)), e.status
+        except UserError as e:
+            return jsonify(error=str(e)), e.status
+        _note("user.signed_in", user=user.name)
+        return _session_cookie(jsonify(users=True, user=user.to_dict()), token), 200
+
+    @app.delete("/session")
+    def sign_out():
+        if not _has_custom_header():
+            return jsonify(error="missing X-Aloelite header"), 403
+        users.sign_out(request.cookies.get(USER_COOKIE))
+        if g.user is not None:
+            _note("user.signed_out")
+        resp = jsonify(users=users.enabled, user=None)
+        resp.delete_cookie(USER_COOKIE, path="/")
+        return resp, 200
+
+    def _admin_only():
+        """An error response unless the caller is a signed-in admin."""
+        if not users.enabled:
+            return _users_off()
+        if g.user is None or not g.user.admin:
+            return jsonify(error="admins only"), 403
+        return None
+
+    @app.get("/users")
+    def list_users():
+        if (err := _admin_only()) is not None:
+            return err
+        return jsonify([u.to_dict() for u in users.list()]), 200
+
+    @app.post("/users")
+    def add_user():
+        if (err := _admin_only()) is not None:
+            return err
+        body = request.get_json(silent=True) or {}
+        try:
+            user = users.add(
+                body.get("username"),
+                body.get("password"),
+                admin=bool(body.get("admin", False)),
+                by=g.user.name,
+            )
+        except UserError as e:
+            return jsonify(error=str(e)), e.status
+        _note("user.added", subject=user.name, detail={"admin": user.admin})
+        return jsonify(user.to_dict()), 201
+
+    @app.patch("/users/<name>")
+    def change_user(name):
+        if not users.enabled:
+            return _users_off()
+        body = request.get_json(silent=True) or {}
+        try:
+            target = users.get(name)
+            own = target.name == g.user.name
+            if not g.user.admin and not own:
+                return jsonify(error="admins only"), 403
+            if "admin" in body:
+                if not g.user.admin:
+                    return jsonify(error="admins only"), 403
+                if own:
+                    return jsonify(
+                        error="another admin has to change your own admin role"
+                    ), 409
+                was_admin = target.admin
+                target = users.set_admin(target.name, bool(body["admin"]))
+                if target.admin != was_admin:
+                    _note(
+                        "user.admin_granted" if target.admin else "user.admin_revoked",
+                        subject=target.name,
+                    )
+            resp_token = None
+            if "password" in body:
+                if own and not users.check_password(
+                    target.name, body.get("current_password")
+                ):
+                    return jsonify(error="the current password is wrong"), 403
+                users.set_password(target.name, body["password"])
+                _note("user.password_changed", subject=target.name)
+                if own:
+                    # the change ended every sign-in made with the old
+                    # password, this one included: start a new one
+                    resp_token, _ = users.sign_in(target.name, body["password"])
+        except UserError as e:
+            return jsonify(error=str(e)), e.status
+        resp = jsonify(target.to_dict())
+        if resp_token:
+            _session_cookie(resp, resp_token)
+        return resp, 200
+
+    @app.delete("/users/<name>")
+    def remove_user(name):
+        if (err := _admin_only()) is not None:
+            return err
+        try:
+            target = users.get(name)
+            if target.name == g.user.name:
+                return jsonify(error="you cannot remove yourself"), 409
+            users.remove(target.name)
+        except UserError as e:
+            return jsonify(error=str(e)), e.status
+        _note("user.removed", subject=target.name)
+        return jsonify(removed=target.name), 200
+
+    # -- events ---------------------------------------------------------------
+    @app.get("/events")
+    def list_events():
+        """The history, newest first, a page at a time. `next` is the
+        `before` that fetches the following page, null on the last one."""
+        args = request.args
+        try:
+            before = int(args["before"]) if args.get("before") else None
+            limit = int(args["limit"]) if args.get("limit") else EVENTS_PAGE
+        except ValueError:
+            return jsonify(error="before and limit must be whole numbers"), 400
+        kind = args.get("kind") or None
+        if kind is not None and kind not in EVENT_KINDS:
+            return jsonify(error=f"unknown kind {kind!r}"), 400
+        rows, nxt = events.page(
+            before=before,
+            limit=limit,
+            kind=kind,
+            volume=args.get("volume") or None,
+            drive=args.get("drive") or None,
+            user=args.get("user") or None,
+        )
+        return jsonify(events=rows, next=nxt, kinds=event_labels()), 200
 
     @app.get("/health")
     def health():

@@ -71,6 +71,89 @@ def test_download_is_no_store(client):
     assert r.headers.get("Cache-Control") == "no-store"
 
 
+# -- byte ranges on download ------------------------------------------------
+_BODY = bytes(range(256)) * 40  # 10240 bytes, every offset recognisable
+
+
+def _get_range(client, value, **extra):
+    return client.get(
+        "/volumes/v1/files/download?path=/r.bin",
+        headers={"Range": value, **extra},
+    )
+
+
+def test_download_advertises_ranges_and_a_strong_etag(client):
+    _upload(client, "/", "r.bin", _BODY)
+    r = client.get("/volumes/v1/files/download?path=/r.bin")
+    assert r.status_code == 200
+    assert r.headers["Accept-Ranges"] == "bytes"
+    assert r.headers["ETag"].startswith('"')  # strong: no W/ prefix
+    assert r.data == _BODY
+
+
+@pytest.mark.parametrize(
+    "value, first, last",
+    [
+        ("bytes=0-99", 0, 99),
+        ("bytes=100-", 100, len(_BODY) - 1),
+        ("bytes=-10", len(_BODY) - 10, len(_BODY) - 1),
+        ("bytes=10000-99999", 10000, len(_BODY) - 1),  # clamped to the end
+    ],
+)
+def test_download_serves_one_byte_range(client, value, first, last):
+    _upload(client, "/", "r.bin", _BODY)
+    r = _get_range(client, value)
+    assert r.status_code == 206
+    assert r.headers["Content-Range"] == f"bytes {first}-{last}/{len(_BODY)}"
+    assert int(r.headers["Content-Length"]) == last - first + 1
+    assert r.data == _BODY[first : last + 1]
+    assert r.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize("value", ["bytes=20000-", "bytes=-0", "bytes=9-3"])
+def test_download_refuses_a_range_outside_the_file(client, value):
+    _upload(client, "/", "r.bin", _BODY)
+    r = _get_range(client, value)
+    assert r.status_code == 416
+    assert r.headers["Content-Range"] == f"bytes */{len(_BODY)}"
+
+
+@pytest.mark.parametrize("value", ["bytes=0-9,20-29", "lines=1-2", "bytes=x-y"])
+def test_download_ignores_a_range_it_will_not_serve(client, value):
+    """Several ranges, another unit, or nonsense: the whole file, as RFC 9110
+    allows, never a guess at what was meant."""
+    _upload(client, "/", "r.bin", _BODY)
+    r = _get_range(client, value)
+    assert r.status_code == 200
+    assert r.data == _BODY
+
+
+def test_if_range_restarts_a_resume_when_the_file_changed(client):
+    """The corruption guard: a client resuming with the validator it started
+    on gets the range only while the file is still that version."""
+    _upload(client, "/", "r.bin", _BODY)
+    tag = client.get("/volumes/v1/files/download?path=/r.bin").headers["ETag"]
+    r = _get_range(client, "bytes=100-199", **{"If-Range": tag})
+    assert r.status_code == 206 and r.data == _BODY[100:200]
+
+    changed = bytes(reversed(_BODY))
+    _upload(client, "/", "r.bin", changed)
+    r = _get_range(client, "bytes=100-199", **{"If-Range": tag})
+    assert r.status_code == 200
+    assert r.data == changed
+
+
+def test_a_head_request_releases_the_volume(client):
+    """HEAD never iterates the body. The session lock must still be let go,
+    or every later request for the volume would wait forever."""
+    _upload(client, "/", "r.bin", _BODY)
+    r = client.head("/volumes/v1/files/download?path=/r.bin")
+    assert r.status_code == 200
+    assert int(r.headers["Content-Length"]) == len(_BODY)
+    r.close()  # what a WSGI server does once the response has been sent
+    assert client.get("/volumes/v1/files?path=/").status_code == 200
+
+
 def test_paste_flow(client):
     """The paste-bin sequence the UI performs: mkdir /pastes (idempotent-ish:
     the second call may fail, the UI ignores it), save, list newest, read."""

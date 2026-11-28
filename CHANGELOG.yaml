@@ -85,6 +85,48 @@ releases:
       host path the manifest grants.
     added:
       - |
+        **The drive manager keeps a history of events, with an Events
+        page.** Signing in and out, adding and removing users, a changed
+        password or admin role, and a drive or volume being created,
+        imported, renamed, downloaded, attached, detached, mounted,
+        unmounted or deleted are each recorded with the signed-in user's
+        name, in the manager's own `drive-manager.db`. An event keeps the
+        volume's and the drive's name as it was, so the history still reads
+        after a rename or a delete. `GET /events` returns it newest first, a
+        page at a time (`before`, `limit`), filtered by `kind`, `volume`,
+        `drive` or `user`; the Events page in the web UI shows it with a
+        kind and a volume filter, and a volume's menu opens that volume's
+        own history. Every signed-in user may read it. Changes to single
+        files are not recorded, and neither is anything done through a FUSE
+        mount, WebDAV or S3. Repeated failed sign-ins are recorded once per
+        pause and only for an account that exists, so someone who is not
+        signed in cannot fill the history. It keeps the newest 100000
+        events (`events.keep`, `ALOELITE_EVENTS_KEEP`). A new kind of event
+        is one line in `manager/events.py` and one call where it happens.
+      - |
+        **The drive manager has users and sign-in, off until the host names
+        an admin.** A settings file (`drive-manager.yaml` in the data
+        directory, or `aloelite-web --config PATH`) or the `ALOELITE_ADMIN_*`
+        environment variables name the admin and its password;
+        `aloelite-web --hash-password` prints the hash to put there. With an
+        admin configured, the web UI shows a sign-in pane and every JSON
+        route answers `401 {"error": "sign in required"}` without a session,
+        except the page, `/health` and the `/session` routes. The admin adds
+        and removes users, sets passwords and grants the admin role on a
+        Users page (`/users` routes); a user changes their own password
+        with the current one. Every signed-in user may use every volume, and
+        an encrypted volume still asks each browser for its PIN. A direct
+        attach records the username as the engine mount's principal, and
+        "Who is attached" lists it. Passwords are stored as scrypt hashes
+        and sessions as hashes of a random token, in the manager's own
+        `drive-manager.db`, never in a drive. Five failed sign-ins in a row
+        pause that username for a minute. Sign-in on a non-loopback address
+        without TLS is refused at start, as WebDAV already is. WebDAV and S3
+        keep their own credentials. Without an admin nothing changes.
+        `manager/config.py` declares every setting once, with its
+        environment variable and whether it may later be changed at
+        runtime.
+      - |
         **A volume has a default retention policy, and a setting for what
         it keeps of a deleted entry. Schema era 4.** Retention was per entry
         only, so a volume of files nobody had configured kept every version
@@ -279,6 +321,21 @@ releases:
         where Enter saves the text as a file in the volume's `/pastes`
         folder. `manager/ui-spec.yaml` starts the web UI's spec, and
         `manager/test_ui_spec.py` holds the page to it.
+      - |
+        **Downloads answer byte ranges.**
+        `GET /volumes/<id>/files/download` serves one byte range per
+        request (`206` with `Content-Range`), answers `416` for a range
+        outside the file, and sends `Accept-Ranges` and a strong `ETag`
+        built from the entry's committed version. `If-Range` is checked
+        against it, so a resumed download starts over when the file has
+        changed instead of splicing two versions together. A request for
+        several ranges gets the whole file. `curl -C -` resumes. The
+        Drive Manager plays audio and video straight from the route and
+        seeks without first loading the file into memory; on an encrypted
+        volume the player rides the session cookie, and falls back to
+        loading the file whole when that cookie is gone. The WebDAV
+        frontend and this route now share one range and validator
+        implementation (`manager/httprange.py`).
       - |
         **A version records only the chunks it changes. Schema era 5.**
         Every commit used to write a manifest row for every chunk of the

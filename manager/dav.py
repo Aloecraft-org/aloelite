@@ -111,6 +111,10 @@ from . import errors as merr
 from .davlock import MAX_TIMEOUT, LockConflict, LockRegistry, parse_if
 from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry
 from .engine.store import VolumeRecord, VolumeStore
+from .httprange import Unsatisfiable, byte_range, if_range_holds
+from .httprange import etag as _etag
+from .httprange import etag_matches as _etag_matches
+from .httprange import parse_etag_list as _parse_etag_list
 
 DAV_NS = "DAV:"
 
@@ -177,58 +181,6 @@ def _iso8601(ns: int) -> str:
         .isoformat(timespec="seconds")
         .replace("+00:00", "Z")
     )
-
-
-def _etag(info) -> str:
-    """A STRONG validator wherever the engine can back one.
-
-    content.version is the CV-3 committed version pointer: it advances on
-    every commit, so unlike modified_at -- a clock reading, demonstrably
-    capable of aliasing two writes in one tick -- it identifies content
-    exactly. That distinction is not cosmetic. If-Match and If-Range both
-    require STRONG comparison (RFC 9110 8.8.3.2), and a weak validator can
-    never satisfy one, so a weak etag would silently reduce both headers to
-    permanent no-ops: every If-Match would 412 and every resumed download
-    would restart.
-
-    Containers have no content row and so no version; they fall back to the
-    weak form, which is all a collection can honestly offer.
-    """
-    if info.version is None:
-        return f'W/"{info.id}-{info.modified_at}"'
-    return f'"{info.id}-{info.version}"'
-
-
-# An entity-tag cannot contain a double quote (RFC 9110 8.8.3: etagc excludes
-# it), so scanning for quoted runs is exact. Splitting on commas would NOT be:
-# a comma is a legal etagc and may appear inside the quotes.
-_ETAG_RE = re.compile(r'(W/)?"([^"]*)"')
-
-
-def _parse_etag_list(raw: str) -> str | list[tuple[bool, str]]:
-    """An If-Match/If-None-Match value as '*' or [(is_weak, opaque), ...]."""
-    if raw.strip() == "*":
-        return "*"
-    return [(bool(weak), opaque) for weak, opaque in _ETAG_RE.findall(raw)]
-
-
-def _etag_matches(candidates, current: str | None, *, strong: bool) -> bool:
-    """RFC 9110 8.8.3.2 comparison. Under STRONG comparison a weak tag on
-    either side never matches; under weak comparison only the opaque parts
-    are compared."""
-    if current is None:
-        return False
-    found = _ETAG_RE.fullmatch(current.strip())
-    if not found:
-        return False
-    cur_weak, cur_opaque = bool(found.group(1)), found.group(2)
-    for weak, opaque in candidates:
-        if opaque != cur_opaque:
-            continue
-        if strong and (weak or cur_weak):
-            continue
-        return True
-    return False
 
 
 def _check_preconditions(current: str | None, *, exists: bool, is_read: bool) -> bool:
@@ -905,42 +857,16 @@ def create_dav_blueprint(
         )
 
     def _parse_range(size: int) -> tuple[int, int] | None:
-        """A single byte range, or None for 'serve the whole thing'.
-
-        Multi-range requests are answered with the full body: RFC 7233 lets a
-        server ignore a Range it does not want to satisfy, and multipart/
-        byteranges buys nothing for the clients that actually range-request
-        here (media seeking, resumable downloads, davfs2's read-ahead).
-        """
-        header = request.headers.get("Range")
-        if not header:
-            return None
-        match = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip())
-        if match is None:
-            return None
-        first, last = match.group(1), match.group(2)
-        if not first and not last:
-            return None
-        if not first:  # suffix range: the final N bytes
-            length = int(last)
-            if length == 0:
-                raise DavFault(
-                    416,
-                    "unsatisfiable range",
-                    headers={"Content-Range": f"bytes */{size}"},
-                )
-            start = max(0, size - length)
-            end = size - 1
-        else:
-            start = int(first)
-            end = int(last) if last else size - 1
-        if start >= size or start > end:
+        """The request's single byte range, or None for 'serve the whole
+        thing' (manager.httprange.byte_range says which requests that is)."""
+        try:
+            return byte_range(request.headers.get("Range"), size)
+        except Unsatisfiable as e:
             raise DavFault(
                 416,
                 "unsatisfiable range",
-                headers={"Content-Range": f"bytes */{size}"},
-            )
-        return start, min(end, size - 1)
+                headers={"Content-Range": e.content_range},
+            ) from e
 
     def _do_get(rec, m, path, stack, *, body: bool) -> Response:
         info = m.stat(path)
@@ -969,22 +895,11 @@ def create_dav_blueprint(
             "Cache-Control": "no-store",
         }
         rng = _parse_range(size)
-        if rng is not None and (raw_if_range := request.headers.get("If-Range")):
-            # THE RESUMED-DOWNLOAD CORRUPTION GUARD. A client resuming an
-            # interrupted transfer sends the validator it started with; if the
-            # file changed meanwhile, serving the requested range would splice
-            # new bytes onto the prefix it already holds and produce a corrupt
-            # file with no error anywhere. Ignoring the Range and sending the
-            # whole current entity is the RFC 9110 14.2 answer and is never
-            # wrong -- only more expensive.
-            #
-            # Comparison is STRONG, and the date form is deliberately not
-            # honoured: Last-Modified is second-resolution here, so it cannot
-            # distinguish a same-second change, and treating it as sufficient
-            # would reintroduce exactly the corruption this guards against.
-            parsed = _parse_etag_list(raw_if_range)
-            if parsed == "*" or not _etag_matches(parsed, etag, strong=True):
-                rng = None
+        if rng is not None and not if_range_holds(
+            request.headers.get("If-Range"), etag
+        ):
+            # the file changed since the client's first byte: send it whole
+            rng = None
         if rng is None:
             start, end = 0, size - 1
             status = 200

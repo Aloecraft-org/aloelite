@@ -46,6 +46,7 @@
     @media (max-width: 767.98px) {
       .app-brand { flex-basis: auto; }
       .app-brand-name { display: none; }
+      .not-phone { display: none; }
       .app-rail { --bs-offcanvas-width: min(19rem, 88vw); border-right: 0; }
       .only-phone { display: inline-block; }
       .app-main { padding: .75rem; }
@@ -70,6 +71,12 @@
                  border-radius: .375rem; line-height: 1.6; }
     .rail-menu:hover { background: rgba(0,0,0,.08); color: #212529; }
     .rail-extra { padding: 0 .35rem .25rem 1.9rem; }
+    /* pages that are not a volume: below the drives */
+    .rail-nav { margin-top: 1rem; padding-top: .5rem; border-top: 1px solid #dee2e6; }
+    .rail-nav a { display: flex; align-items: center; gap: .5rem; padding: .3rem .6rem;
+                  border-radius: .5rem; color: inherit; text-decoration: none; }
+    .rail-nav a:hover { background: rgba(0,0,0,.05); }
+    .rail-nav a.active { background: #e7f1ff; font-weight: 600; }
 
     .mono { font-family: monospace; font-size: .78rem; color: #6c757d; word-break: break-all; }
     .log-box { background: #212529; color: #adb5bd; font-family: monospace; font-size: .72rem;
@@ -116,6 +123,17 @@
                  border-radius: .375rem; background: #f1f3f5; }
     .exp-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
     .attach-pane { max-width: 20rem; margin: 12vh auto 0; text-align: center; }
+    #signInPane { padding: 0 1rem; }
+    /* a page that is not the explorer: users, events */
+    .app-page { max-width: 60rem; }
+    .app-page-head { display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; }
+    /* plain classes, NOT d-flex: x-show controls what is inside (see above) */
+    .ev-filters { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; }
+    .ev-filters .form-select { flex: 1 1 12rem; max-width: 18rem; }
+    .ev-pager { display: flex; align-items: center; gap: .5rem; }
+    .ev-when { white-space: nowrap; color: #6c757d; font-size: .85rem; }
+    .ev-what { word-break: break-word; }
+    .ev-who { font-weight: 600; }
     .det-thumb { height: 9rem; display: flex; align-items: center; justify-content: center;
                  font-size: 3rem; background: #f1f3f5; border-radius: .5rem;
                  overflow: hidden; margin-bottom: .75rem; }
@@ -189,7 +207,7 @@
     <!-- phone only: the rail is a drawer there -->
     <button type="button" class="btn btn-sm btn-outline-secondary only-phone"
             data-bs-toggle="offcanvas" data-bs-target="#rail" aria-controls="rail"
-            aria-label="Drives and volumes">&#9776;</button>
+            aria-label="Drives and volumes" :disabled="needSignIn">&#9776;</button>
     <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6"
          viewBox="0 0 24 24" aria-hidden="true">
       <ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/>
@@ -203,7 +221,8 @@
        exist yet). Paste saves the text as a file in the volume's /pastes
        folder, the same place the Pastes dialog reads. A new mode is one
        entry in utilModes (admin.js) and one menu item here. -->
-  <div class="app-util input-group input-group-sm flex-grow-1" style="max-width:30rem;">
+  <div class="app-util input-group input-group-sm flex-grow-1" style="max-width:30rem;"
+       x-show="!needSignIn">
     <button class="btn btn-outline-secondary dropdown-toggle" type="button" id="utilMode"
             data-bs-toggle="dropdown" aria-expanded="false"
             :aria-label="'Utility bar mode: ' + utilModes[utilMode].label">
@@ -215,24 +234,58 @@
     </ul>
     <input id="expFilter" class="form-control" type="search" x-show="utilMode === 'filter'"
            placeholder="Filter this folder…" x-model="expQuery"
-           :disabled="!expReady"
+           :disabled="!utilReady"
            autocapitalize="off" autocomplete="off" spellcheck="false"
            aria-label="Filter files in this folder">
     <input id="utilPaste" class="form-control" type="text" x-show="utilMode === 'paste'" x-cloak
-           :placeholder="expReady ? 'Paste text, then press Enter…' : 'Open a volume to paste into it'"
-           x-model="pbText" :disabled="!expReady || pbBusy" @keydown.enter="pbSave()"
+           :placeholder="utilReady ? 'Paste text, then press Enter…' : 'Open a volume to paste into it'"
+           x-model="pbText" :disabled="!utilReady || pbBusy" @keydown.enter="pbSave()"
            autocapitalize="off" autocomplete="off" spellcheck="false"
            aria-label="Text to save in this volume's paste bin">
     <button class="btn btn-outline-secondary" type="button" x-show="utilMode === 'paste'" x-cloak
-            :disabled="!expReady" @click="openPastes(true)" title="Show saved pastes">Pastes</button>
+            :disabled="!utilReady" @click="openPastes(true)" title="Show saved pastes">Pastes</button>
   </div>
   <button class="btn btn-sm btn-outline-secondary ms-auto" @click="refresh()"
+          x-show="!needSignIn"
           :disabled="loading" aria-label="Refresh volumes" title="Refresh volumes">
     <span :class="loading ? 'spin' : ''">&#8635;</span>
   </button>
+  <!-- who is signed in. Absent when the host has not turned sign-in on. -->
+  <div class="dropdown" x-show="me" x-cloak>
+    <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" id="userMenu"
+            data-bs-toggle="dropdown" aria-expanded="false"
+            :aria-label="'Signed in as ' + (me?.name || '')">
+      <span aria-hidden="true">&#128100;</span>
+      <span class="not-phone" x-text="me?.name"></span>
+    </button>
+    <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="userMenu" style="font-size:.9rem;">
+      <li><h6 class="dropdown-header" x-text="(me?.name || '') + (me?.admin ? ' · admin' : '')"></h6></li>
+      <li x-show="me?.admin"><a class="dropdown-item" href="#/users">Users</a></li>
+      <li x-show="me && !me.builtin">
+        <a class="dropdown-item" href="#" @click.prevent="pwOpen(me.name)">Change password</a></li>
+      <li><hr class="dropdown-divider"></li>
+      <li><a class="dropdown-item" href="#" @click.prevent="signOut()">Sign out</a></li>
+    </ul>
+  </div>
 </header>
 
-<div class="app-body">
+<!-- signed out: nothing of the drives is shown until someone signs in -->
+<div id="signInPane" class="attach-pane" x-show="needSignIn" x-cloak>
+  <div class="fs-1 mb-2" aria-hidden="true">&#128100;</div>
+  <h6 class="mb-3">Sign in to the Drive Manager</h6>
+  <form @submit.prevent="signIn()">
+    <input class="form-control mb-2" x-model="siName" placeholder="Username" aria-label="Username"
+           autocapitalize="off" autocomplete="username" spellcheck="false">
+    <input type="password" class="form-control mb-2" x-model="siPass" placeholder="Password"
+           aria-label="Password" autocomplete="current-password">
+    <div x-show="siErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="siErr"></div>
+    <button class="btn btn-primary w-100" :disabled="siBusy || !siName || !siPass">
+      <span x-text="siBusy ? 'Signing in…' : 'Sign in'"></span>
+    </button>
+  </form>
+</div>
+
+<div class="app-body" x-show="!needSignIn">
 
 <!-- ======================= rail: create + volumes ======================= -->
 <aside class="app-rail offcanvas-md offcanvas-start" id="rail" tabindex="-1"
@@ -326,6 +379,7 @@
                 <li><a class="dropdown-item" href="#" @click.prevent="doStat(v)">Stat</a></li>
                 <li><a class="dropdown-item" href="#" @click.prevent="doCheckpoint(v)">Checkpoint</a></li>
                 <li><a class="dropdown-item" href="#" @click.prevent="doMounts(v)">Who is attached</a></li>
+                <li><a class="dropdown-item" href="#" @click.prevent="eventsFor(v)">Events</a></li>
                 <li><hr class="dropdown-divider"></li>
                 <li><a class="dropdown-item text-danger" href="#"
                        @click.prevent="confirmDelete(v)">Delete volume</a></li>
@@ -347,6 +401,7 @@
                 <div>
                   <span class="badge bg-light text-dark border" x-text="mt.state"></span>
                   <span x-text="mt.label"></span>
+                  <span x-show="mt.principal" class="fw-semibold" x-text="mt.principal"></span>
                   <span class="mono" x-text="(mt.id || '').slice(0,8) + '…'"></span>
                 </div>
               </template>
@@ -358,6 +413,13 @@
       </template>
     </div>
   </template>
+
+  <!-- pages that are not a volume -->
+  <nav class="rail-nav" aria-label="Pages">
+    <a href="#/events" :class="page === 'events' ? 'active' : ''"
+       :aria-current="page === 'events' ? 'page' : false">
+      <span aria-hidden="true">&#128340;</span> Events</a>
+  </nav>
 
   <!-- activity log -->
   <template x-if="log.length">
@@ -392,7 +454,7 @@
   </div>
 
   <!-- nothing open -->
-  <div x-show="!expVol && apiOk" x-cloak class="text-center text-muted" style="margin-top:18vh;">
+  <div x-show="page === 'files' && !expVol && apiOk" x-cloak class="text-center text-muted" style="margin-top:18vh;">
     <div class="fs-1 mb-2">&#128193;</div>
     <div>Choose a volume, or create one with <strong>+ New</strong>.</div>
     <button type="button" class="btn btn-sm btn-outline-secondary mt-3 only-phone"
@@ -401,7 +463,7 @@
 
   <!-- an encrypted volume this browser has not attached: the PIN is asked
        for where the files will be -->
-  <div id="attachPane" class="attach-pane" x-show="expVol && expNeedPin" x-cloak>
+  <div id="attachPane" class="attach-pane" x-show="page === 'files' && expVol && expNeedPin" x-cloak>
     <div class="fs-1 mb-2">&#128274;</div>
     <h6 class="mb-3">Attach <span x-text="expVol?.name"></span></h6>
     <input type="password" class="form-control mb-2" x-model="attachPin"
@@ -416,7 +478,7 @@
   </div>
 
   <!-- the explorer -->
-  <section id="explorer" x-show="expReady" x-cloak aria-label="Files">
+  <section id="explorer" x-show="page === 'files' && expReady" x-cloak aria-label="Files">
 
     <!-- where you are, and how you are looking at it -->
     <div class="exp-bar">
@@ -577,12 +639,134 @@
     </div>
     </template>
   </section>
+
+  <!-- ===================== users (admins only) ========================== -->
+  <section id="usersPage" class="app-page" x-show="page === 'users'" x-cloak aria-label="Users">
+    <div class="app-page-head">
+      <h5 class="mb-0">Users</h5>
+      <a class="btn btn-sm btn-outline-secondary ms-auto" href="#" @click.prevent="showPage('files')">Back to files</a>
+    </div>
+    <p class="text-muted small">Everyone who signs in can use every drive and volume.
+      An encrypted volume still asks each browser for its PIN.</p>
+    <div x-show="usersErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="usersErr"></div>
+    <table class="table table-sm align-middle bg-white">
+      <thead><tr><th>Name</th><th>Role</th><th class="d-none d-md-table-cell">Added</th><th></th></tr></thead>
+      <tbody>
+        <template x-for="u in users" :key="u.name">
+          <tr>
+            <td class="user-name" x-text="u.name"></td>
+            <td>
+              <span class="badge" :class="u.admin ? 'bg-primary' : 'bg-secondary'"
+                    x-text="u.admin ? 'admin' : 'user'"></span>
+              <span x-show="u.builtin" class="text-muted small">set in the config file</span>
+            </td>
+            <td class="d-none d-md-table-cell text-muted small"
+                x-text="u.created_at ? fmtTime(u.created_at) + (u.created_by ? ' by ' + u.created_by : '') : ''"></td>
+            <td class="text-end">
+              <div class="dropdown" x-show="!u.builtin">
+                <button class="btn btn-sm btn-outline-secondary py-0" data-bs-toggle="dropdown"
+                        :aria-label="'Actions for ' + u.name">&#8942;</button>
+                <ul class="dropdown-menu dropdown-menu-end" style="font-size:.9rem;">
+                  <li><a class="dropdown-item" href="#" @click.prevent="pwOpen(u.name)">Set password…</a></li>
+                  <li x-show="u.name !== me?.name">
+                    <a class="dropdown-item" href="#" @click.prevent="userSetAdmin(u, !u.admin)"
+                       x-text="u.admin ? 'Remove admin role' : 'Make admin'"></a></li>
+                  <li x-show="u.name !== me?.name">
+                    <a class="dropdown-item text-danger" href="#" @click.prevent="userRemove(u)">Remove…</a></li>
+                </ul>
+              </div>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+    <form class="row g-2 align-items-end" style="max-width:38rem;" @submit.prevent="userAdd()">
+      <div class="col-12"><h6 class="mb-0 mt-2">Add a user</h6></div>
+      <div class="col-sm">
+        <label class="form-label small mb-1" for="nuName">Username</label>
+        <input id="nuName" class="form-control form-control-sm" x-model="nuName"
+               autocapitalize="off" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="col-sm">
+        <label class="form-label small mb-1" for="nuPass">Password (8 or more characters)</label>
+        <input id="nuPass" type="password" class="form-control form-control-sm" x-model="nuPass"
+               autocomplete="new-password">
+      </div>
+      <div class="col-auto">
+        <div class="form-check mb-1">
+          <input class="form-check-input" type="checkbox" id="nuAdmin" x-model="nuAdmin">
+          <label class="form-check-label small" for="nuAdmin">Admin</label>
+        </div>
+      </div>
+      <div class="col-auto">
+        <button class="btn btn-sm btn-primary" :disabled="usersBusy || !nuName || nuPass.length < 8">Add</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- ===================== events ====================================== -->
+  <!-- The server's history (GET /events), one page at a time, newest first.
+       Not the "Activity" box in the rail, which is this tab's own log. -->
+  <section id="eventsPage" class="app-page" x-show="page === 'events'" x-cloak aria-label="Events">
+    <div class="app-page-head">
+      <h5 class="mb-0">Events</h5>
+      <button class="btn btn-sm btn-outline-secondary ms-auto" @click="loadEvents('same')"
+              :disabled="evBusy" aria-label="Refresh events" title="Refresh events">
+        <span :class="evBusy ? 'spin' : ''">&#8635;</span>
+      </button>
+      <a class="btn btn-sm btn-outline-secondary" href="#" @click.prevent="showPage('files')">Back to files</a>
+    </div>
+    <p class="text-muted small">What was done through the Drive Manager, newest first.
+      Changes to single files are not listed, and neither is anything done
+      through a FUSE mount, WebDAV or S3.</p>
+    <div class="ev-filters">
+      <select id="evKind" class="form-select form-select-sm" x-model="evKind"
+              @change="loadEvents()" aria-label="Kind of event">
+        <option value="">Every kind of event</option>
+        <template x-for="k in Object.keys(evKinds)" :key="k">
+          <option :value="k" x-text="evKinds[k]" :selected="k === evKind"></option>
+        </template>
+      </select>
+      <select id="evVolume" class="form-select form-select-sm" x-model="evVolume"
+              @change="loadEvents()" aria-label="Volume">
+        <option value="">Every volume</option>
+        <template x-for="o in evVolumes" :key="o.id">
+          <option :value="o.id" x-text="o.label" :selected="o.id === evVolume"></option>
+        </template>
+      </select>
+    </div>
+    <div x-show="evErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="evErr"></div>
+    <table class="table table-sm align-middle bg-white" x-show="events.length">
+      <!-- On a phone the Who column folds into What, so a row reads as a
+           sentence and the phrase keeps the width. -->
+      <thead><tr><th>When</th><th class="not-phone" x-show="usersOn">Who</th><th>What</th></tr></thead>
+      <tbody>
+        <template x-for="e in events" :key="e.id">
+          <tr class="ev-row">
+            <td class="ev-when" x-text="fmtWhen(e.at)" :title="fmtTimeFull(e.at)"></td>
+            <td class="user-name not-phone" x-show="usersOn" x-text="e.user || '—'"></td>
+            <td class="ev-what"><span class="ev-who only-phone" x-show="usersOn && e.user"
+                                      x-text="e.user"></span> <span x-text="e.text"></span></td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+    <div id="evEmpty" x-show="!events.length && !evBusy && !evErr" x-cloak class="text-muted py-3"
+         x-text="evKind || evVolume ? 'No events match.' : 'Nothing has happened yet.'"></div>
+    <div class="ev-pager" x-show="evTrail.length || evNext" x-cloak>
+      <button id="evNewer" class="btn btn-sm btn-outline-secondary" @click="loadEvents('newer')"
+              :disabled="evBusy || !evTrail.length">&#8592; Newer</button>
+      <button id="evOlder" class="btn btn-sm btn-outline-secondary" @click="loadEvents('older')"
+              :disabled="evBusy || !evNext">Older &#8594;</button>
+      <span class="text-muted small" x-text="'Page ' + (evTrail.length + 1)"></span>
+    </div>
+  </section>
 </main>
 
 <!-- ======================= details: one selected entry ================== -->
 <!-- Only what the listing already returns. Versions and dedup belong here
      too, once a route exposes them. -->
-<aside class="app-details" x-show="expReady && expDetail" x-cloak aria-label="Details">
+<aside class="app-details" x-show="page === 'files' && expReady && expDetail" x-cloak aria-label="Details">
   <template x-if="expDetail">
     <div>
       <div class="d-flex align-items-start gap-2 mb-2">
@@ -835,7 +1019,8 @@
         <iframe x-show="pvKind === 'pdf'"
                 :src="pvKind === 'pdf' ? pvUrl : ''"
                 style="width:100%; height:70vh; border:0;"></iframe>
-        <!-- media: always a blob: URL (see mediaPreview) so seeking works -->
+        <!-- media: played from the download route, which answers byte ranges,
+             so seeking works without loading the file (see expPreview) -->
         <audio x-show="pvKind === 'audio'" controls preload="metadata"
                :src="pvKind === 'audio' ? pvUrl : ''" style="width:100%;"
                @error="pvMediaError()"></audio>
@@ -1020,6 +1205,38 @@
         </table>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- password: your own (asks for the current one) or, for an admin, someone else's -->
+<div class="modal fade" id="pwModal" tabindex="-1" aria-labelledby="pwModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-sm modal-dialog-centered">
+    <form class="modal-content" @submit.prevent="pwSave()">
+      <div class="modal-header py-2">
+        <h6 class="modal-title" id="pwModalLabel"
+            x-text="pwOwn ? 'Change your password' : 'Set a password for ' + pwName"></h6>
+        <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div x-show="pwOwn" class="mb-2">
+          <label class="form-label small" for="pwCur">Current password</label>
+          <input id="pwCur" type="password" class="form-control form-control-sm" x-model="pwCur"
+                 autocomplete="current-password">
+        </div>
+        <div class="mb-2">
+          <label class="form-label small" for="pwNew">New password</label>
+          <input id="pwNew" type="password" class="form-control form-control-sm" x-model="pwNew"
+                 autocomplete="new-password">
+          <div class="form-text">8 or more characters. Other devices signed in with the old one are signed out.</div>
+        </div>
+        <div x-show="pwErr" x-cloak class="alert alert-danger py-1 px-2 small mb-0" x-text="pwErr"></div>
+      </div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button class="btn btn-sm btn-primary"
+                :disabled="pwBusy || pwNew.length < 8 || (pwOwn && !pwCur)">Save</button>
+      </div>
+    </form>
   </div>
 </div>
 

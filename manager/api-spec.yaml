@@ -19,6 +19,10 @@
 #   * Error bodies are always {"error": "<human sentence>"}; success bodies
 #     are described per route. Status codes listed are those the handler
 #     itself returns.
+#   * `session` says who may call a route once sign-in is on (see `users`
+#     below): `open` needs nobody signed in, `admin` needs an admin, and a
+#     route without the key needs any signed-in user. With sign-in off the
+#     key means nothing and every route behaves as it always did.
 #   * Anything not listed here (Flask's /static/<path>, the framework's own
 #     404/405) is not part of the contract.
 # ============================================================================
@@ -76,9 +80,191 @@ auth:
     the PIN, not reachability, is what admits a device.
 
 # ----------------------------------------------------------------------------
+# Users
+# ----------------------------------------------------------------------------
+users:
+  enabled_by: >
+    An admin in the host's configuration (manager/config.py: admin.username
+    with one of admin.password_hash, admin.password_file or admin.password,
+    from the config file or the ALOELITE_ADMIN_* environment variables).
+    Without one, sign-in is off, GET /session says so, and nothing below
+    applies.
+  rule: >
+    Every signed-in user may use every route that is not marked
+    `session: admin`. Which volumes a user may reach is access control,
+    which is not part of this interface yet. The volume gate above is
+    separate and still applies: an encrypted volume needs its PIN from each
+    client, signed in or not.
+  credential:
+    cookie: aloe_u
+    note: >
+      HttpOnly, SameSite=Lax, Path=/, Secure when served over TLS. Its value
+      is a random token; the server keeps only a hash of it. A sign-in
+      lasts session.days (default 7) from its last use.
+  unauthenticated: >
+    401 {"error": "sign in required"} for any route not marked
+    `session: open`.
+  csrf: >
+    A non-GET request must carry X-Aloelite: 1 (or X-Aloelite-Token), the
+    same header the volume gate asks for, because the session cookie is
+    ambient. Without it the answer is 403.
+  not_covered: >
+    The WebDAV and S3 frontends authenticate each request with their own
+    credentials (the volume PIN, a SigV4 key) and do not read the session
+    cookie: their clients cannot hold one.
+  principal: >
+    A direct attach made while signed in passes the username to the engine
+    as the mount's principal, and GET /volumes/<vid>/mounts reports it.
+  throttle: >
+    Five failed sign-ins in a row for one username pause that username for
+    60 seconds: 429 with Retry-After.
+
+# ----------------------------------------------------------------------------
+# Events
+# ----------------------------------------------------------------------------
+events:
+  what: >
+    A history of what was done through this API and who did it
+    (manager/events.py), kept in the manager's own database, never in a
+    drive. Each event carries the volume's and the drive's name as it was,
+    so it still reads after a rename or a delete.
+  kinds:
+    - manager.started
+    - user.signed_in
+    - user.signed_out
+    - user.sign_in_paused
+    - user.added
+    - user.removed
+    - user.password_changed
+    - user.admin_granted
+    - user.admin_revoked
+    - drive.created
+    - drive.imported
+    - drive.renamed
+    - drive.downloaded
+    - drive.deleted
+    - volume.created
+    - volume.deleted
+    - volume.attached
+    - volume.detached
+    - volume.mounted
+    - volume.unmounted
+  user: >
+    The signed-in user's name, or null when nobody is: with sign-in off, on
+    manager.started, and on user.sign_in_paused unless the attempts came
+    from a browser that is signed in.
+  not_recorded: >
+    Changes to single files (upload, delete, move), and anything done
+    without this API: a program writing through a FUSE mount, a WebDAV
+    client, an S3 client, a mount restored at start-up.
+  restart: >
+    A restart ends every attachment without a volume.detached for each;
+    manager.started marks where that happened.
+  failed_sign_in: >
+    Recorded only as user.sign_in_paused, once per pause and only for an
+    account that exists, so that someone who is not signed in cannot fill
+    the history.
+  kept: >
+    The newest events.keep events (default 100000, ALOELITE_EVENTS_KEEP);
+    older ones are dropped.
+
+# ----------------------------------------------------------------------------
 # Routes
 # ----------------------------------------------------------------------------
 routes:
+
+  # --- sessions and users ---------------------------------------------------
+  - path: /session
+    method: GET
+    summary: whether sign-in is on, and who this client is signed in as
+    responses: {200: "{users: bool, user: User | null}"}
+    session: open
+
+  - path: /session
+    method: POST
+    summary: sign in
+    body:
+      username: "string, required"
+      password: "string, required"
+    responses:
+      200: "{users: true, user: User}; sets the aloe_u cookie"
+      401: "wrong username or password (the same answer for either)"
+      403: "missing X-Aloelite header"
+      409: "sign-in is not enabled"
+      429: "too many failed sign-ins for this username; Retry-After"
+    session: open
+
+  - path: /session
+    method: DELETE
+    summary: sign out; ends this session only
+    responses: {200: "{users, user: null}", 403: "missing X-Aloelite header"}
+    session: open
+
+  - path: /users
+    method: GET
+    summary: every user, the configured admin first
+    responses: {200: "[User]", 403: "admins only", 409: "sign-in is not enabled"}
+    session: admin
+
+  - path: /users
+    method: POST
+    summary: add a user
+    body:
+      username: "string, required; 1-64 of a-z 0-9 . _ @ -, stored lower case"
+      password: "string, required; at least 8 characters"
+      admin: "bool, default false"
+    responses:
+      201: "User"
+      400: "bad username or password"
+      403: "admins only"
+      409: "the name is taken, or sign-in is not enabled"
+    session: admin
+
+  - path: /users/<name>
+    method: PATCH
+    summary: change a password or the admin role
+    body:
+      password: "string; a user may change their own, an admin anyone's"
+      current_password: "string, required when changing your own password"
+      admin: "bool; admins only, and never on yourself"
+    responses:
+      200: "User; a changed own password also sets a fresh aloe_u cookie"
+      400: "bad password"
+      403: "admins only, or the current password is wrong"
+      404: "no such user"
+      409: "the configured admin is changed in the config, not here; or your own admin role"
+    note: >
+      Changing a password ends every session made with the old one.
+
+  - path: /users/<name>
+    method: DELETE
+    summary: remove a user and end their sessions
+    responses:
+      200: "{removed: name}"
+      403: "admins only"
+      404: "no such user"
+      409: "yourself, or the configured admin"
+    session: admin
+
+  # --- events ---------------------------------------------------------------
+  - path: /events
+    method: GET
+    summary: the history, newest first, a page at a time
+    query:
+      before: "event id; only events older than it (the previous page's `next`)"
+      limit: "rows in the page; default 50, at most 200"
+      kind: "one of events.kinds"
+      volume: "a volume id"
+      drive: "a filesystem id"
+      user: "a username"
+    responses:
+      200: "{events: [Event], next: id | null, kinds: {kind: label}}"
+      400: "unknown kind, or before/limit is not a whole number"
+    note: >
+      Event is {id, at (unix seconds), kind, text, user, volume, volume_name,
+      drive, drive_name, subject, detail}. `text` is the event as a phrase
+      that follows the user's name ("attached volume vault"). `next` is null
+      on the last page.
 
   # --- volumes --------------------------------------------------------------
   - path: /volumes
@@ -147,7 +333,7 @@ routes:
     method: GET
     summary: the engine mount rows for this volume — the audit of who is attached
     query: {all: "'1' to include unmounted (historical) rows"}
-    responses: {200: "[MountInfo]", 401: "gated, no session", 404: "no such volume"}
+    responses: {200: "[MountInfo + principal]", 401: "gated, no session", 404: "no such volume"}
     auth: gated
 
   - path: /volumes/<vid>/stat
@@ -183,21 +369,30 @@ routes:
 
   - path: /volumes/<vid>/files/download
     method: GET
-    summary: download one file
+    summary: download one file, whole or one byte range of it
     query:
       path: "file, relative to the volume root"
       inline: "'1' to serve inline (preview) instead of as an attachment"
+    request_headers:
+      Range: "bytes=<first>-<last> | bytes=<first>- | bytes=-<suffix length>"
+      If-Range: "an ETag from an earlier response; the range is honoured only if it still matches"
     responses:
-      200: "the file bytes; Cache-Control: no-store"
+      200: "the file bytes; Accept-Ranges: bytes; ETag; Cache-Control: no-store"
+      206: "the requested range; Content-Range: bytes <first>-<last>/<size>"
       400: "bad path"
       401: "gated, no session"
       404: "no such volume, or not a file"
       409: "volume is not mounted"
+      416: "the range lies outside the file; Content-Range: bytes */<size>"
     auth: gated
     note: >
-      No Accept-Ranges today — the whole file streams with a fixed
-      Content-Length, which is why the UI buffers media into a blob: URL
-      before playing. Range support is doc/ROADMAP.md item 1.
+      One range per request. A request for several ranges, or a Range that
+      does not parse, is answered with the whole file (RFC 9110 lets a server
+      ignore a Range). The ETag is strong: it is built from the entry's
+      committed version, so If-Range can tell a changed file from the one a
+      client started on, and a resumed download restarts instead of splicing
+      two versions together. This is what lets a browser seek in audio and
+      video straight from this route, authenticated by the session cookie.
 
   - path: /volumes/<vid>/files/upload
     method: POST
@@ -256,6 +451,7 @@ routes:
   # --- service --------------------------------------------------------------
   - path: /health
     method: GET
+    session: open
     summary: liveness plus a real render of the UI template
     responses: {200: "{status: 'ok', ...}", 503: "degraded — template or store unreadable"}
     note: >
@@ -264,10 +460,12 @@ routes:
 
   - path: /
     method: GET
+    session: open
     summary: the Drive Manager web UI (manager/ui; manager/ui-spec.yaml describes it)
     responses: {200: "text/html"}
 
   - path: /admin
     method: GET
+    session: open
     summary: where the UI lived before it moved to /; kept so bookmarks work
     responses: {302: "-> /"}

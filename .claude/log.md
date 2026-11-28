@@ -401,3 +401,48 @@ Steps, in order. Each is a pull request stacked on the one before:
 
 Also: an issue to track created_by; the design doc shrinks to the
 decisions and a pointer to the spec.
+
+Done (stopped at 21:23 UTC, the step boundary after the limit):
+- Step 1, pull request #22. 187 manager tests; browser_check and
+  ui_check (32) pass.
+- Step 2, pull request #24. 200 tests; the media checks (B4) pass.
+  doc/ROADMAP.md lost its Range item.
+- Step 3, pull request #25. 257 tests; users_check (18) passes on
+  desktop and phone. Two commits followed the first: statedb.py imported
+  the stdlib sqlite3 instead of aloelite._sqlite (found while writing
+  step 4's except clause; nothing here has pysqlite3, so no test could
+  have shown it), and the README's route table gained the session and
+  user routes.
+- Step 4, pull request #26. 286 tests; events_check (16) is new and
+  passes on desktop and phone, ui_check gained 4 for sign-in off.
+- Issue #23 tracks created_by. The design doc is down to the decisions,
+  the roadmap and three open points, and points at manager/ui-spec.yaml.
+
+Decided while building, each stated in its pull request:
+- A failed sign-in is not an event; the pause it starts is, and only
+  for an account that exists. Anyone can fail a sign-in, so recording
+  each would let them push the real history out of events.keep rows.
+- Changes to single files are not events. One line each to add.
+- manager.started is an event: a restart ends every attachment with no
+  volume.detached, and nothing else would say so.
+- Events.note logs a history that cannot be written and does not fail
+  the request; an undeclared kind still raises.
+- No client address is stored.
+
+Not checked: CI. It runs only for pull requests into main, so #22, #24,
+#25 and #26 get none until each is retargeted as the one below merges.
+The Rust and conformance suites were not run; nothing under rust/,
+aloelite/ or conformance/ changed.
+
+Next:
+- The owner merges #21, #22, #24, #25, #26 in that order; each needs
+  its base changed to main after the one below lands.
+- Step 5 (host policy, a volume's Info card), then step 6 (how a drive
+  is exposed, starting with one process per FUSE mount). Step 7 waits
+  for the access control conversation and the K_u or K_v decision in
+  doc/ENCRYPTION.md.
+- Worth proposing: a ruff banned-api rule for a direct `import sqlite3`
+  outside aloelite/_sqlite.py, tests and bench, so the binding rule is
+  checked instead of remembered.
+- doc/volume_manager.md and doc/csi_driver.md still say Volume Manager.
+  They describe the provisioner, so the rename there is the owner's call.
