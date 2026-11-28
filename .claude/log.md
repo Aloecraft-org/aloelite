@@ -701,3 +701,24 @@ pointed at main. Nothing was rebased this time: both branches stayed
 where they were and main has their heads as ancestors, so this branch
 merges into main as it is. With #31, all of step 5 is merged or in
 review. Step 6 (exposure) waits for his go.
+
+Added 23:50 UTC, at the owner's comments on the Info card's screenshots
+(six pins, 23:46 to 23:48 UTC): "overly conversational language" on the
+heading "What this volume keeps", on ", set when the volume was created"
+after the chunk size and on the label "Earlier versions of a file";
+"verbose/confusing language" on the hint under the two fields and on the
+paragraph under Space. Plan, on this branch, for #31:
+1. The card reads like a properties panel: a noun for a heading or a
+   field, a bare value for a property, one line of hint at most. The
+   heading becomes "Retention" (his own word for it), the fields
+   "Versions per file" and "Versions per deleted file" with "All",
+   "Latest" and a number, or "None". Someone who may not change them
+   sees the same two as properties, not as sentences.
+2. The same register for everything else #31 put on the page: the Space
+   line, the confirm button, what a prune reports, the PIN form, the
+   chunk size field in the New volume dialog, the toasts, the event
+   sentence.
+3. manager/ui-spec.yaml gets the rule, so it holds for what comes next.
+   The checks, the README and the changelog entry quote the new labels.
+He also answered one open point (23:49 UTC): changing a volume's
+settings open to everyone by default is "correct, for now".
