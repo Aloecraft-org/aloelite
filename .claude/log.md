@@ -607,3 +607,45 @@ HeadObject finding was looked into after all. Werkzeug recomputes
 Content-Length from a HEAD's empty body, so every HeadObject answered 0;
 manager/dav.py already restamps the header and manager/s3.py now does
 the same, with a test. It is in pull request #29 as one more fix.
+
+## 2026-11-28 drive manager: step 5, a volume's Info card
+
+Plan: the owner chose "Start part 3 now" (23:14 UTC) on the card that
+followed part 2. Outside I0 Seed, as parts 1 and 2 were; his word in
+the thread is the authority. One run of at most limits.run_minutes, on
+claude/project-thread-wwekkv-3 from part 2's head, as a pull request
+into claude/project-thread-wwekkv-2. No agents.
+
+Also in this run, at his word at 23:21 UTC ("fix the conflicts on PR 28
+and 29"): pull request #13 had merged, so main is merged into #28 and
+#28 into #29 (the log keeps both sets of entries, the changelog files
+are regenerated). This branch starts from that head.
+
+Steps, in order:
+1. API. GET and PATCH /volumes/<vid>/info (properties; retention and
+   retention_on_delete editable), POST /volumes/<vid>/prune ("free up
+   space": prune, then prune_content, and what it gave back), POST
+   /volumes/<vid>/pin (change_pin), `chunk_size` on POST /volumes inside
+   policy.chunk_size_min and policy.chunk_size_max, and
+   policy.volume_settings (who may change a volume's settings).
+   Work on a volume itself goes through the attached session's own
+   connection when there is one and a short-lived, capped one when
+   there is not.
+2. Tests: the routes, the policy refusals, and the loop part 2 left
+   open (a full drive, delete, change retention, free up space, the
+   upload fits).
+3. The page: Info in a volume's three-dot menu, chunk size in the New
+   volume dialog, on a phone too.
+4. A browser check, the two specs, README, changelog.
+5. Pull request, checks.
+
+Decided before writing code, to be flagged in the pull request:
+- Lean safe (his words): a retention change destroys nothing by
+  itself. Freeing up space is a separate, explicit act that says it
+  cannot be undone.
+- Changing settings (retention, PIN) is one "who may" setting, default
+  everyone. Freeing up space is not under it: it removes only what the
+  retention in force no longer keeps, which the drive manager already
+  does by itself when a drive is full (#29).
+- An encrypted volume's settings need this browser to be attached to
+  it. A PIN change needs the current PIN and nothing else.
