@@ -551,7 +551,13 @@ def create_s3_blueprint(
             if k.startswith("s3:meta:"):
                 headers["x-amz-meta-" + k[len("s3:meta:") :]] = v
         if not body:
-            return Response(b"", status=200, headers=headers, mimetype=ctype)
+            # A HEAD reports the Content-Length a GET would send. Werkzeug
+            # recomputes the header from the (empty) body during
+            # construction, so it is restamped afterwards, as manager/dav.py
+            # does, or every HeadObject claims an object of no bytes.
+            resp = Response(b"", status=200, headers=headers, mimetype=ctype)
+            resp.headers["Content-Length"] = str(info.size)
+            return resp
         data = m.read_all(path)
         return Response(data, status=200, headers=headers, mimetype=ctype)
 

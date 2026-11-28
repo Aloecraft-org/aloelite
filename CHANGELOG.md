@@ -662,6 +662,11 @@ host path the manifest grants.
   and for a file that did not exist that was the empty entry made to
   write into. The web UI's upload, a WebDAV PUT and an S3 PUT now
   remove it again, so a failed transfer of a new file leaves no file.
+- **S3 `HeadObject` reports the object's size.** It answered
+  `Content-Length: 0` for every object, because the header set on a
+  HEAD's empty body was recomputed from that body. A client that
+  checks an upload by its size saw an empty object. The WebDAV
+  frontend already restamped the header; the S3 frontend now does.
 - **The web UI's New volume dialog opens every time.** It followed a
   flag that nothing set back, so after its first use in a page load
   "New volume" and a drive's "Add a volume" did nothing until the

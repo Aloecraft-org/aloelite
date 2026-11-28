@@ -126,6 +126,17 @@ def test_a_put_the_drive_has_no_room_for_is_refused_whole(s3):
     assert len(s3.get_object(Bucket=BUCKET, Key="two")["Body"].read()) == 2 << 20
 
 
+def test_head_reports_the_size_a_get_would_send(s3):
+    """Werkzeug recomputes Content-Length from a HEAD's empty body, so the
+    frontend has to restamp it. Left alone, every HeadObject answered 0 and
+    a client that checks an upload by its size saw an empty object."""
+    body = b"sized" * 2469
+    s3.put_object(Bucket=BUCKET, Key="sized", Body=body)
+    assert s3.head_object(Bucket=BUCKET, Key="sized")["ContentLength"] == len(body)
+    s3.put_object(Bucket=BUCKET, Key="empty", Body=b"")
+    assert s3.head_object(Bucket=BUCKET, Key="empty")["ContentLength"] == 0
+
+
 def test_put_then_get_roundtrips(s3):
     body = b"the quick brown fox" * 100
     s3.put_object(Bucket=BUCKET, Key="generations/abc/snapshot", Body=body)

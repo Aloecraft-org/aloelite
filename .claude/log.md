@@ -551,3 +551,9 @@ them.
 Stopped at 23:00 UTC with part 3 not started: it does not fit in what
 is left of limits.run_minutes. Next run: part 3 on
 claude/project-thread-wwekkv-3, from this branch.
+
+Added after the stop note, inside the hour (23:06 UTC): the S3
+HeadObject finding was looked into after all. Werkzeug recomputes
+Content-Length from a HEAD's empty body, so every HeadObject answered 0;
+manager/dav.py already restamps the header and manager/s3.py now does
+the same, with a test. It is in pull request #29 as one more fix.
