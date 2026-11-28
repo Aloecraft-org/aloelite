@@ -21,13 +21,13 @@ Exit status is 0 only if every check passes.
 
 Scenario (requires ALOELITE_AUTH=cookie):
   A1. Browser A: unlock encrypted volume via the PIN prompt -> file explorer
-      works; badge is green 'open' (NOT 'in use').
+      works; badge is green 'attached' (NOT 'in use').
   A2. Leave the volume, open it again -> NO PIN prompt (session held).
   A3. Create a file through the editor and save -> appears in the listing.
   B1. Browser B (separate profile): badge shows 'in use'; opening
       it -> PIN prompt directly.
   B2. After PIN: the listing is NOT empty (shows A's file).
-  B3. B creates its own file -> save succeeds (no 'unlock required').
+  B3. B creates its own file -> save succeeds (no 'attach required').
 """
 
 import os
@@ -52,10 +52,10 @@ def open_vault(page):
 
 
 def unlock(page):
-    pane = page.locator("#unlockPane")
+    pane = page.locator("#attachPane")
     pane.wait_for(state="visible", timeout=5000)
     pane.locator("input").first.fill(PIN)
-    pane.get_by_role("button", name="Unlock").click()
+    pane.get_by_role("button", name="Attach").click()
 
 
 def explorer_visible(page):
@@ -64,7 +64,7 @@ def explorer_visible(page):
 
 def close_explorer(page):
     """The explorer is the page, so leaving it is leaving the volume's URL."""
-    page.goto(f"{BASE}/admin")
+    page.goto(f"{BASE}/")
     page.wait_for_selector("text=vault", timeout=8000)
     page.locator("#explorer").wait_for(state="hidden", timeout=5000)
 
@@ -100,7 +100,7 @@ with sync_playwright() as pw:
     # ---- browser A --------------------------------------------------------
     A = browser.new_context()
     a = A.new_page()
-    a.goto(f"{BASE}/admin")
+    a.goto(f"{BASE}/")
     a.wait_for_selector("text=vault", timeout=8000)
 
     open_vault(a)
@@ -112,13 +112,13 @@ with sync_playwright() as pw:
     a.reload()
     a.wait_for_selector("text=vault", timeout=8000)
     badge = a.locator(".rail-vol", has_text="vault").locator(".badge").first
-    check("A1: badge is green 'open' for the unlocking browser",
-          badge.inner_text().strip() == "open")
+    check("A1: badge is green 'attached' for the attaching browser",
+          badge.inner_text().strip() == "attached")
 
     open_vault(a)
     pin_visible = False
     try:
-        a.locator("#unlockPane").wait_for(state="visible", timeout=1500)
+        a.locator("#attachPane").wait_for(state="visible", timeout=1500)
         pin_visible = True
     except Exception:
         pass
@@ -132,7 +132,7 @@ with sync_playwright() as pw:
     # ---- browser B (fresh profile: no cookies, no localStorage) -----------
     B = browser.new_context()
     b = B.new_page()
-    b.goto(f"{BASE}/admin")
+    b.goto(f"{BASE}/")
     b.wait_for_selector("text=vault", timeout=8000)
     badge_b = b.locator(".rail-vol", has_text="vault").locator(".badge:visible").first
     check("B1: other browser sees grey 'in use'",
@@ -146,7 +146,7 @@ with sync_playwright() as pw:
           any("from-a.txt" in n for n in names))
 
     err = new_file(b, "from-b.txt", "written by browser B")
-    check("B3: editor save in B succeeds (no 'unlock required')", err == "")
+    check("B3: editor save in B succeeds (no 'attach required')", err == "")
     names = listed_files(b)
     check("B3: B's file appears in the listing",
           any("from-b.txt" in n for n in names))

@@ -370,3 +370,34 @@ bootstrap tooltip). browser_check.py 8 of 8, ui_check.py all pass.
 
 Next: the owner decides whether pull request #21 merges as the base for
 the drive manager roadmap proposed in the thread.
+
+## 2026-11-28 drive manager: batch, steps 1 to 4
+
+Plan: the owner agreed the roadmap in the thread and asked for a branch
+on top of pull request #21, through step 4 (events) preferably. He also
+asked for attach and detach as the verbs for an engine mount (an
+aloelite mount is not necessarily a lock), and for "who created this"
+to be tracked for later without a schema change. Started 20:23 UTC;
+limits.run_minutes is 60, so stop at the first step boundary after it.
+
+Steps, in order. Each is a pull request stacked on the one before:
+1. claude/project-thread-wwekkv-1, on claude/project-thread-wwekkv
+   (pull request #21). The page is named Drive Manager and is served at
+   `/` (`/admin` redirects). Attach and detach wording. The top bar's
+   filter becomes a utility bar with a paste mode that saves to the
+   volume's /pastes folder, as the Pastes dialog already does.
+   manager/ui-spec.yaml starts the web UI spec, held to the template by
+   a test.
+2. claude/project-thread-wwekkv-2, on -1. Range on
+   GET /volumes/<vid>/files/download for both frontends; the preview
+   plays media from the route.
+3. claude/project-thread-wwekkv-3, on -2. Users: a config file with the
+   admin's credentials, users kept in the manager's own database, a
+   session cookie, admin-only user routes, sign-in and a Users page,
+   and the username as the engine mount's principal. Off unless an
+   admin is configured.
+4. claude/project-thread-wwekkv-4, on -3. Events: kinds declared once,
+   stored in the manager's database, GET /events paged, an Events page.
+
+Also: an issue to track created_by; the design doc shrinks to the
+decisions and a pointer to the spec.

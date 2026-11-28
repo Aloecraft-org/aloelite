@@ -1,7 +1,7 @@
 # ./manager/api.py
 # License: Apache-2.0 (disclaimer at bottom of file)
 """
-manager.api — the nine-endpoint HTTP API.
+manager.api — the drive manager's HTTP API.
 
 `create_app(store, supervisor, ...)` returns a Flask app. The app talks to the
 metadata store and the mount supervisor through their interfaces only; volume
@@ -20,7 +20,11 @@ Endpoints:
   GET    /volumes/<id>/stat       backing-file metadata (cheap poll target)
   GET    /volumes/<id>/export     checkpoint + stream the .sqlite
   POST   /volumes/<id>/checkpoint wal_checkpoint(TRUNCATE)
-  GET    /admin                   admin panel
+  GET    /                        the Drive Manager web UI (manager/ui)
+  GET    /admin                   where the UI used to live; redirects to /
+
+manager/api-spec.yaml lists every route, and manager/test_api_spec.py holds
+the two to each other.
 """
 
 from __future__ import annotations
@@ -248,7 +252,7 @@ def create_app(
             with registry.session(rec.id, token=_client_token(rec.id)):
                 return None
         except (merr.NotMounted, merr.NotAuthorized):
-            return jsonify(error="unlock required (no session for this client)"), 401
+            return jsonify(error="attach required (no session for this client)"), 401
 
     # -- POST /volumes ------------------------------------------------------
     @app.post("/volumes")
@@ -392,11 +396,11 @@ def create_app(
             except merr.AlreadyMounted:
                 return jsonify(error="already mounted"), 409
             except merr.NotMounted:
-                return jsonify(error="volume is not unlocked"), 409
+                return jsonify(error="volume is not attached"), 409
             except (merr.BadPin, merr.EncryptionMismatch) as e:
                 return jsonify(error=str(e) or e.__class__.__name__), 400
             except merr.MountFailed as e:
-                return jsonify(error=str(e) or "unlock failed"), 500
+                return jsonify(error=str(e) or "attach failed"), 500
             rec.mounted = True
             rec.mountpoint = None
             rec.frontend = FRONTEND_DIRECT
@@ -665,14 +669,14 @@ def create_app(
         try:
             return fn()
         except merr.NotAuthorized:
-            return jsonify(error="unlock required (no session for this client)"), 401
+            return jsonify(error="attach required (no session for this client)"), 401
         except merr.CsrfRejected:
             return jsonify(error="missing X-Aloelite header"), 403
         except aerr.MountInvalid:
             # this client's mount expired mid-session; re-attach to continue
-            return jsonify(error="session expired; unlock again"), 401
+            return jsonify(error="session expired; attach again"), 401
         except merr.NotMounted:
-            return jsonify(error="volume is not unlocked"), 409
+            return jsonify(error="volume is not attached"), 409
         except aerr.NotFound:
             return jsonify(error="not found"), 404
         except aerr.ContainerExists:
@@ -1110,7 +1114,7 @@ def create_app(
 
     @app.get("/")
     def index():
-        return redirect("/admin")
+        return render_template("admin.html")
 
     # -- WebDAV (opt-in) ----------------------------------------------------
     # Off unless asked for. It is a second, write-capable surface on every
@@ -1160,7 +1164,9 @@ def create_app(
 
     @app.get("/admin")
     def admin():
-        return render_template("admin.html")
+        # The UI lived here until it moved to /. Bookmarks keep working: a
+        # browser carries the #/v/<volume>/<path> fragment across a redirect.
+        return redirect("/")
 
     return app
 

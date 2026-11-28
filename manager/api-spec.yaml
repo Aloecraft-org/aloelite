@@ -70,7 +70,7 @@ auth:
       request carrying an explicit bearer token skips the check: there is no
       ambient credential to ride.
   gating: >
-    Routes marked `auth: gated` answer 401 {"error": "unlock required ..."}
+    Routes marked `auth: gated` answer 401 {"error": "attach required ..."}
     when the volume is encrypted, the server is in cookie mode, and the
     request holds no valid session. Mounting/unlocking itself is NEVER gated:
     the PIN, not reachability, is what admits a device.
@@ -256,7 +256,7 @@ routes:
   # --- service --------------------------------------------------------------
   - path: /health
     method: GET
-    summary: liveness plus a real render of the admin template
+    summary: liveness plus a real render of the UI template
     responses: {200: "{status: 'ok', ...}", 503: "degraded — template or store unreadable"}
     note: >
       Renders the template rather than just answering 200: a missing
@@ -264,10 +264,10 @@ routes:
 
   - path: /
     method: GET
-    summary: redirect to /admin
-    responses: {302: "-> /admin"}
+    summary: the Drive Manager web UI (manager/ui; manager/ui-spec.yaml describes it)
+    responses: {200: "text/html"}
 
   - path: /admin
     method: GET
-    summary: the HTML manager (manager/ui)
-    responses: {200: "text/html"}
+    summary: where the UI lived before it moved to /; kept so bookmarks work
+    responses: {302: "-> /"}
