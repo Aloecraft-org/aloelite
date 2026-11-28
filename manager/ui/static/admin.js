@@ -15,7 +15,22 @@ function app() {
     apiOk: false,
 
     newName: '', newEnc: false, newPin: '', newPin2: '', newFsId: '',
+    // the chunk size chosen for a new volume, in bytes; 0 until the dialog
+    // opens, and then the host's usual one
+    newChunk: 0,
     createErr: '', creating: false,
+    // The sizes the New volume dialog offers, of which the host's range
+    // (GET /policy) keeps some. The host's usual size is always among them.
+    _CHUNK_SIZES: [4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864, 268435456],
+
+    // A volume's Info card. infoVol is the volume it is about and info what
+    // the server says of it (GET /volumes/<id>/info), or null while that is
+    // on its way. The four below it are the form: 'all' | 'n' for earlier
+    // versions, 'all' | 'n' | 'none' for a deleted file, each with its count.
+    infoVol: null, info: null, infoErr: '', infoBusy: false,
+    infoVerMode: 'all', infoVerN: 1, infoDelMode: 'n', infoDelN: 1,
+    infoFreeAsk: false, infoFreed: '',
+    infoPinOpen: false, infoPinCur: '', infoPinNew: '', infoPinNew2: '', infoPinErr: '',
 
     mountTarget: null,
     mountPin: '', mountPath: '', mountErr: '', mounting: false,
@@ -221,8 +236,8 @@ function app() {
       } catch { this.policy = null; }
     },
     // `what` is a key of GET /policy: create_drive, import_drive,
-    // download_drive. Unknown (no answer yet, or an older server) counts as
-    // allowed: the server still has the last word.
+    // download_drive, volume_settings. Unknown (no answer yet, or an older
+    // server) counts as allowed: the server still has the last word.
     can(what) { return this.policy?.[what]?.allowed !== false; },
     // A volume can be made when a drive may be created, or one exists to
     // add it to.
@@ -233,6 +248,17 @@ function app() {
     // limit. The server holds it: a write the drive has no room for comes
     // back refused, with the reason the page shows.
     get maxDrive() { return this.policy?.max_drive_size || 0; },
+    // The chunk size a new volume gets unless another is chosen, and the
+    // sizes there are to choose from: the usual ones inside the host's
+    // range. With one size, or none known, the dialog does not ask.
+    get chunkDefault() { return this.policy?.chunk_size?.default || 0; },
+    get chunkSizes() {
+      const r = this.policy?.chunk_size;
+      if (!r) return [];
+      const sizes = new Set(this._CHUNK_SIZES.filter(n => n >= r.min && n <= r.max));
+      sizes.add(r.default);
+      return [...sizes].sort((a, b) => a - b);
+    },
     // True, with a toast, when `file` is more than the host takes at once.
     _tooLarge(file) {
       if (!this.maxUpload || file.size <= this.maxUpload) return false;
@@ -454,6 +480,8 @@ function app() {
         const body = { name: this.newName.trim(), encrypted: this.newEnc };
         if (this.newEnc) body.pin = this.newPin;
         if (this.newFsId) body.fs_id = this.newFsId;
+        // the usual size is the server's to give: only a choice is sent
+        if (this.newChunk && this.newChunk !== this.chunkDefault) body.chunk_size = this.newChunk;
         const r = await this.api('POST', '/volumes', body);
         if (!r.ok) { this.createErr = r.data?.error || 'Failed to create volume.'; this.creating = false; return; }
         const vid = r.data.id;
@@ -543,7 +571,10 @@ function app() {
     // A drive is one aloelite file; the API calls it a filesystem.
     // The dialog is shown directly. It used to follow a flag that nothing
     // set back, so it opened once per page load and never again.
-    addVolume(f) { this.newFsId = f.id; this._modal('createModal').show(); },
+    addVolume(f) {
+      this.newFsId = f.id; this.newChunk = this.chunkDefault;
+      this._modal('createModal').show();
+    },
 
     // "+ New > New volume": into the drive being looked at, when there is
     // one. Where the host does not let this person create a drive, "a new
@@ -551,7 +582,119 @@ function app() {
     newVolume() {
       const cur = this.expVol && this.fss.find(f => f.volumes.some(v => v.id === this.expVol.id));
       this.newFsId = cur ? cur.id : (this.can('create_drive') ? '' : (this.fss[0]?.id || ''));
+      this.newChunk = this.chunkDefault;
       this._modal('createModal').show();
+    },
+
+    // -- a volume's Info card -------------------------------------------------
+    // What the volume is, which is fixed; what it keeps, which can be
+    // changed where the host lets this person; freeing up space, the one
+    // act here that removes anything; and an encrypted volume's PIN.
+    async infoOpen(v) {
+      this.infoVol = v; this.info = null; this.infoErr = '';
+      this.infoFreeAsk = false; this.infoFreed = '';
+      this.infoPinOpen = false; this.infoPinErr = '';
+      this.infoPinCur = ''; this.infoPinNew = ''; this.infoPinNew2 = '';
+      this._modal('infoModal').show();
+      try {
+        const r = await this.api('GET', `/volumes/${v.id}/info`);
+        if (r.ok) this._infoSet(r.data);
+        else this.infoErr = r.data?.error || `Could not read the volume (${r.status}).`;
+      } catch { this.infoErr = 'Could not reach API.'; }
+    },
+    // Take the server's answer, and set the form to say the same.
+    _infoSet(d) {
+      this.info = d;
+      this.infoVerMode = d.retention == null ? 'all' : 'n';
+      this.infoVerN = d.retention ?? 1;
+      const gone = d.retention_on_delete;
+      this.infoDelMode = gone < 0 ? 'all' : (gone === 0 ? 'none' : 'n');
+      this.infoDelN = gone > 0 ? gone : 1;
+    },
+    _count(n) { return Math.max(1, Math.floor(Number(n) || 1)); },
+    // What the form says, as the API spells it: null keeps every earlier
+    // version; -1 keeps every version of a deleted file and 0 nothing.
+    get infoWants() {
+      return {
+        retention: this.infoVerMode === 'all' ? null : this._count(this.infoVerN),
+        retention_on_delete: this.infoDelMode === 'all' ? -1
+          : (this.infoDelMode === 'none' ? 0 : this._count(this.infoDelN)),
+      };
+    },
+    get infoChanged() {
+      if (!this.info) return false;
+      const w = this.infoWants;
+      return w.retention !== this.info.retention ||
+        w.retention_on_delete !== this.info.retention_on_delete;
+    },
+    // An encrypted volume's settings and its space need this browser to be
+    // attached to it; anything else needs nothing.
+    get infoUsable() {
+      return !!this.infoVol && (!this.infoVol.encrypted || this.attachedFor(this.infoVol));
+    },
+    get infoCanChange() { return this.can('volume_settings') && this.infoUsable; },
+    get infoEncryption() {
+      const mode = this.info?.encryption;
+      if (!mode || mode === 'none') return 'Not encrypted';
+      return mode === 'convergent'
+        ? 'Encrypted. Identical chunks are stored once.'
+        : 'Encrypted. Every chunk is stored separately.';
+    },
+    // The same two facts the form holds, as sentences, for someone who may
+    // not change them.
+    get infoKeeps() {
+      if (!this.info) return [];
+      const n = this.info.retention, gone = this.info.retention_on_delete;
+      const versions = k => (k === 1 ? 'version' : `${k} versions`);
+      return [
+        n == null ? 'Every earlier version of a file is kept.'
+          : (n === 1 ? 'Only the current version of a file is kept.'
+            : `The newest ${versions(n)} of a file are kept.`),
+        gone < 0 ? 'Every version of a deleted file is kept.'
+          : (gone === 0 ? 'Nothing of a deleted file is kept.'
+            : `The newest ${versions(gone)} of a deleted file ${gone === 1 ? 'is' : 'are'} kept.`),
+      ];
+    },
+    async infoSave() {
+      this.infoBusy = true; this.infoErr = '';
+      try {
+        const r = await this.api('PATCH', `/volumes/${this.infoVol.id}/info`, this.infoWants);
+        if (r.ok) {
+          this._infoSet(r.data);
+          this.toast('Saved. Nothing is removed until space is freed up.');
+        } else this.infoErr = r.data?.error || `Could not save (${r.status}).`;
+      } catch { this.infoErr = 'Could not reach API.'; }
+      this.infoBusy = false;
+    },
+    async infoFree() {
+      this.infoBusy = true; this.infoErr = ''; this.infoFreed = '';
+      try {
+        const r = await this.api('POST', `/volumes/${this.infoVol.id}/prune`);
+        if (r.ok) {
+          const d = r.data;
+          this.infoFreed = d.freed_bytes ? `Freed ${this.fmtBytes(d.freed_bytes)}.`
+            : (d.entries || d.versions || d.chunks
+              ? 'Removed what was no longer kept. It was too little to count.'
+              : 'Nothing to free: this volume still keeps everything in it.');
+          this.addLog(`Freed up space in "${this.infoVol.name}": ${this.infoFreed}`);
+        } else this.infoErr = r.data?.error || `Could not free up space (${r.status}).`;
+      } catch { this.infoErr = 'Could not reach API.'; }
+      this.infoBusy = false; this.infoFreeAsk = false;
+    },
+    async infoPinSave() {
+      if (this.infoPinNew !== this.infoPinNew2) { this.infoPinErr = 'The new PINs do not match.'; return; }
+      this.infoBusy = true; this.infoPinErr = '';
+      try {
+        const r = await this.api('POST', `/volumes/${this.infoVol.id}/pin`,
+          { pin: this.infoPinCur, new_pin: this.infoPinNew });
+        if (r.ok) {
+          this.infoPinOpen = false;
+          this.infoPinCur = ''; this.infoPinNew = ''; this.infoPinNew2 = '';
+          this.toast('PIN changed');
+          this.addLog(`Changed the PIN of "${this.infoVol.name}"`);
+        } else this.infoPinErr = r.data?.error || `Could not change the PIN (${r.status}).`;
+      } catch { this.infoPinErr = 'Could not reach API.'; }
+      this.infoBusy = false;
     },
 
     // -- the rail as a drawer (phone) ---------------------------------------

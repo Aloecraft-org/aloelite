@@ -159,6 +159,25 @@ regions:
     what: >
       Changing your own password asks for the current one. An admin setting
       someone else's is not asked for it.
+  - id: infoModal
+    name: Info card
+    where: dialog, from "Info" in a volume's three-dot menu
+    what: >
+      What a volume is: its drive, when it was created, its encryption and
+      its chunk size, none of which change. What it keeps of earlier
+      versions and of deleted files, which can be changed; saving removes
+      nothing. "Free up space" removes what is no longer kept, and asks
+      once more first because it cannot be undone. An encrypted volume's
+      PIN is changed here. An encrypted volume that this browser has not
+      attached shows what it keeps as sentences and offers only the PIN
+      change, which the current PIN is enough for.
+  - id: newChunk
+    name: chunk size
+    where: New volume dialog
+    what: >
+      The chunk size of the volume being created, from the sizes the host
+      allows. Absent when the host allows one size. It cannot be changed
+      afterwards; the Info card shows it.
 
 utility_bar:
   modes:
@@ -217,6 +236,10 @@ host_policy:
       file that was dropped into a folder.
     download_drive: >
       "Download the drive" in a drive's three-dot menu.
+    volume_settings: >
+      On a volume's Info card, the form for what the volume keeps and the
+      PIN change. What it keeps is still shown, as sentences. "Free up
+      space" stays: it removes only what the volume already gave up.
   limits:
     max_upload_size: >
       A file larger than the host takes in one upload is not sent. The page
@@ -225,6 +248,9 @@ host_policy:
       A drive's three-dot menu says how large the host lets a drive grow.
       The server holds the limit: a write the drive has no room for is
       refused, and the page shows the reason it gives.
+    chunk_size: >
+      The New volume dialog offers the usual sizes inside the host's range,
+      with the size a volume gets when nothing is chosen marked.
   says_why:
     id: noCreate
     what: >

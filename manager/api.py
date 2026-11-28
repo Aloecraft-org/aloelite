@@ -19,6 +19,10 @@ Endpoints:
   GET    /volumes/<id>/mount      mount status
   GET    /volumes/<id>/stat       backing-file metadata (cheap poll target)
   GET    /volumes/<id>/export     checkpoint + stream the .sqlite
+  GET    /volumes/<id>/info       what a volume is and what it keeps
+  PATCH  /volumes/<id>/info       change what it keeps (retention)
+  POST   /volumes/<id>/prune      free up space: remove what it no longer keeps
+  POST   /volumes/<id>/pin        change an encrypted volume's PIN
   POST   /volumes/<id>/checkpoint wal_checkpoint(TRUNCATE)
   GET    /events                  what was done here, and by whom (events.py)
   GET    /policy                  what the host lets the caller do (config.py)
@@ -36,6 +40,7 @@ import os
 import shutil
 import time
 import uuid
+from contextlib import ExitStack, contextmanager
 
 from flask import (
     Flask,
@@ -52,7 +57,7 @@ from aloelite._sqlite import sqlite3
 
 from . import errors as merr
 from . import httprange
-from .config import Config, human_size
+from .config import Config, chunk_size_range, human_size
 from .config import check as check_config
 from .config import load as load_config
 from .engine import limits
@@ -85,13 +90,17 @@ _STREAM_CHUNK = 1 << 20
 #   policy.create_drive    POST /volumes without fs_id
 #   policy.import_drive    POST /filesystems/import
 #   policy.download_drive  GET /filesystems/<fid>/export, GET /volumes/<vid>/export
+#   policy.volume_settings PATCH /volumes/<vid>/info, POST /volumes/<vid>/pin
 # policy.max_upload_size guards POST /volumes/<vid>/files/upload and the import.
 # policy.max_drive_size is held by SQLite on every connection opened here and
 # by the session registry (manager/engine/limits.py); a write it stops is a 507.
+# policy.chunk_size_min and policy.chunk_size_max bound `chunk_size` on
+# POST /volumes.
 _POLICY_WHO = {
     "policy.create_drive": "create a drive",
     "policy.import_drive": "import a drive",
     "policy.download_drive": "download a drive",
+    "policy.volume_settings": "change a volume's settings",
 }
 
 # Text-ish extensions that an inline (preview) download must serve as
@@ -450,6 +459,18 @@ def create_app(
             return jsonify(error="pin is required when encrypted is true"), 400
         if not encrypted and pin:
             return jsonify(error="pin must be omitted when encrypted is false"), 400
+        # A volume's chunk size is fixed here (CV-1), so the host's range is
+        # held here and nowhere else.
+        low, high, chunk_size = chunk_size_range(config)
+        if body.get("chunk_size") is not None:
+            chunk_size = body["chunk_size"]
+            if isinstance(chunk_size, bool) or not isinstance(chunk_size, int):
+                return jsonify(error="chunk_size must be a number of bytes"), 400
+            if not low <= chunk_size <= high:
+                return jsonify(
+                    error=f"chunk_size must be between {human_size(low)} and "
+                    f"{human_size(high)} on this host"
+                ), 400
 
         vid = uuid.uuid4().hex
         fs_id = body.get("fs_id")
@@ -471,7 +492,10 @@ def create_app(
             with Aloelite(sqlite_path) as fs:
                 limits.cap(fs, config.get("policy.max_drive_size"))
                 fs.create_volume(
-                    name, pin=pin.encode() if pin else None, ensure_unique=True
+                    name,
+                    chunk_size,
+                    pin=pin.encode() if pin else None,
+                    ensure_unique=True,
                 )
         except sqlite3.Error as e:
             if not limits.is_full(e):
@@ -848,6 +872,212 @@ def create_app(
             for m in mounts
         ]
         return jsonify(out), 200
+
+    # -- a volume itself: what it is, what it keeps, its PIN -------------------
+    #
+    # These act on the volume and not on a path in it, so they need no mount
+    # of their own: the attached session's engine handle when this drive
+    # manager holds one for the volume (its lock keeps them in step with the
+    # file operations), and a short-lived connection when it does not, held
+    # to the drive size limit like every connection opened here.
+    #
+    # Changing what a volume keeps destroys nothing: retention is enforced
+    # only by a prune (CV-6r1). The prune is its own route, so removing
+    # what is no longer kept is always something a person asked for.
+    @contextmanager
+    def _engine(rec: VolumeRecord):
+        """(engine handle, the volume's id in its drive). The drive manager
+        knows a volume by its name in the drive, as an attach does."""
+        from aloelite import errors as aerr  # lazy
+        from aloelite.aloelite import Aloelite  # lazy
+
+        with ExitStack() as stack:
+            fs = stack.enter_context(registry.handle(rec.id))
+            if fs is None:
+                fs = stack.enter_context(Aloelite(store.sqlite_path_of(rec)))
+                limits.cap(fs, config.get("policy.max_drive_size"))
+            volume = fs.resolve_volume_name(rec.name)
+            if volume is None:
+                raise aerr.NotFound("the drive holds no volume of this name")
+            yield fs, volume
+
+    def _volume_call(rec: VolumeRecord, fn):
+        """fn(fs, volume) on the volume itself. What can go wrong comes back
+        as its response (a tuple); anything else is fn's own result."""
+        from aloelite import errors as aerr  # lazy
+
+        try:
+            with _engine(rec) as (fs, volume):
+                return fn(fs, volume)
+        except aerr.NotFound:
+            return jsonify(error="the drive holds no volume of this name"), 404
+        except aerr.BadKey:
+            return jsonify(error="the current PIN is wrong"), 400
+        except aerr.EncryptionRequired:
+            return jsonify(error="this volume is not encrypted, so it has no PIN"), 400
+        except sqlite3.Error as e:
+            if not limits.is_full(e):
+                raise
+            return _drive_full()
+
+    def _change_guard(rec: VolumeRecord):
+        """For a route that changes a volume itself: a gated volume must be
+        attached by this client, as for its files, and a cookie alone must
+        come with the header a cross-site form cannot set. Returns an error
+        response, or None to proceed."""
+        if not _gated(rec):
+            return None
+        try:
+            _csrf_check()
+        except merr.CsrfRejected:
+            return jsonify(error="missing X-Aloelite header"), 403
+        return _client_guard(rec)
+
+    def _volume_info(rec: VolumeRecord, fs, volume) -> dict:
+        info = next(v for v in fs.list_volumes() if v.id == volume)
+        # the engine's facade does not report the mode; the volume row does
+        # (metadata, never encrypted)
+        crypto = fs.db.one("resolution.get_volume_crypto", {"volume": volume})
+        fsr = store.get_fs(rec.fs_id)
+        return {
+            "id": rec.id,
+            "name": rec.name,
+            "drive": {"id": rec.fs_id, "name": fsr.display_name if fsr else None},
+            "created_at": info.created_at / 1e9,  # the engine keeps nanoseconds
+            "encryption": crypto["enc_mode"],
+            "chunk_size": fs.db.chunk_size_of(volume),
+            # as the engine spells them: null keeps every earlier version;
+            # -1 keeps every version of a deleted file, 0 nothing of it
+            "retention": info.retention,
+            "retention_on_delete": info.retention_on_delete,
+            "can_change": _may("policy.volume_settings"),
+        }
+
+    @app.get("/volumes/<vid>/info")
+    def volume_info(vid):
+        """What a volume is and what it keeps. Like the mounts listing it
+        needs neither an attach nor a PIN: none of it is content."""
+        rec = _require(vid)
+        if rec is None:
+            return jsonify(error="no such volume"), 404
+        out = _volume_call(rec, lambda fs, volume: _volume_info(rec, fs, volume))
+        return (jsonify(out), 200) if isinstance(out, dict) else out
+
+    @app.patch("/volumes/<vid>/info")
+    def change_volume_info(vid):
+        rec = _require(vid)
+        if rec is None:
+            return jsonify(error="no such volume"), 404
+        if (err := _refused("policy.volume_settings")) is not None:
+            return err
+        if (err := _change_guard(rec)) is not None:
+            return err
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or not body:
+            return jsonify(error="give retention, retention_on_delete or both"), 400
+        if unknown := sorted(set(body) - {"retention", "retention_on_delete"}):
+            return jsonify(
+                error=f"{unknown[0]} cannot be changed: only retention and "
+                "retention_on_delete can"
+            ), 400
+
+        def whole(value) -> bool:
+            return isinstance(value, int) and not isinstance(value, bool)
+
+        keep = body.get("retention")
+        if keep is not None and not (whole(keep) and keep >= 1):
+            return jsonify(
+                error="retention must be a number of versions, 1 or more, or "
+                "null to keep every version"
+            ), 400
+        gone = body.get("retention_on_delete")
+        if "retention_on_delete" in body and not (whole(gone) and gone >= -1):
+            return jsonify(
+                error="retention_on_delete must be -1 (every version), 0 "
+                "(nothing) or a number of versions"
+            ), 400
+
+        def run(fs, volume):
+            if "retention" in body:
+                fs.set_default_retention(volume, keep)
+            if "retention_on_delete" in body:
+                fs.set_retention_on_delete(volume, gone)
+            return _volume_info(rec, fs, volume)
+
+        out = _volume_call(rec, run)
+        if not isinstance(out, dict):
+            return out
+        _note("volume.settings_changed", rec=rec, detail=dict(body))
+        return jsonify(out), 200
+
+    @app.post("/volumes/<vid>/prune")
+    def prune_volume(vid):
+        """Free up space: remove what the volume no longer keeps. The node
+        prune first (deleted files the volume keeps nothing of), then the
+        content prune (versions past the retention, what unfinished writes
+        left, and the chunks nothing refers to any more). Not under
+        policy.volume_settings: it removes only what the retention in force
+        gave up, which a full drive already has done to it by the registry."""
+        rec = _require(vid)
+        if rec is None:
+            return jsonify(error="no such volume"), 404
+        if (err := _change_guard(rec)) is not None:
+            return err
+
+        def run(fs, volume):
+            before = limits.free_bytes(fs)
+            nodes = fs.prune(volume)
+            content = fs.prune_content(volume)
+            return {
+                "entries": nodes.nodes_pruned,
+                "versions": content.versions_pruned,
+                "chunks": content.chunks_pruned,
+                # the drive's file does not shrink; this much of it is free
+                # to be written again
+                "freed_bytes": max(limits.free_bytes(fs) - before, 0),
+            }
+
+        out = _volume_call(rec, run)
+        if not isinstance(out, dict):
+            return out
+        _note("volume.pruned", rec=rec, detail=out)
+        return jsonify(out), 200
+
+    @app.post("/volumes/<vid>/pin")
+    def change_volume_pin(vid):
+        """Change an encrypted volume's PIN. The current PIN is the proof,
+        as it is for an attach, so this needs no attach of its own. The
+        volume's key does not change: whoever is attached stays attached,
+        and the next attach needs the new PIN."""
+        rec = _require(vid)
+        if rec is None:
+            return jsonify(error="no such volume"), 404
+        if (err := _refused("policy.volume_settings")) is not None:
+            return err
+        if not rec.encrypted:
+            return jsonify(error="this volume is not encrypted, so it has no PIN"), 400
+        body = request.get_json(silent=True) or {}
+        pin, new_pin = body.get("pin"), body.get("new_pin")
+        if not (isinstance(pin, str) and pin and isinstance(new_pin, str) and new_pin):
+            return jsonify(error="pin (the current one) and new_pin are required"), 400
+        if rec.auto_mount and (rec.pin_env or rec.pin_file):
+            # the host's copy would go stale and the next start could not
+            # mount the volume
+            return jsonify(
+                error="the host mounts this volume at start with a PIN it "
+                "holds (pin_env or pin_file): unmount it first, then change "
+                "the PIN and the host's copy"
+            ), 409
+
+        def run(fs, volume):
+            fs.change_pin(volume, pin.encode(), new_pin.encode())
+            return {}
+
+        out = _volume_call(rec, run)
+        if not isinstance(out, dict):
+            return out
+        _note("volume.pin_changed", rec=rec)
+        return "", 204
 
     # -- file explorer (over the live FUSE mountpoint) -----------------------
     #
@@ -1534,13 +1764,17 @@ def create_app(
     def policy():
         """What the host lets the caller do, so a client need not offer what
         would be refused. `allowed` is the answer for whoever is asking;
-        `who` is the host's setting. A limit that is not set is null."""
+        `who` is the host's setting. A limit that is not set is null.
+        `chunk_size` is what a new volume may be given, and what it gets
+        when nothing is chosen."""
         out: dict = {
             name.split(".", 1)[1]: {"who": config.get(name), "allowed": _may(name)}
             for name in _POLICY_WHO
         }
         out["max_upload_size"] = config.get("policy.max_upload_size") or None
         out["max_drive_size"] = config.get("policy.max_drive_size") or None
+        low, high, default = chunk_size_range(config)
+        out["chunk_size"] = {"min": low, "max": high, "default": default}
         return jsonify(out), 200
 
     @app.get("/health")

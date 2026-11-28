@@ -13,6 +13,7 @@ Entry points:
   is_full(exc)         whether an error is SQLite refusing to grow the file
   reclaim(fs, mount)   prune the mount's volume after a write that did not fit
   size_of(path)        a drive's size as the limit counts it
+  free_bytes(fs)       how much of a drive's file is free to be written again
 
 Configurable values: none here. The limit is policy.max_drive_size in
 manager/config.py; the callers ask for it when they open a connection.
@@ -69,6 +70,16 @@ def reclaim(fs: Any, mount: Any) -> None:
         pass
 
 
+def free_bytes(fs: Any) -> int:
+    """How much of the drive's file is free to be written again: the pages
+    SQLite has taken back from what was pruned. A drive's file does not
+    shrink when something in it is removed, so this, and not the file's
+    size, is what a prune gives back."""
+    con = fs.db.connection
+    pages = con.execute("PRAGMA freelist_count").fetchone()[0]
+    return pages * con.execute("PRAGMA page_size").fetchone()[0]
+
+
 def size_of(sqlite_path: str) -> int | None:
     """A drive's size in bytes as SQLite counts it: its pages, wherever they
     are. This is the figure the limit is held against. While a drive is in
@@ -99,7 +110,7 @@ def size_of(sqlite_path: str) -> int | None:
         con.close()
 
 
-__all__ = ["cap", "is_full", "reclaim", "size_of"]
+__all__ = ["cap", "free_bytes", "is_full", "reclaim", "size_of"]
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
