@@ -280,6 +280,21 @@ releases:
         folder. `manager/ui-spec.yaml` starts the web UI's spec, and
         `manager/test_ui_spec.py` holds the page to it.
       - |
+        **Downloads answer byte ranges.**
+        `GET /volumes/<id>/files/download` serves one byte range per
+        request (`206` with `Content-Range`), answers `416` for a range
+        outside the file, and sends `Accept-Ranges` and a strong `ETag`
+        built from the entry's committed version. `If-Range` is checked
+        against it, so a resumed download starts over when the file has
+        changed instead of splicing two versions together. A request for
+        several ranges gets the whole file. `curl -C -` resumes. The
+        Drive Manager plays audio and video straight from the route and
+        seeks without first loading the file into memory; on an encrypted
+        volume the player rides the session cookie, and falls back to
+        loading the file whole when that cookie is gone. The WebDAV
+        frontend and this route now share one range and validator
+        implementation (`manager/httprange.py`).
+      - |
         **A version records only the chunks it changes. Schema era 5.**
         Every commit used to write a manifest row for every chunk of the
         file, changed or not, so the cost of a small write grew with the

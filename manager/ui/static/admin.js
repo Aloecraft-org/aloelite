@@ -44,6 +44,9 @@ function app() {
     expUploads: [],
     toasts: [],
     pvName: '', pvUrl: '', pvKind: '', pvDoc: '', pvErr: '',
+    // the entry being previewed, and whether its media already fell back
+    // from streaming to a blob (pvMediaError)
+    _pvEntry: null, _pvFellBack: false,
     preflightWarnings: [],
     _reopened: false,
     askTitle: '', askValue: '', askBtn: 'OK', askHint: '', _askResolve: null,
@@ -866,24 +869,34 @@ function app() {
       }
 
       const url = this._fileUrl(this.expPath, e.name, true);
-      // Media ALWAYS goes through a blob, even on an unencrypted volume: the
-      // download endpoint sends no Accept-Ranges, so a <video> pointed at it
-      // cannot seek. A blob: URL is wholly in memory, so the browser serves
-      // its own ranges and the scrubber works -- at the cost of holding the
-      // file in RAM, hence the size guard in the caller.
-      const mustBlob = kind === 'audio' || kind === 'video' || !!this._tok(this.expVol.id);
-      if (mustBlob) {
-        if (!await this._pvSizeOk(e, kind)) return;
-        try {
-          const r = await fetch(url, { headers: this._authHeaders(this.expVol.id) });
-          if (!r.ok) { this.toast('Preview failed', false); return; }
-          this.pvUrl = URL.createObjectURL(await r.blob());
-        } catch { this.toast('Preview failed', false); return; }
+      const media = kind === 'audio' || kind === 'video';
+      // Media plays straight from the download route: it answers byte
+      // ranges, so the browser fetches what it plays and seeks without the
+      // file ever being held in memory. A media element cannot send the
+      // session header, so on an encrypted volume it rides the session
+      // cookie; pvMediaError falls back to a blob if that cookie is gone.
+      // Everything else on an encrypted volume is fetched with the header
+      // and shown from a blob.
+      this._pvEntry = e; this._pvFellBack = false;
+      if (!media && this._tok(this.expVol.id)) {
+        if (!await this._pvBlob(e, kind, url)) return;
       } else {
         this.pvUrl = url;
       }
       this.pvKind = kind;
       this._modal('pvModal').show();
+    },
+
+    // Load a file whole and point the preview at it. False when the person
+    // declined a large file or the fetch failed.
+    async _pvBlob(e, kind, url) {
+      if (!await this._pvSizeOk(e, kind)) return false;
+      try {
+        const r = await fetch(url, { headers: this._authHeaders(this.expVol.id) });
+        if (!r.ok) { this.toast('Preview failed', false); return false; }
+        this.pvUrl = URL.createObjectURL(await r.blob());
+        return true;
+      } catch { this.toast('Preview failed', false); return false; }
     },
 
     // Previewing pulls the whole file into memory; warn before doing that to
@@ -896,7 +909,16 @@ function app() {
         'file into the browser.', 'Preview anyway');
     },
 
-    pvMediaError() {
+    async pvMediaError() {
+      // Streaming failed before a blob was tried. On an encrypted volume the
+      // likeliest cause is a missing session cookie (this browser still holds
+      // the token, which only a fetch can send), so load the file whole, once.
+      const e = this._pvEntry;
+      if (e && !this._pvFellBack && this.pvUrl && !this.pvUrl.startsWith('blob:')
+          && this.expVol && this._tok(this.expVol.id)) {
+        this._pvFellBack = true;
+        if (await this._pvBlob(e, this.pvKind, this._fileUrl(this.expPath, e.name, true))) return;
+      }
       this.pvErr = `${this.pvName} could not be decoded by this browser. ` +
         'Download it to play locally.';
     },

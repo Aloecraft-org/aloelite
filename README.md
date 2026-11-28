@@ -530,7 +530,7 @@ docker run -d --privileged \
 | `GET` | `/volumes/<id>/export` | Checkpoint + stream the SQLite file |
 | `POST` | `/volumes/<id>/checkpoint` | Run `WAL_CHECKPOINT(TRUNCATE)` |
 | `GET` | `/volumes/<id>/files?path=/` | List a directory in a mounted volume |
-| `GET` | `/volumes/<id>/files/download?path=/f` | Download a file |
+| `GET` | `/volumes/<id>/files/download?path=/f` | Download a file, whole or one byte `Range` of it |
 | `POST` | `/volumes/<id>/files/upload?path=/dir` | Upload a file (multipart field `file`) |
 | `POST` | `/volumes/<id>/files/mkdir?path=/dir` | Create a directory |
 | `DELETE` | `/volumes/<id>/files?path=/f` | Delete a file or directory (recursive) |

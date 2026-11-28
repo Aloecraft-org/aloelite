@@ -48,6 +48,7 @@ from flask import (
 from aloelite._sqlite import sqlite3
 
 from . import errors as merr
+from . import httprange
 from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry
 from .engine.store import FilesystemRecord, VolumeRecord, VolumeStore
 
@@ -720,23 +721,41 @@ def create_app(
         path = _req_path()
 
         def run():
-            # Hold the session for the whole transfer: size and descriptor are
-            # taken under one lock acquisition, so headers match the bytes.
-            # (Serializes other ops on this volume for the duration — known
-            # cost for now.) Werkzeug closes the generator on disconnect, so
-            # the stack always unwinds.
+            # Hold the session for the whole transfer: size, validator and
+            # descriptor are taken under one lock acquisition, so the headers
+            # match the bytes. (Serializes other ops on this volume for the
+            # duration -- known cost for now.)
             stack = ExitStack()
             m = stack.enter_context(_session(rec))
             try:
-                size = m.stat(path).size or 0
+                info = m.stat(path)
+                size = info.size or 0
+                tag = httprange.etag(info)
+                # One byte range, or the whole file: media seeking, resumed
+                # downloads and `curl -C -` all ask this way. If-Range keeps
+                # a resume from splicing two versions together.
+                rng = httprange.byte_range(request.headers.get("Range"), size)
+                if rng is not None and not httprange.if_range_holds(
+                    request.headers.get("If-Range"), tag
+                ):
+                    rng = None
                 r = stack.enter_context(m.open_read(path))
+                start, end = rng if rng is not None else (0, size - 1)
+                if start:
+                    r.seek(start)
+            except httprange.Unsatisfiable as e:
+                stack.close()
+                resp = jsonify(error="unsatisfiable range")
+                resp.headers["Content-Range"] = e.content_range
+                return resp, 416
             except BaseException:
                 stack.close()
                 raise
+            length = end - start + 1
 
             def generate():
                 try:
-                    remaining = size
+                    remaining = length
                     while remaining > 0:
                         chunk = r.read(min(_STREAM_CHUNK, remaining))
                         if not chunk:
@@ -750,17 +769,30 @@ def create_app(
             inline = request.args.get("inline") in ("1", "true")
             mt = _inline_mimetype(name) if inline else "application/octet-stream"
             disp = "inline" if inline else "attachment"
-            return Response(
+            headers = {
+                "Content-Length": str(length),
+                "Content-Disposition": f'{disp}; filename="{name}"',
+                "Accept-Ranges": "bytes",
+                "ETag": tag,
+                # volume content (pastes may hold secrets) must never
+                # persist in a browser/proxy cache
+                "Cache-Control": "no-store",
+            }
+            if rng is not None:
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+            resp = Response(
                 generate(),
+                status=206 if rng is not None else 200,
                 mimetype=mt,
-                headers={
-                    "Content-Length": str(size),
-                    "Content-Disposition": f'{disp}; filename="{name}"',
-                    # volume content (pastes may hold secrets) must never
-                    # persist in a browser/proxy cache
-                    "Cache-Control": "no-store",
-                },
+                headers=headers,
             )
+            # The generator's `finally` covers a body that is consumed or
+            # abandoned part-way. This covers the body that is never iterated
+            # at all (a HEAD, or a client gone between headers and first
+            # chunk), which would otherwise hold the volume's session lock for
+            # the life of the process. ExitStack.close is idempotent.
+            resp.call_on_close(stack.close)
+            return resp
 
         return _direct_call(run)
 
@@ -868,7 +900,8 @@ def create_app(
         inline = request.args.get("inline") in ("1", "true")
         name = os.path.basename(p)
         # same inline-preview typing as the direct path, so a volume previews
-        # identically whichever frontend is serving it
+        # identically whichever frontend is serving it. send_file answers a
+        # Range (and If-Range) itself: conditional responses are its default.
         resp = send_file(
             p,
             as_attachment=not inline,

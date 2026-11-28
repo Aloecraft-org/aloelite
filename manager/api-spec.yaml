@@ -183,21 +183,30 @@ routes:
 
   - path: /volumes/<vid>/files/download
     method: GET
-    summary: download one file
+    summary: download one file, whole or one byte range of it
     query:
       path: "file, relative to the volume root"
       inline: "'1' to serve inline (preview) instead of as an attachment"
+    request_headers:
+      Range: "bytes=<first>-<last> | bytes=<first>- | bytes=-<suffix length>"
+      If-Range: "an ETag from an earlier response; the range is honoured only if it still matches"
     responses:
-      200: "the file bytes; Cache-Control: no-store"
+      200: "the file bytes; Accept-Ranges: bytes; ETag; Cache-Control: no-store"
+      206: "the requested range; Content-Range: bytes <first>-<last>/<size>"
       400: "bad path"
       401: "gated, no session"
       404: "no such volume, or not a file"
       409: "volume is not mounted"
+      416: "the range lies outside the file; Content-Range: bytes */<size>"
     auth: gated
     note: >
-      No Accept-Ranges today — the whole file streams with a fixed
-      Content-Length, which is why the UI buffers media into a blob: URL
-      before playing. Range support is doc/ROADMAP.md item 1.
+      One range per request. A request for several ranges, or a Range that
+      does not parse, is answered with the whole file (RFC 9110 lets a server
+      ignore a Range). The ETag is strong: it is built from the entry's
+      committed version, so If-Range can tell a changed file from the one a
+      client started on, and a resumed download restarts instead of splicing
+      two versions together. This is what lets a browser seek in audio and
+      video straight from this route, authenticated by the session cookie.
 
   - path: /volumes/<vid>/files/upload
     method: POST
