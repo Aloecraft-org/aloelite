@@ -649,3 +649,47 @@ Decided before writing code, to be flagged in the pull request:
   does by itself when a drive is full (#29).
 - An encrypted volume's settings need this browser to be attached to
   it. A PIN change needs the current PIN and nothing else.
+
+Done, part 3 (23:39 UTC, inside the run): the routes, the three
+settings, the Info card and the chunk size chooser, as planned.
+manager/test_volume_info.py holds the routes (39 tests) and
+script/info_check.py the page (22 checks, desktop and phone);
+script/policy_check.py gained the card for an admin and a user (25).
+pytest 813 passed, 3 skipped; the pinned lint, the release metadata
+checks and the five older page checks pass.
+
+Found while building it:
+- The loop part 2 left open closes: a full drive, a delete, "keep
+  nothing of a deleted file", free up space, and the upload fits
+  (test_changing_what_is_kept_removes_nothing_until_space_is_freed).
+- "Saving removes nothing" is true of the save. On a drive at its
+  limit the registry's own prune (#29) then applies the new numbers the
+  next time a write is refused, without anyone freeing space. The card
+  says so: "or when the drive runs out of room".
+- A prune's worth is the pages SQLite takes back (PRAGMA
+  freelist_count), not the file's size: the file never shrinks
+  (auto_vacuum is off), and a later write reuses those pages. The rail's
+  drive size therefore does not go down after freeing space. A VACUUM
+  would shrink the file; it needs the drive to itself and room for a
+  copy, so it is not done here.
+- Neither engine has a verb that deletes a volume. "Delete volume" on a
+  drive that holds others removes the drive manager's record only: the
+  volume's files stay in the drive, count toward its limit and cannot
+  be reached again from the page. Not changed here; it needs an engine
+  verb in both engines, which is the owner's call. Said in the pull
+  request.
+- A volume in an imported drive keeps its chunk size, whatever the
+  host's range is. The range is for volumes made here.
+
+Not done: the Info card has no per-file retention (the engine has
+set_retention per entry) and no list of versions; both belong to
+version history and Trash, later in the roadmap. doc/REQUIREMENTS.md
+still lists when a prune may run as open; nothing here makes a
+requirement false.
+
+Learned: a page check that needs room taken must upload new noise each
+time, because a chunk already stored takes none (the first run of
+info_check "filled" the drive with the same bytes twice and it fitted).
+A push to a stacked pull request whose base is not main started
+pull_request runs of both workflows (23:23 UTC, #29), so the hand
+dispatch of main.yml is only needed before GitHub has the stack.
