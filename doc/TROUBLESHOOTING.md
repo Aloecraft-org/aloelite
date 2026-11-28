@@ -77,7 +77,7 @@ fusermount3 -uz /path/to/mountpoint
 ```
 
 Then mount again. If this happens under the manager, unmount and remount
-the volume via the API or admin panel; the manager's next restart also
+the volume via the API or the web UI; the manager's next restart also
 sweeps stale mounts automatically.
 
 ### "An rw mount already covers this subtree"
@@ -162,7 +162,7 @@ line naming the fix. The usual suspects:
 A `[preflight] WARN` about `user_allow_other` means consumer containers
 may see empty mount directories — see the FUSE section above. Preflight
 results are also available at `GET /health` and as a banner in the
-admin panel.
+web UI.
 
 ### Volume shows "mounted" but the directory is empty on the host
 
@@ -183,13 +183,13 @@ FUSE sessions can't survive a process restart, so the manager clears
 mount state at startup and defensively unmounts any kernel-side residue.
 Volumes mounted with `{"persist": true}` are remounted automatically
 (encrypted ones re-read their PIN from the configured `pin_env` /
-`pin_file`); others need a manual remount via the API or admin panel.
+`pin_file`); others need a manual remount via the API or the web UI.
 If a persisted volume didn't come back, check the container log for an
 `auto-mount ... failed` line — a missing PIN env var is the usual cause.
 
 ---
 
-## WebUI (`aloelite-web`)
+## Web UI (`aloelite-web`)
 
 ### "Address already in use" on start
 
@@ -203,7 +203,7 @@ yourself and the data root defaults to `~/.aloelite` (or pass `--root`).
 Move the `.sqlite` files and `volumes.json` across if anything was
 already created.
 
-### FUSE mount from the WebUI fails in direct-only mode
+### FUSE mount from the web UI fails in direct-only mode
 
 `aloelite-web` runs direct-only by default, so FUSE preconditions are
 never checked at startup and a FUSE mount fails at mount time instead.

@@ -33,7 +33,7 @@ A portable encrypted filesystem stored inside one file
 - [Mount API](#mount-api)
 - [FUSE](#fuse)
 - [WebDAV](#webdav)
-- [Volume Manager and WebUI](#volume-manager-and-webui)
+- [Drive Manager](#drive-manager)
     + [API](#api)
     + [Backup Sync Pattern](#backup-sync-pattern)
 - [Security Notes](#security-notes)
@@ -90,18 +90,18 @@ with Aloelite("notebook.fs") as fs, fs.mount("docs", create=True) as m:
     m.put("/hello.txt", b"hello world")
 ```
 
-**WebUI (no Docker, no FUSE, no sudo — runs anywhere Python does)**
+**Drive Manager (no Docker, no FUSE, no sudo — runs anywhere Python does)**
 ```bash
 aloelite-web
 # open http://localhost:8080 — create a volume, drag files in and out,
 # download the .sqlite file and take it with you
 ```
 
-**Docker (volume manager + WebUI + FUSE provisioning)**
+**Docker (drive manager + FUSE provisioning)**
 ```bash
 docker run -d --privileged --device /dev/fuse -p 8080:8080 \
   -v /aloelite-root:/aloelite-root -v /mnt/aloelite:/mnt:rshared \
-  aloecraft/aloelite-manager   # then open http://localhost:8080/admin
+  aloecraft/aloelite-manager   # then open http://localhost:8080
 ```
 
 **FUSE Mount**
@@ -120,7 +120,7 @@ It is designed for situations where you want filesystem semantics (paths, direct
 - **Python API** — full filesystem semantics with bounded-memory streaming I/O and atomic random-access writes (`write_range`/`truncate`)
 - **CLI** (`aloelite`) — the same operations from the shell, with stdin/stdout piping
 - **FUSE** — mount a volume as a plain directory; any application can use it unmodified
-- **Volume manager + WebUI** — a browser admin panel with a per-volume file explorer (drag-and-drop upload, download, import/export of whole filesystem files) that needs no FUSE or container; optionally also a privileged container that provisions FUSE-mounted volumes for Docker/Podman over HTTP
+- **Drive manager** — a web UI with a file explorer (drag-and-drop upload, download, import/export of whole filesystem files) that needs no FUSE or container; optionally also a privileged container that provisions FUSE-mounted volumes for Docker/Podman over HTTP
 - **At-rest encryption** per volume (ChaCha20-Poly1305, Argon2id); the PIN is used only at mount time and never stored
 - **Content deduplication** — identical data is stored once per volume, including across repeated backups
 - **Live snapshots** — export a consistent, self-contained SQLite file while the volume is mounted and in use
@@ -135,7 +135,7 @@ It is designed for situations where you want filesystem semantics (paths, direct
 - **FUSE** — O_RDWR access through a dirty-extent handle (memory bounded by dirty bytes, flushed atomically on fsync/release); symlinks and permission bits (chmod, executables) persist across remounts; honors utimens; streaming writes commit at flush time, synchronously with the application's `close()`, so a crashed daemon loses only truly in-flight data; hardened handlers return EIO rather than detaching the mount. Hard links are first-class (a leaf may be placed many times, each placement carrying its own name). Shared-writable mmap and byte-range locks across separate mounts are not yet implemented.
 - **CLI** — covers the library verbs for scripting.
 - **Rust** (`rust/`) — eight crates on four targets. `aloelite-core` is the engine and compiles unchanged for native, WASI and the browser; `aloelite-api` is the Mount API dispatched by name, which every frontend shares; `aloelite-cli` and `aloelite-fuse` are the native frontends, parsed from the same verb contract as the Python ones; `aloelite-wasm` is the browser surface, and `aloelite-extism` is an Extism plug-in that puts the engine in a sandbox any language can call. The conformance suite is what holds the two implementations to one behaviour, and `doc/BENCHMARKS.md` measures them against each other.
-- **Volume manager** (`manager/`) — an HTTP API + WebUI with two frontends per volume: **direct** (a held engine session serving the browser file explorer — no FUSE, no privileges, runs anywhere Python does) and **FUSE** (volumes exposed as directories for Docker/Podman consumers). Filesystem files can be imported and exported through the WebUI.
+- **Drive manager** (`manager/`) — an HTTP API + web UI with two frontends per volume: **direct** (a held engine session serving the browser file explorer — no FUSE, no privileges, runs anywhere Python does) and **FUSE** (volumes exposed as directories for Docker/Podman consumers). Filesystem files can be imported and exported through the WebUI.
 
 Reserved but not yet realized:
 - cryptographic verification of the node tree (Merkle structure over content and placement)
@@ -262,7 +262,7 @@ with Aloelite("photos.sqlite") as fs:
 Everything in Aloelite goes through one interface: the **Mount API**.
 It is defined once, language-neutrally, in `config/mount-api.yaml`, and
 implemented in `aloelite/operations.py` (the Python reference). The CLI,
-FUSE driver, volume manager, and pathlib wrapper are all thin consumers
+FUSE driver, drive manager, and pathlib wrapper are all thin consumers
 of the same operations — there is no second path into the file.
 
 The mental model is four nouns:
@@ -463,10 +463,10 @@ for per-client detail, the TLS story, and how locking is built. Note the
 desktop-client behaviour there is derived from vendor documentation, not from
 a Windows or macOS runner in CI.
 
-## Volume Manager and WebUI
+## Drive Manager
 
-The volume manager serves Aloelite volumes over an HTTP API with a browser
-admin panel. Each volume is served by one of two frontends:
+The drive manager serves Aloelite volumes over an HTTP API, with a web UI
+at `/`. Each volume is served by one of two frontends:
 
 - **Direct** — the manager holds a live engine session and the browser file
   explorer talks straight to the Mount API. No FUSE, no privileges, no
@@ -540,15 +540,16 @@ docker run -d --privileged \
 | `GET` | `/filesystems/<id>/export` | Checkpoint + stream the file, named by `display_name` |
 | `POST` | `/filesystems/import` | Upload an Aloelite `.sqlite` file and register its volumes (multipart field `file`) |
 | `GET` | `/health` | Preflight results and warnings |
-| `GET` | `/admin` | Admin panel: volumes + per-volume file explorer |
+| `GET` | `/` | The Drive Manager web UI |
+| `GET` | `/admin` | Redirects to `/` (where the UI used to live) |
 
 Mounting with `{"persist": true}` makes a FUSE mount survive container
 restarts (auto-mount at startup). Encrypted volumes additionally need
 `"pin_env"` or `"pin_file"` naming where the PIN is read from at each
 startup — the PIN itself is never stored. An explicit unmount revokes
 the persist flag. Direct sessions end with the manager process, so
-`persist` with `"mode": "direct"` is rejected; re-open the volume from
-the WebUI after a restart.
+`persist` with `"mode": "direct"` is rejected; attach the volume again
+from the web UI after a restart.
 
 ```bash
 # Create and mount
@@ -579,17 +580,19 @@ curl -s -X POST http://localhost:8080/volumes \
 
 The export endpoint runs `WAL_CHECKPOINT(TRUNCATE)` before streaming, producing a complete self-contained SQLite file with no accompanying WAL. The volume does not need to be unmounted to export — SQLite's read consistency guarantees a coherent snapshot regardless of active writes.
 
-The admin panel at `/admin` shows one card per filesystem file with its
-volumes inside. **Open** on a volume unlocks it (prompting for a PIN when
-encrypted) and drops you into the **file explorer**: browse with
-breadcrumbs, drag-and-drop upload (folders included), download, create
-folders, and delete. Each file card has **Download** (export the `.sqlite`)
-and a rename control; **Import** at the top of the page accepts any Aloelite
-file. Operator features — FUSE mount, checkpoint, stat, and the durable
-engine-mount listing — live in each volume's overflow menu. Explorer
-operations go through the direct engine session (or the live FUSE
-mountpoint for FUSE-fronted volumes), so plain and encrypted volumes behave
-identically once open.
+The web UI at `/` calls a filesystem file a **drive**. The rail on the left
+lists each drive with its volumes, and the rest of the page is the **file
+explorer** for the open folder: breadcrumbs, a list or a grid,
+drag-and-drop upload (folders included), download, create, rename, move and
+delete. Choosing a volume **attaches** it, which is this browser's own
+connection to the volume, asking for the PIN first when it is encrypted.
+**+ New** creates a volume or imports any Aloelite file; a drive's
+three-dot menu renames it or downloads the `.sqlite`. Operator features
+(FUSE mount, checkpoint, stat, and the list of who is attached) are in each
+volume's three-dot menu. Explorer operations go through the direct engine
+session (or the live FUSE mountpoint for FUSE-fronted volumes), so plain
+and encrypted volumes behave identically once attached.
+`manager/ui-spec.yaml` is the page's spec.
 
 ### Backup Sync Pattern
 
@@ -610,7 +613,7 @@ The rename into place is atomic; a failed export leaves the previous replica int
 
 **Node metadata** (paths, timestamps, node IDs, directory structure) is stored in plaintext in the SQLite schema. An observer with access to the file can read the filesystem tree even without the PIN. For sensitive deployments, place the backing file on an encrypted volume (LUKS, encrypted home directory, etc.) or use the `pack` primitive to seal a subtree before transport.
 
-The volume manager API is intended for trusted networks. PINs are transmitted in request bodies and never logged or persisted; the derived key is held only for the duration of the mount session.
+The drive manager API is intended for trusted networks. PINs are transmitted in request bodies and never logged or persisted; the derived key is held only for the duration of the mount session.
 
 ## Performance
 

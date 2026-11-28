@@ -23,7 +23,7 @@ function app() {
 
     // The PIN prompt lives in the page, where the files will be: expNeedPin
     // says the open volume (expVol) is waiting for its PIN.
-    unlockPin: '', unlockErr: '', unlocking: false,
+    attachPin: '', attachErr: '', attaching: false,
 
     delTarget: null,
 
@@ -56,6 +56,13 @@ function app() {
     edView: 'edit', edLang: '',
     // paste bin: newest-first entries of the volume's /pastes folder
     pbText: '', pbEntries: [], pbBusy: false, pbErr: '',
+    // utility bar (top bar): which mode its one input is in. A mode is an
+    // entry here plus a menu item and an input in admin.html.
+    utilMode: 'filter',
+    utilModes: {
+      filter: { label: 'Filter this folder', icon: '&#128269;' },
+      paste: { label: 'Paste bin', icon: '&#128203;' },
+    },
     // sketch pad
     skDir: '/', skBusy: false, skErr: '', skBg: 'grid', skSize: 3,
     skColor: '#212529',
@@ -156,6 +163,7 @@ function app() {
       document.getElementById('skModal').addEventListener('shown.bs.modal',
         () => this._skInit());
       try { this.expView = localStorage.getItem('aloe_view') === 'grid' ? 'grid' : 'list'; } catch {}
+      try { if (localStorage.getItem('aloe_util') === 'paste') this.utilMode = 'paste'; } catch {}
       await this.refresh();
       // The open folder is in the URL, so reload, back/forward and bookmarks
       // all land where the user was.
@@ -254,19 +262,21 @@ function app() {
           const v = this._vol(vid);
           if (v) this._askPin(v);
         } else {
-          this.addLog(`Unlock after create failed: ${m.data?.error}`);
+          this.addLog(`Attach after create failed: ${m.data?.error}`);
         }
       } catch { this.createErr = 'Could not reach API.'; }
       this.creating = false;
     },
 
-    // -- Open / Lock (the simple path) -------------------------------------
+    // -- Attach / Detach (the simple path) ----------------------------------
+    // Attach is this browser's connection to a volume: an engine mount of its
+    // own. Opening a volume attaches it; an encrypted one asks for the PIN.
     // `path` is where to land inside the volume (the URL hash supplies it on
     // a reload or a bookmark).
     async openVol(v, path = '/') {
       this._reopened = false;  // a user-initiated open gets one fresh retry
-      // Encrypted and not usable by THIS browser (locked, or "open
-      // elsewhere"): the way in is the PIN, asked for in the page.
+      // Encrypted and not attached by THIS browser (nobody has it, or it is
+      // "in use" elsewhere): the way in is the PIN, asked for in the page.
       if (v.encrypted && !this.attachedFor(v)) { this._askPin(v, path); return; }
       if (v.mounted) { this.openExplorer(v, path); return; }
       v._busy = true;
@@ -274,49 +284,49 @@ function app() {
       v._busy = false;
       if (r.ok) { await this.refresh(); const nv = this._vol(v.id); if (nv) this.openExplorer(nv, path); }
       else {
-        this.addLog(`Open "${v.name}" failed: ${r.data?.error}`);
-        this.toast(`Could not open ${v.name}: ${r.data?.error || r.status}`, false);
+        this.addLog(`Attach "${v.name}" failed: ${r.data?.error}`);
+        this.toast(`Could not attach ${v.name}: ${r.data?.error || r.status}`, false);
       }
     },
 
     _askPin(v, path = '/') {
       this.expVol = v; this.expPath = path || '/'; this.expEntries = [];
       this.expSel = []; this.expErr = '';
-      this.expNeedPin = true; this.unlockPin = ''; this.unlockErr = '';
+      this.expNeedPin = true; this.attachPin = ''; this.attachErr = '';
       this._railHide();
       this._syncHash();
-      this.$nextTick(() => document.querySelector('#unlockPane input')?.focus());
+      this.$nextTick(() => document.querySelector('#attachPane input')?.focus());
     },
 
-    async doUnlock() {
+    async doAttach() {
       const v = this.expVol;
-      if (!v || !this.unlockPin) return;
-      this.unlocking = true; this.unlockErr = '';
+      if (!v || !this.attachPin) return;
+      this.attaching = true; this.attachErr = '';
       const r = await this.api('POST', `/volumes/${v.id}/mount`,
-        { mode: 'direct', pin: this.unlockPin });
-      this.unlocking = false;
+        { mode: 'direct', pin: this.attachPin });
+      this.attaching = false;
       if (r.ok) {
         if (r.data?.token) this._setTok(v.id, r.data.token);
-        this.unlockPin = '';
+        this.attachPin = '';
         const path = this.expPath;
         await this.refresh();
         const nv = this._vol(v.id);
         if (nv) this.openExplorer(nv, path);
       } else {
-        this.unlockErr = r.data?.error || 'Unlock failed.';
+        this.attachErr = r.data?.error || 'Could not attach.';
       }
     },
 
-    async lockVol(v) {
+    async detachVol(v) {
       v._busy = true;
       const r = await this.api('DELETE', `/volumes/${v.id}/mount`);
       v._busy = false;
       if (r.ok) {
-        this._clearTok(v.id); this.addLog(`Locked "${v.name}"`);
+        this._clearTok(v.id); this.addLog(`${v.frontend === 'fuse' ? 'Unmounted' : 'Detached'} "${v.name}"`);
         if (this.expVol?.id === v.id) this.closeExplorer();
         await this.refresh();
       }
-      else this.addLog(`Lock "${v.name}" failed: ${r.data?.error}`);
+      else this.addLog(`Detach "${v.name}" failed: ${r.data?.error}`);
     },
 
     // -- drive actions ------------------------------------------------------
@@ -1319,9 +1329,18 @@ function app() {
       this._modal('skModal').hide();
     },
 
+    // -- utility bar ---------------------------------------------------------
+    setUtil(mode) {
+      this.utilMode = mode;
+      try { localStorage.setItem('aloe_util', mode); } catch {}
+      const id = mode === 'paste' ? 'utilPaste' : 'expFilter';
+      this.$nextTick(() => document.getElementById(id)?.focus());
+    },
+
     // -- paste bin (phone <-> desktop text drop; lives in /pastes) ----------
-    async openPastes() {
-      this.pbErr = ''; this.pbText = '';
+    // keepText: opened from the utility bar, whose input shares pbText.
+    async openPastes(keepText = false) {
+      this.pbErr = ''; if (!keepText) this.pbText = '';
       this._modal('pbModal').show();
       await this.pbRefresh();
     },
@@ -1366,10 +1385,13 @@ function app() {
         if (!r.ok) {
           const d = await r.json().catch(() => null);
           this.pbErr = d?.error || `save failed (${r.status})`;
+          // saved from the utility bar, the dialog that shows pbErr is closed
+          if (!document.getElementById('pbModal').classList.contains('show')) this.toast(this.pbErr, false);
         } else {
           this.pbText = '';
-          this.toast('Paste saved');
-          await this.pbRefresh();
+          this.toast('Paste saved to /pastes');
+          if (document.getElementById('pbModal').classList.contains('show')) await this.pbRefresh();
+          if (this.expPath === '/pastes') await this.loadFiles();
         }
       } catch { this.pbErr = 'Could not reach API.'; }
       this.pbBusy = false;

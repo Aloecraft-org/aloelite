@@ -44,8 +44,8 @@ from the command line, mount it with FUSE for another app.
 | Script it, or use it inside an app | **Python API** | [Python](#python) |
 | Work with files from the shell | **CLI** (`aloelite`) | [CLI](#cli) |
 | Let *any* program use it as a normal folder | **FUSE** (`aloelite-fuse`) | [FUSE](#fuse) |
-| Provide persistent volumes to Docker/Podman containers | **Volume Manager** | [Volume manager](#volume-manager) |
-| Manage volumes and browse files from a browser | **WebUI** (`/admin`, part of the manager) | [Admin panel](#admin-panel) |
+| Provide persistent volumes to Docker/Podman containers | **Drive Manager** in a container | [Drive manager](#drive-manager) |
+| Manage volumes and browse files from a browser | **Drive Manager** web UI (`aloelite-web`) | [Web UI](#web-ui) |
 
 **Two words you'll see everywhere:**
 
@@ -237,7 +237,7 @@ Troubleshooting for the recipe).
 
 ---
 
-## WebUI
+## Web UI
 
 The quickest way to *see* Aloelite: a browser file manager over your
 filesystem files.
@@ -282,9 +282,9 @@ must be reachable remotely.
 
 ---
 
-## Volume manager
+## Drive manager
 
-The manager is a container that hosts multiple volumes and exposes each
+The drive manager is a container that hosts multiple volumes and exposes each
 as a directory other containers can bind-mount. Use it when you want
 Aloelite as a storage backend for services.
 
@@ -325,10 +325,10 @@ Consume it from another container like any host path:
 docker run -d -v /mnt/aloelite/<id>:/var/mail my-mail-server
 ```
 
-### Admin panel
+### In a browser
 
 Open `http://localhost:8080` in a browser (the same UI `aloelite-web`
-serves). The WebUI covers the whole manager without touching the API:
+serves). The web UI covers the whole drive manager without touching the API:
 create, mount, and delete volumes, browse/upload/download/preview files
 with a built-in file explorer (rename, move, copy, drag-and-drop with
 progress), inspect each file's durable mounts, and download a live

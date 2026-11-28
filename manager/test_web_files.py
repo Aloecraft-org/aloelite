@@ -331,10 +331,16 @@ def test_default_is_cookie_mode(tmp_path, monkeypatch):
         store.close()
 
 
+def test_the_old_admin_path_redirects_to_the_page(client):
+    r = client.get("/admin")
+    assert r.status_code == 302
+    assert r.headers["Location"].endswith("/")
+
+
 def test_admin_page_is_self_contained(client):
     """No CDN references: a VPN'd client with no other egress must get a
     working page, and page loads must not leak to third parties."""
-    r = client.get("/admin")
+    r = client.get("/")
     assert r.status_code == 200
     body = r.data.decode()
     assert "cdn.jsdelivr.net" not in body

@@ -154,7 +154,7 @@ def main() -> int:
     scheme = "https" if ssl_context else "http"
 
     display_host = "localhost" if host in ("127.0.0.1", "::1") else host
-    print(f"aloelite manager: {scheme}://{display_host}:{port}/admin")
+    print(f"aloelite drive manager: {scheme}://{display_host}:{port}/")
     print(f"  data root: {ALOELITE_ROOT}")
     if direct_only:
         print(

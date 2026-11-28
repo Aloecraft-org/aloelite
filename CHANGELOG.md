@@ -189,9 +189,9 @@ host path the manifest grants.
   drive; the routes still say `filesystems`. On a phone the rail is a
   drawer. The New volume dialog always offers the drive to add to,
   and starts on the drive being looked at. The folder is in the URL
-  (`/admin#/v/<volume id>/<path>`), so reload, back and forward, and
+  (`/#/v/<volume id>/<path>`), so reload, back and forward, and
   bookmarks land where you were. One "+ New" menu holds upload, new
-  folder, new text file, new sketch, pastes, new volume and import.
+  folder, new text file, new sketch, new volume and import.
   An encrypted volume asks for its PIN where its files will be,
   instead of in a modal. Entries can be selected, by checkbox or by
   clicking a row, and a selection can be downloaded, moved or deleted
@@ -199,6 +199,17 @@ host path the manifest grants.
   shows image thumbnails. Dropping files anywhere on the page
   uploads them to the open folder. No route changed. The page also
   ran its start-up twice on every load, which is fixed.
+- **The manager's page is the Drive Manager, served at `/`.**
+  `/admin` redirects there, so bookmarks keep working. The page says
+  attach and detach for a browser's connection to a volume and keeps
+  "mount" for a FUSE path on the host; the API's error sentences say
+  attach too ("attach required", was "unlock required"). A volume
+  another browser has attached shows "in use", with a tooltip that
+  explains it. The top bar's filter is a utility bar: a mode button
+  switches it between filtering the open folder and a paste bin,
+  where Enter saves the text as a file in the volume's `/pastes`
+  folder. `manager/ui-spec.yaml` starts the web UI's spec, and
+  `manager/test_ui_spec.py` holds the page to it.
 - **A version records only the chunks it changes. Schema era 5.**
   Every commit used to write a manifest row for every chunk of the
   file, changed or not, so the cost of a small write grew with the

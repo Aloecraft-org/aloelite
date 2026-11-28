@@ -138,7 +138,7 @@ def answer_ask(page, value):
 
 
 def run(page):
-    page.goto(f"{BASE}/admin")
+    page.goto(f"{BASE}/")
     page.wait_for_timeout(1500)
 
     # -- x-show vs bootstrap's !important -----------------------------------
@@ -277,10 +277,44 @@ def run(page):
     check("cleanup removed the scratch file",
           "renamed-by-ui-check.txt" not in names(page))
 
+    # -- utility bar: paste mode saves into /pastes --------------------------
+    n_before = len(names(page))
+    page.locator("#utilMode").click()
+    page.wait_for_timeout(300)
+    page.get_by_role("link", name="Paste bin").click()
+    box = page.locator("#utilPaste")
+    box.wait_for(state="visible", timeout=3000)
+    check("utility bar: paste mode swaps the input",
+          not page.locator("#expFilter").is_visible())
+    box.fill("pasted by ui_check")
+    box.press("Enter")
+    page.wait_for_timeout(1500)
+    check("utility bar: the input clears after a save", box.input_value() == "")
+    page.get_by_role("button", name="Pastes", exact=True).click()
+    pb = page.locator("#pbModal")
+    pb.wait_for(state="visible", timeout=5000)
+    page.wait_for_timeout(1200)
+    check("utility bar: the paste is listed in the Pastes dialog",
+          "pasted by ui_check" in pb.inner_text())
+    pb.locator("button.btn-close").click()
+    page.wait_for_timeout(800)
+    # leave the page as it was found: filter mode, no /pastes folder
+    page.locator("#utilMode").click()
+    page.wait_for_timeout(300)
+    page.get_by_role("link", name="Filter this folder").click()
+    page.locator("#expFilter").wait_for(state="visible", timeout=3000)
+    r = page.request.delete(
+        f"{BASE}/volumes/{page.evaluate('location.hash').split('/')[2]}/files?path=/pastes",
+        headers={"X-Aloelite": "1"})
+    page.get_by_role("button", name="Reload").click()
+    page.wait_for_timeout(1000)
+    check("utility bar: cleanup removed /pastes",
+          r.ok and len(names(page)) == n_before)
+
 
 def run_phone(page):
     """The columns fold away below md; the data must not go with them."""
-    page.goto(f"{BASE}/admin")
+    page.goto(f"{BASE}/")
     page.wait_for_timeout(1500)
     # nothing is open yet, so the rail's drawer has opened by itself
     rail = page.locator("#rail")
