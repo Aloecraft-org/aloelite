@@ -66,6 +66,7 @@
     .rail-vol.active .rail-vol-open { font-weight: 600; }
     .rail-vol-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .rail-locked { font-size: .72rem; color: #6c757d; }
+    .rail-inuse { cursor: help; }
     .rail-menu { border: 0; background: none; color: #6c757d; padding: 0 .35rem;
                  border-radius: .375rem; line-height: 1.6; }
     .rail-menu:hover { background: rgba(0,0,0,.08); color: #212529; }
@@ -285,11 +286,15 @@
               <span class="rail-vol-name" x-text="v.name"></span>
             </button>
             <span x-show="v.encrypted && !v.mounted" class="rail-locked">locked</span>
-            <span x-show="v.mounted" class="badge"
-                  :class="v.frontend === 'fuse' ? 'bg-info text-dark'
-                         : (attachedFor(v) ? 'bg-success' : 'bg-secondary')"
-                  x-text="v.frontend === 'fuse' ? 'FUSE'
-                         : (attachedFor(v) ? 'open' : 'open elsewhere')"></span>
+            <span x-show="v.mounted && attachedFor(v)" class="badge"
+                  :class="v.frontend === 'fuse' ? 'bg-info text-dark' : 'bg-success'"
+                  x-text="v.frontend === 'fuse' ? 'FUSE' : 'open'"></span>
+            <!-- Unlocked by another browser or device, not by this one. The
+                 tooltip opens on hover and on focus, so a tap shows it too. -->
+            <span x-show="v.mounted && !attachedFor(v)" class="badge bg-secondary rail-inuse"
+                  tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom"
+                  x-init="new bootstrap.Tooltip($el)"
+                  title="Another browser or device has this volume unlocked. Enter the PIN to open it here too.">in use <span aria-hidden="true">&#9432;</span></span>
             <span x-show="v.auto_mount" class="badge bg-info text-dark">auto</span>
             <div class="dropdown">
               <button class="rail-menu" data-bs-toggle="dropdown"

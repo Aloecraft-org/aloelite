@@ -21,10 +21,10 @@ Exit status is 0 only if every check passes.
 
 Scenario (requires ALOELITE_AUTH=cookie):
   A1. Browser A: unlock encrypted volume via the PIN prompt -> file explorer
-      works; badge is green 'open' (NOT 'open elsewhere').
+      works; badge is green 'open' (NOT 'in use').
   A2. Leave the volume, open it again -> NO PIN prompt (session held).
   A3. Create a file through the editor and save -> appears in the listing.
-  B1. Browser B (separate profile): badge shows 'open elsewhere'; opening
+  B1. Browser B (separate profile): badge shows 'in use'; opening
       it -> PIN prompt directly.
   B2. After PIN: the listing is NOT empty (shows A's file).
   B3. B creates its own file -> save succeeds (no 'unlock required').
@@ -134,9 +134,9 @@ with sync_playwright() as pw:
     b = B.new_page()
     b.goto(f"{BASE}/admin")
     b.wait_for_selector("text=vault", timeout=8000)
-    badge_b = b.locator(".rail-vol", has_text="vault").locator(".badge").first
-    check("B1: other browser sees grey 'open elsewhere'",
-          badge_b.inner_text().strip() == "open elsewhere")
+    badge_b = b.locator(".rail-vol", has_text="vault").locator(".badge:visible").first
+    check("B1: other browser sees grey 'in use'",
+          badge_b.inner_text().strip().startswith("in use"))
 
     open_vault(b)
     unlock(b)  # attach path: PIN prompt directly

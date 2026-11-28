@@ -357,3 +357,16 @@ browser_check.py 8 of 8, ui_check.py 28 of 28, `pytest manager` 176.
 
 Next: the owner decides how far "drive" goes (API, CLI, docs), and the
 access-control design is its own piece of work before any code.
+
+## 2026-11-28 manager UI: "in use" badge
+
+Plan: the owner finds the "open elsewhere" badge clunky. Same branch and
+pull request: the badge says "in use" with an info mark and a tooltip
+that explains it (hover or focus, so a tap works on a phone). Update
+script/browser_check.py to match.
+
+Done: admin.html splits the badge in two (open or FUSE; in use with a
+bootstrap tooltip). browser_check.py 8 of 8, ui_check.py all pass.
+
+Next: the owner decides whether pull request #21 merges as the base for
+the drive manager roadmap proposed in the thread.
