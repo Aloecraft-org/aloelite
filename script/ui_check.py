@@ -188,7 +188,7 @@ def run(page):
     page.locator("#expFilter").fill("no-such-thing")
     page.wait_for_timeout(500)
     check("empty filter result explains itself",
-          "Nothing matches" in page.locator("#explorer tbody").inner_text())
+          "No matches" in page.locator("#explorer tbody").inner_text())
     page.locator("#expFilter").fill("")
     page.wait_for_timeout(500)
 
@@ -202,7 +202,7 @@ def run(page):
     page.wait_for_timeout(500)
     check("confirm modal paints above the explorer",
           cm.locator(".modal-content").first.is_visible()
-          and "cannot be undone" in cm.inner_text())
+          and "Cannot be undone" in cm.inner_text())
     confirm_button(page, "Cancel").click()
     page.wait_for_timeout(1000)
     check("cancelling leaves the file alone", "item-3.txt" in names(page))

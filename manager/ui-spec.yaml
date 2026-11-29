@@ -37,9 +37,16 @@ rules:
   self_contained: >
     Every script and stylesheet is vendored (ui/static/VENDOR.md). The page
     loads nothing from another origin.
+  shell: >
+    The page is laid out with AdminLTE 4 (ui/static/VENDOR.md): its header
+    across the top, its sidebar as the rail, the explorer in its main area.
+    Bootstrap's own components (modals, dropdowns, tooltips) are used as
+    they are.
   phone: >
-    Every action is reachable on a phone. Below 768px the rail is a drawer
-    opened from the top bar, and it opens by itself while no volume is open.
+    Every action is reachable on a phone. Below 768px the rail is AdminLTE's
+    drawer (body.sidebar-open while open), opened from the header, and it
+    opens by itself while no volume is open. Escape or a tap beside it
+    closes it.
   one_explorer: >
     Every kind of drive is browsed with the same explorer. An action a drive
     cannot support is hidden, never shown and refused.
@@ -104,7 +111,7 @@ volume_states:
 regions:
   - id: utilMode
     name: utility bar
-    where: top bar
+    where: header
     what: >
       One input and a mode button on its left. A new mode is an entry in
       utilModes in the script, a menu item and an input.
@@ -134,13 +141,13 @@ regions:
 
   - id: signInPane
     name: sign-in pane
-    where: the whole page below the top bar
+    where: the whole page below the header
     what: >
       Shown when the host has turned sign-in on and nobody is signed in. The
       rail, the utility bar and every drive stay out of sight until someone is.
   - id: userMenu
     name: user menu
-    where: top bar, right
+    where: header, right
     what: >
       Who is signed in, with Users (admins), Change password and Sign out.
       Absent when sign-in is off.

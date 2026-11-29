@@ -274,6 +274,14 @@ host path the manifest grants.
 
 ### Changed
 
+- **The Drive Manager is laid out with AdminLTE 4.** Its header
+  replaces the top bar and its sidebar is the rail; on a phone the
+  rail is AdminLTE's drawer, which Escape or a tap beside it closes.
+  AdminLTE 4.10.0 is vendored like every other asset, and its
+  stylesheet (Bootstrap 5.3.8 with AdminLTE's layout) replaces
+  `bootstrap.min.css`. The page's older text is labels and values
+  now, like the Info card ("No drives", "No volume open", "Empty
+  folder", "Drive limit: 1.0 MB"). No route changed.
 - **The manager's file explorer is the page, not a modal.** Volumes
   sit in a left rail, grouped under the drive they live in, and the
   open folder fills the page. The page calls an aloelite file a
