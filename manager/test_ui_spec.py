@@ -164,6 +164,44 @@ def test_a_drive_is_mounted_and_unmounted_from_its_menu():
     assert 'x-show="!driveMount(mountTarget)"' in _TEMPLATE
 
 
+def test_webdav_is_set_from_a_drive_s_menu_and_a_volume_s_info_card():
+    """webdav: a drive's two actions are in its menu, each bound to the call
+    that sets it; the Info card has the section with its options, the
+    address and its Copy button; and none of it shows unless the host serves
+    WebDAV."""
+    dav = _SPEC["webdav"]
+    for call, label in (
+        ("setDriveDav(f, true)", dav["drive"]["actions"]["on"]),
+        ("setDriveDav(f, false)", dav["drive"]["actions"]["off"]),
+    ):
+        item = re.search(rf'@click\.prevent="{re.escape(call)}">([^<]*)</a>', _TEMPLATE)
+        assert item and item.group(1) == label, f"{label!r} is not in a drive's menu"
+    assert "'PUT', `/filesystems/${f.id}/webdav`" in _SCRIPT
+    assert "'PUT', `/volumes/${this.infoVol.id}/webdav`" in _SCRIPT
+
+    volume = dav["volume"]
+    section = re.search(
+        rf'<div x-show="infoDav" id="{volume["id"]}">(.*?)\n            </div>',
+        _TEMPLATE,
+        re.S,
+    )
+    assert section, "the Info card has no WebDAV section"
+    card = section.group(1)
+    assert f'<h6 class="info-head">{volume["heading"]}</h6>' in card
+    same, on, off = volume["options"]
+    assert f">{on}</option>" in card and f">{off}</option>" in card
+    assert f"`{same} (" in _SCRIPT, "the unset option does not say what the drive gives"
+    for label in (volume["status"], volume["address"], volume["password"][0]):
+        assert f">{label}</dt>" in card, label
+    for value in (volume["paused"], volume["password"][1]):
+        assert f">{value}</" in card, value
+    assert f">{volume['copy']}</button>" in card
+    # offered only where the host serves it: a drive or a volume then has
+    # `webdav`, and the card's section hangs on the volume's
+    assert """x-show="f.webdav && can('webdav') && !f.webdav.on""" in _TEMPLATE
+    assert """x-show="f.webdav && can('webdav') && f.webdav.on""" in _TEMPLATE
+
+
 def test_the_page_calls_itself_what_the_spec_says():
     """rules.naming: the product's name beside the logo (the rail's brand, and
     the header's while signed out), as the header's label and on the sign-in

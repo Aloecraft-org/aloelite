@@ -132,6 +132,40 @@ drive_mount:
     the volume goes under it.
 
 # ----------------------------------------------------------------------------
+# WebDAV: which volumes the WebDAV frontend serves (PUT
+# /filesystems/<fid>/webdav, PUT /volumes/<vid>/webdav). Nothing here is on
+# the page unless the host serves WebDAV.
+# ----------------------------------------------------------------------------
+webdav:
+  rule: >
+    A drive has a setting and a volume has one. A volume's own wins, else
+    its drive's, else on.
+  drive:
+    # One of the two is in a drive's three-dot menu, by what is in force.
+    actions:
+      "on": Turn on WebDAV
+      "off": Turn off WebDAV
+  volume:
+    # A section of the Info card, headed with the word itself.
+    id: infoDav
+    heading: WebDAV
+    # The setting, where this person may change it: a volume without one of
+    # its own says what its drive gives it, as "Same as the drive (On)".
+    options: [Same as the drive, "On", "Off"]
+    # Otherwise the same as a property, with what is in force: On or Off.
+    status: Status
+    shows: >
+      While WebDAV is on for the volume: its address, which is the page's
+      own origin and the volume's path, with a Copy button; for an
+      encrypted volume, that the password is the volume's PIN. A volume
+      mounted on the host is not served while it is, and the address says
+      so in its place.
+    address: Address
+    copy: Copy
+    paused: Not served while mounted on the host
+    password: [Password, The volume's PIN]
+
+# ----------------------------------------------------------------------------
 # Regions. `id` is the element a test or a script may rely on.
 # ----------------------------------------------------------------------------
 regions:
@@ -279,6 +313,10 @@ host_policy:
       On a volume's Info card, the retention form and the PIN change.
       Retention is still shown, read-only. "Free up space" stays: it
       removes only what retention already gave up.
+    webdav: >
+      "Turn on WebDAV" and "Turn off WebDAV" in a drive's three-dot menu,
+      and the WebDAV setting on a volume's Info card. What is in force is
+      still shown there, read-only, with the address.
   limits:
     max_upload_size: >
       A file larger than the host takes in one upload is not sent. The page

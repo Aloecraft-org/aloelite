@@ -30,12 +30,20 @@ _PIN = "s3cret"
 
 
 class _Backend(FakeBackend):
-    """A mount that refuses an encrypted volume without its PIN, as the
-    engine does (the child reports BadKey, which the supervisor maps)."""
+    """A mount that refuses what the engine refuses: an encrypted volume
+    without its PIN (the child reports BadKey, which the supervisor maps),
+    and, once `registry` is the drive manager's, a volume a session still
+    holds (MountConflict: a host mount takes no overlap)."""
+
+    registry = None
 
     def runner(self, record, pin, mountpoint, stop_event, sqlite_path=None):
         if record.encrypted and pin != _PIN.encode():
             raise type("BadKey", (Exception,), {})("wrong pin")
+        if self.registry is not None and self.registry.is_unlocked(record.id):
+            raise type("MountConflict", (Exception,), {})(
+                "an rw mount already covers this subtree"
+            )
         super().runner(record, pin, mountpoint, stop_event, sqlite_path)
 
 
@@ -47,6 +55,7 @@ class _Manager:
         self.store = JsonVolumeStore(str(tmp_path / "store.json"))
         self.registry = DirectSessionRegistry()
         self.backend = _Backend()
+        self.backend.registry = self.registry
         self.supervisor = MountSupervisor(
             self.store,
             aloelite_root=str(tmp_path),
@@ -462,6 +471,36 @@ def test_a_wrong_pin_leaves_a_browsers_session_alone(m):
     assert r.status_code == 200, r.json
     assert m.registry.is_unlocked(vault)
     assert m.store.get(vault).frontend == "direct"
+
+
+def test_a_name_that_cannot_be_mounted_leaves_a_session_alone(m):
+    _, (notes,) = m.drive("Work", "notes")
+    body = {"mode": "direct"}
+    assert m.c.post(f"/volumes/{notes}/mount", json=body, headers=_H).status_code == 200
+
+    r = m.c.post(f"/volumes/{notes}/mount", json={"mount_name": "../up"}, headers=_H)
+
+    assert r.status_code == 400, r.json
+    assert m.registry.is_unlocked(notes)
+    assert m.store.get(notes).frontend == "direct"
+
+
+def test_a_mount_that_fails_leaves_the_volume_detached_and_says_so(m):
+    """Its sessions had to end before the mount could be tried (the engine
+    takes no overlap), so the volume is not attached afterwards, and the
+    record does not say it is."""
+    _, (notes,) = m.drive("Work", "notes")
+    body = {"mode": "direct"}
+    assert m.c.post(f"/volumes/{notes}/mount", json=body, headers=_H).status_code == 200
+    m.backend.behavior = "exit_early"  # the mount comes to nothing
+
+    r = m.c.post(f"/volumes/{notes}/mount", json={}, headers=_H)
+
+    assert r.status_code == 500, r.json
+    rec = m.store.get(notes)
+    assert (rec.mounted, rec.frontend, rec.mountpoint) == (False, None, None)
+    assert not m.registry.is_unlocked(notes)
+    assert m.history(volume=notes)[-1] == "detached volume notes"
 
 
 # -- unmounting --------------------------------------------------------------

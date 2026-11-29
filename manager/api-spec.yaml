@@ -145,6 +145,7 @@ events:
     - drive.deleted
     - drive.mounted
     - drive.unmounted
+    - drive.webdav_changed
     - volume.created
     - volume.deleted
     - volume.attached
@@ -154,6 +155,7 @@ events:
     - volume.settings_changed
     - volume.pin_changed
     - volume.pruned
+    - volume.webdav_changed
   user: >
     The signed-in user's name, or null when nobody is: with sign-in off, on
     manager.started, and on user.sign_in_paused unless the attempts came
@@ -195,6 +197,7 @@ policy:
       policy.import_drive: POST /filesystems/import
       policy.download_drive: GET /filesystems/<fid>/export and GET /volumes/<vid>/export
       policy.volume_settings: PATCH /volumes/<vid>/info and POST /volumes/<vid>/pin
+      policy.webdav: PUT /filesystems/<fid>/webdav and PUT /volumes/<vid>/webdav
   limits:
     policy.max_upload_size: >
       The largest body POST /volumes/<vid>/files/upload and POST
@@ -497,6 +500,27 @@ routes:
       needed. The volume's key does not change: whoever is attached stays
       attached, and the next attach needs the new PIN.
 
+  - path: /volumes/<vid>/webdav
+    method: PUT
+    summary: whether WebDAV serves a volume
+    body: {enabled: "true, false, or null for: as its drive"}
+    responses:
+      200: "{id, webdav: {setting, on, served, path}}"
+      400: "enabled is not true, false or null"
+      403: "policy.webdav does not let the caller change WebDAV settings"
+      404: "no such volume"
+      409: "the host does not serve WebDAV"
+    auth: gated
+    note: >
+      The host's switch (--webdav) is the gate; under it a volume's own
+      setting wins, else its drive's (PUT /filesystems/<fid>/webdav), else
+      on. `setting` is the volume's own, `on` is what is in force, and
+      `served` is whether a client gets the volume right now: a volume
+      mounted on the host is not served while it is (the WebDAV frontend
+      answers 409), because a volume has one frontend. `path` is the path
+      of the volume's address. A volume WebDAV does not serve is not there
+      for a WebDAV client: 404, by id and by name.
+
   - path: /volumes/<vid>/stat
     method: GET
     summary: volume statistics (node/chunk counts, sizes)
@@ -608,6 +632,9 @@ routes:
       policy.max_drive_size limits. It is null when the file is missing.
       mount is {name, mountpoint, host_path} while the drive is mounted and
       null otherwise. A volume mounted on the host carries host_path.
+      webdav is {setting, on} for a drive and {setting, on, served, path}
+      for a volume (PUT /volumes/<vid>/webdav says what each means), and
+      null for both where the host does not serve WebDAV.
 
   - path: /filesystems/<fid>
     method: PATCH
@@ -646,6 +673,21 @@ routes:
       204: "unmounted"
       404: "no such filesystem, or it is not mounted"
     auth: open
+
+  - path: /filesystems/<fid>/webdav
+    method: PUT
+    summary: whether WebDAV serves a drive's volumes
+    body: {enabled: "true, false, or null for: not set, which is on"}
+    responses:
+      200: "{id, webdav: {setting, on}}"
+      400: "enabled is not true, false or null"
+      403: "policy.webdav does not let the caller change WebDAV settings"
+      404: "no such filesystem"
+      409: "the host does not serve WebDAV"
+    auth: open
+    note: >
+      What the drive's volumes get unless one has a setting of its own
+      (PUT /volumes/<vid>/webdav).
 
   - path: /filesystems/<fid>/export
     method: GET
