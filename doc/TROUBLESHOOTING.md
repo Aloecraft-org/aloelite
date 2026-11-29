@@ -111,19 +111,26 @@ instead gives full random access.
 
 ### Running SQLite inside a mounted volume
 
-Rollback-journal mode works; WAL does not yet (needs mmap). The recipe:
+WAL and rollback-journal mode both work, with several processes on one
+database. Every process must open the database through the same mount:
+locks and the `-shm` mapping are not shared between two mounts of one
+volume.
 
 ```sql
-PRAGMA journal_mode=PERSIST;   -- or TRUNCATE; avoids journal unlink churn
-PRAGMA busy_timeout=5000;      -- readers wait for the writer instead of erroring
+PRAGMA journal_mode=WAL;       -- or PERSIST / TRUNCATE for a rollback journal
+PRAGMA busy_timeout=5000;      -- a second writer waits instead of erroring
 ```
 
-Every page write commits a content version, so a busy database grows the
-.fs file until pruned. Set retention on the volume and let the mount prune:
+Every write SQLite syncs commits a content version, and a version
+rewrites each chunk it touches. Make the volume with a small chunk size,
+set retention, and let the mount prune:
 
 ```bash
-aloelite-fuse -f file.fs -v vol --retention 1 --prune-every 60 /mnt/vol
+aloelite-fuse -f file.fs -v vol --create --chunk-size 64K \
+    --retention 1 --prune-every 60 /mnt/vol
 ```
+
+The chunk size is fixed when the volume is made.
 
 `--retention 1` keeps only the current bytes of each file, and an entry's
 own `set_retention` still wins. Pruning frees pages inside the file;
@@ -255,14 +262,11 @@ under a different name and copy the data across.
 
 ### Opening an aloelite file that lives on a FUSE mount (nesting)
 
-An aloelite file stored *inside* a mounted volume can be opened live —
-the engine detects that WAL mode is unavailable there (no shared-memory
-mmap) and falls back to a rollback journal (`PERSIST`) automatically.
-Two consequences: readers and the writer no longer coexist on the inner
-file (fine for one-shot CLI commands, not for long concurrent
-sessions), and every inner page write commits a content version in the
-outer volume, growing the outer file. For an inner file that sees real
-write traffic, set retention and prune the outer file periodically:
+An aloelite file stored *inside* a mounted volume can be opened live,
+in WAL mode like any other aloelite file. Every inner commit also
+commits a content version in the outer volume, growing the outer file.
+For an inner file that sees real write traffic, set retention and prune
+the outer file periodically:
 
 ```bash
 # on the OUTER file

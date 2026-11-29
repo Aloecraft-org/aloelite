@@ -132,7 +132,7 @@ It is designed for situations where you want filesystem semantics (paths, direct
 - **Content storage** — content-addressed chunk pool with deduplication, per-version manifests, configurable retention, and bounded-memory streaming I/O; production-validated against files in the tens of gigabytes.
 - **Random access** — `write_range` and `truncate` are first-class engine operations: a new version records only the chunks it changes, so a partial overwrite costs what it touches whatever the size of the file, in bounded memory.
 - **Encryption** — at-rest at the storage boundary (ChaCha20-Poly1305, Argon2id, per-volume wrapped key), with convergent and random nonce modes.
-- **FUSE** — O_RDWR access through a dirty-extent handle (memory bounded by dirty bytes, flushed atomically on fsync/release); symlinks and permission bits (chmod, executables) persist across remounts; honors utimens; streaming writes commit at flush time, synchronously with the application's `close()`, so a crashed daemon loses only truly in-flight data; hardened handlers return EIO rather than detaching the mount. Hard links are first-class (a leaf may be placed many times, each placement carrying its own name). Shared-writable mmap and byte-range locks across separate mounts are not yet implemented.
+- **FUSE** — O_RDWR access through a dirty-extent handle (memory bounded by dirty bytes, flushed atomically on fsync/release); symlinks and permission bits (chmod, executables) persist across remounts; honors utimens; streaming writes commit at flush time, synchronously with the application's `close()`, so a crashed daemon loses only truly in-flight data; hardened handlers return EIO rather than detaching the mount. Hard links are first-class (a leaf may be placed many times, each placement carrying its own name). Shared-writable mmap works within one mount, which is what WAL-mode SQLite needs. Shared mappings and byte-range locks are not coordinated across separate mounts of one volume.
 - **CLI** — covers the library verbs for scripting.
 - **Rust** (`rust/`) — eight crates on four targets. `aloelite-core` is the engine and compiles unchanged for native, WASI and the browser; `aloelite-api` is the Mount API dispatched by name, which every frontend shares; `aloelite-cli` and `aloelite-fuse` are the native frontends, parsed from the same verb contract as the Python ones; `aloelite-wasm` is the browser surface, and `aloelite-extism` is an Extism plug-in that puts the engine in a sandbox any language can call. The conformance suite is what holds the two implementations to one behaviour, and `doc/BENCHMARKS.md` measures them against each other.
 - **Drive manager** (`manager/`) — an HTTP API + web UI with two frontends per volume: **direct** (a held engine session serving the browser file explorer — no FUSE, no privileges, runs anywhere Python does) and **FUSE** (volumes exposed as directories for Docker/Podman consumers). Filesystem files can be imported and exported through the WebUI.
@@ -418,16 +418,14 @@ The FUSE driver uses bounded-memory I/O throughout — a 15 GB copy does not buf
 Ordinary applications work on a mounted volume unmodified. Aloelite has
 been validated backing a mail server (docker-mailserver) and a full git
 workflow — clone, push, gc, packfile reads, executable hooks — directly
-on a mount. SQLite databases run correctly in rollback-journal mode
-(`PRAGMA journal_mode=PERSIST` or `TRUNCATE` with a `busy_timeout`; see
-Troubleshooting for the recipe).
+on a mount. SQLite databases run in WAL mode and in rollback-journal
+mode, with several processes on one database (see Troubleshooting for
+the settings a database wants). Hard links and shared-writable mmap
+work; `doc/COMPATIBILITY.md` has the full table and the tests behind it.
 
-Two categories of software are not yet supported: anything that persists
-state via shared-writable mmap (WAL-mode SQLite, LMDB, boltdb, Dovecot
-index files), and anything that requires hard links. Both usually have a
-configuration escape hatch — point the mmap-backed store at a regular
-directory, or switch the journal mode — while the payload data stays on
-the volume.
+One limit remains: file locks and shared mappings are arbitrated per
+mount. Programs that share a database, or any other file they lock or
+map, must all reach it through the same mount.
 
 ## WebDAV
 
