@@ -1230,3 +1230,54 @@ dev.17) and carries dev builds RELEASING.md says are never mirrored;
 the 0.5.0 summary covers only the aloelite-api crate; README is 718
 lines against the one-screen rule; `aloelite-fuse` without pyfuse3 dies
 with a traceback; issue #20; doc/HANDOFF-* still in doc/.
+
+## 2026-11-29 drive manager, step 6: a drive's mount
+
+Plan, written 07:27 UTC. The owner wrote "Go" in the thread at 07:21 UTC,
+to my "Step 6 (exposure) is next here and starts when you say go."
+Outside the roadmap (I0 Seed is still active), like the last runs. Branch
+claude/project-thread-wwekkv, started again from main 676ab4e. One pull
+request. The limit is 60 minutes, so it ends by 08:21 UTC.
+
+Step 6 in his words (thread, 2026-11-28): "I could imagine the drive has
+a fuse mount on the filesystem, and then volumes could be mounted and
+unmounted to that, showing up as subdirectories under that mount." Its
+first part, one process per FUSE mount, is on main (#37). This run is
+the next part, a drive's mount. WebDAV settings in the page, and S3 and
+replication status, are later runs.
+
+My reading, for him to overrule: a drive's mount is one directory on the
+host, <mnt>/<name>. A volume mounted to it is a FUSE mount of its own, in
+its own process as #37 built it, at <mnt>/<name>/<volume>. It is not one
+FUSE session for the whole drive: that needs a daemon that serves
+several volumes, in both engines, and it would put a drive's volumes
+back in one process.
+
+Depends on #40 (thread "Prepare the 0.5.0 release", open, being rebased
+at 07:25 UTC): it makes a mount name one directory name
+(MOUNT_NAME_RE, BadMountName in manager/engine/supervisor.py), which is
+exactly what a drive's directory and a volume's place under it are made
+of. I found the same hole reading the mount route and leave the fix to
+#40. This branch goes on top of #40's rebased head; if #40 is still open
+when this is ready, the pull request is a draft into #40's branch.
+
+1. Store: a drive records its mount's name (FilesystemRecord.mount_name).
+2. Supervisor: a volume can be mounted under a drive's directory
+   (<mnt>/<drive>/<volume>), both names held to #40's rule.
+3. API: POST and DELETE /filesystems/<fid>/mount, and GET /filesystems
+   says where a drive is mounted. Mounting a drive mounts each of its
+   volumes that needs no PIN. An encrypted one is mounted to it with its
+   PIN through POST /volumes/<vid>/mount, which lands under the drive's
+   directory while the drive is mounted. Unmounting a drive unmounts its
+   volumes. Events drive.mounted and drive.unmounted.
+4. A drive's mount ends with the drive manager: shutdown and the
+   start-up recovery clear it. Coming back after a restart is not in
+   this run.
+5. api-spec.yaml, doc/volume_manager.md where it becomes false,
+   CHANGELOG.yaml.
+6. The page (a drive's menu: Mount, Unmount, its path; a volume's menu
+   under a mounted drive) only if 1 to 5 are green by 07:55 UTC.
+   Otherwise it is the next run.
+
+Tests: the routes with the faked supervisor, and real FUSE beside
+manager/engine/test_supervisor_fuse.py. Then the Every-run checks.
