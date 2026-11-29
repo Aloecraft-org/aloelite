@@ -14,6 +14,8 @@ migration rather than a compatible change.
 
 `v0.5.0` &middot; schema era `5`
 
+Release candidates: `v0.5.0-rc.1` (2026-11-29)
+
 **The Drive Manager is a place to keep drives, not a demo.** It has
 users and sign-in, a host policy for who may create, import and
 download a drive, a size limit per drive, an Info card and an event
