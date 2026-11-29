@@ -1145,3 +1145,28 @@ before and after, desktop and phone, are in the project's files
 
 Two guesses the pull request puts to him: the capital A, and leaving the
 tab's title as it is.
+
+Added 05:32 UTC. The owner merged #37 into main at 05:27 UTC (4a114ca,
+whose tree is e10b523's) and #38 fifty-nine seconds later. #38 still had
+#37's branch as its base: GitHub had not moved it to main in between,
+and neither had I. So #38 was merged into claude/project-thread-gf8ywf
+(merge commit 0725535), and main still says "Drive Manager" in all three
+places. Nothing is lost: this branch's three commits go to main in a new
+pull request, with this note as the fourth.
+
+My mistake, not his: the thread reply told him "merge #37 first, then
+#38", which he did. Yesterday's stack of this thread's own branches was
+rebased and retargeted by GitHub when its bottom merged, and I took that
+to hold for a pull request on another thread's branch. Seen today: it
+did not happen within the minute.
+
+Checked for this note: the code is the tree the checks above ran on
+(main's tree is e10b523's, and only this file differs from 856536b), so
+pytest and the browser checks were not run again. Run again: pinned
+ruff, technoproj check, changelog check and consistency, release
+check-workflow.
+
+Finding for the next stack on a branch this thread does not own: open
+the upper pull request as a draft, so it cannot be merged into the lower
+one's branch. When the lower one merges, set the upper one's base to
+main, read its checks there, and only then mark it ready.
