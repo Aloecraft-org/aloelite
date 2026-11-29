@@ -414,7 +414,7 @@ def _cmd_prune(fs: Aloelite, args) -> int:
         f"{r2.versions_pruned} versions, {r2.chunks_pruned} chunks"
     )
     if args.vacuum:
-        fs.db.connection.execute("VACUUM")
+        fs.db.compact()
         print("vacuumed")
     return 0
 

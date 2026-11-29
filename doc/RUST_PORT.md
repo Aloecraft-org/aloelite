@@ -117,7 +117,7 @@ And what it does **not** inherit, which is where the cost is:
   "pack format" thread in `HANDOFF-0.4.0rc1.md`) should be settled first.
 - **The CLI had no spec.** It now has one, written while porting:
   `aloelite/config/cli.yaml`, projected from both implementations (D-7).
-- **Era-1 migration** lives in `db.py::_migrate_to_era2` with a Python
+- **Era-1 migration** lives in `backends/sqlite.py::_migrate_to_era2` with a Python
   fixture only. `aloelite-rs` may refuse era-1 files and defer to the Python
   tool; that is cheaper and defensible, and wants writing down.
 
