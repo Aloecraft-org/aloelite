@@ -558,7 +558,8 @@ docker run -d --privileged \
 | `PATCH` | `/users/<name>` | Change a password or the admin role |
 | `DELETE` | `/users/<name>` | Remove a user (admins) |
 | `GET` | `/events` | What was done through the manager and by whom, newest first (`?before=`, `?kind=`, `?volume=`) |
-| `GET` | `/policy` | What the host lets the caller do |
+| `GET` | `/policy` | What the host lets the caller do, and whether it can make a FUSE mount (`host_mount`) |
+| `GET` | `/s3` | What the S3 frontend serves, and what it did for each volume since the manager started |
 | `GET` | `/health` | Preflight results and warnings |
 | `GET` | `/` | The Drive Manager web UI |
 | `GET` | `/admin` | Redirects to `/` (where the UI used to live) |

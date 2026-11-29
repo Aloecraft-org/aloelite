@@ -433,6 +433,41 @@ releases:
         mounted: `/dav` answers `409`, and the Info card says "Not served
         while mounted on the host". Whether the host serves WebDAV at all is
         still decided when the drive manager starts.
+
+        While sign-in is on, the WebDAV section of an unencrypted volume
+        names what a client signs in with: "Sign-in: Drive manager user".
+        An encrypted volume's says "Password: The volume's PIN", as before,
+        and with sign-in off an unencrypted volume has neither row.
+        ([#50](https://github.com/Aloecraft-org/aloelite/issues/50), in
+        part)
+      - |
+        **A volume's Info card shows what the S3 frontend does for it.**
+        On a drive manager that serves S3 (`ALOELITE_S3=1`), the card has
+        an S3 section: the volume's bucket, the endpoint with a Copy
+        button, how a client addresses it, whether the volume is served
+        and why not, and what the frontend did for it since the drive
+        manager started: the last write, writes and reads with their
+        sizes, and errors with the last one's code. The last write is how
+        recently a replica shipped. Nothing about S3 is set in the web UI.
+        `GET /s3` returns the same for every volume, with what multipart
+        uploads hold in memory. The counts are kept in memory and begin
+        again when the drive manager restarts.
+      - |
+        **The rail shows a volume another program has mounted.** A volume
+        that a FUSE daemon run beside the drive manager holds, the Rust
+        `aloelite-fuse` for one, has the "in use" badge, with "In use by
+        another program" as its tooltip. `GET /volumes` and `GET
+        /filesystems` count such mounts for each volume as `other_mounts`:
+        the engine mounts whose lease has not run out and whose holder is
+        not provably gone. The web UI still attaches such a volume, because
+        the engine lets mounts overlap; the engine refuses a host mount
+        over one.
+      - |
+        **The web UI offers a host mount only where the host can make
+        one.** `GET /policy` reports `host_mount`: whether the host has
+        FUSE, and what it lacks when it does not. Where it does not, "Mount
+        the drive" and "FUSE mount…" are not in the menus. The mount routes
+        answer `503` with the same reason, as before.
     changed:
       - |
         **`--webdav` by itself no longer serves every volume.** A drive
@@ -904,6 +939,26 @@ releases:
         volume's record as attached, with no mountpoint, while the FUSE
         mount went on serving. Such a request is now refused with `409` and
         the record is left as it is.
+      - |
+        **An S3 request no longer makes the drive manager forget a host
+        mount.** The S3 frontend did the same for a bucket whose volume was
+        mounted on the host: it opened a direct attachment beside the mount
+        and rewrote the volume's record as attached, after which the web UI
+        could not unmount it. Such a request is now refused with `409
+        InvalidBucketState`, and the Info card's S3 section says "Not
+        served: Mounted on the host".
+      - |
+        **A drive manager that was killed no longer holds its volumes.**
+        An attachment is an engine mount with no lease, so a drive manager
+        that was killed (`SIGKILL`, or the kernel's out-of-memory killer)
+        left its mounts valid for ever, and a FUSE daemon was then refused
+        the volume: "an rw mount already covers this subtree". The drive
+        manager now records itself as the holder of each mount it makes,
+        as the FUSE daemons do, and the next attach of the volume, or the
+        next FUSE daemon to mount it, retires the mounts whose holder is
+        gone. A mount left behind by a drive manager older than this one
+        names no holder, so nothing retires it; `aloelite -f <file> mounts`
+        lists it.
       - |
         **A FUSE mount name stays inside the mount directory.** `POST
         /volumes/<id>/mount` took `mount_name` as a path, so `"../x"` made

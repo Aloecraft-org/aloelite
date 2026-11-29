@@ -24,7 +24,11 @@ from aloelite.aloelite import Aloelite
 from aloelite.holder import identity
 from manager.api import create_app
 from manager.config import Config
-from manager.engine.direct import DirectSessionRegistry, mounts_of_others
+from manager.engine.direct import (
+    FRONTEND_FUSE,
+    DirectSessionRegistry,
+    mounts_of_others,
+)
 from manager.engine.store import JsonVolumeStore
 
 _H = {"X-Aloelite": "1"}
@@ -172,6 +176,21 @@ def test_a_mount_whose_lease_ran_out_is_not_counted(host):
         assert _others(c)["db"] == 1
         fs.mount("logs", ttl_ms=0, holder=identity())
         assert _others(c) == {"db": 1, "logs": 0}
+
+
+def test_a_volume_this_drive_manager_mounted_on_the_host_counts_none(host):
+    """Its mount child holds a mount of its own, which is not somebody
+    else's: the page already shows that volume as mounted."""
+    c, store, _registry = host
+    with Aloelite(_drive(store)) as fs:
+        fs.mount("db", ttl_ms=60_000, holder=identity())  # as the child's would be
+        assert _others(c)["db"] == 1
+        rec = next(r for r in store.list() if r.name == "db")
+        rec.mounted, rec.frontend = True, FRONTEND_FUSE
+        rec.mountpoint = "/mnt/aloelite/db"
+        store.put(rec)
+
+        assert _others(c)["db"] == 0
 
 
 def test_a_drive_nobody_has_open_is_not_opened(host):

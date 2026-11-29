@@ -1657,3 +1657,83 @@ the run's first hour, as follow-up on his and the coordinator's words on
   stock manager started as CI starts it. One docstring in store.py
   changed after the full run, and the two WebDAV test modules passed
   again after it (107).
+
+## 2026-11-29 drive manager: the last page items for 0.5.0
+
+Plan, set at 19:45 UTC on the owner's word of 19:42 UTC: "Let's leave the
+install script as rust only. Open an issue to reconcile rust with manager in
+0.5.1, then knock out the remaining UI tasks in one go if you can." Outside
+the roadmap, like the runs before it (roadmap.md is at I0 Seed). One pull
+request into `dev`, one commit per item, pushed as each is done. No agents.
+
+1. Issue #52, "[Draft until 0.5.0] Reconcile the Rust build with the drive
+   manager", holds the gap and today's measurements.
+2. The page offers a host mount only where the host can make one.
+3. The Info card names the sign-in a plain volume's WebDAV takes (one part
+   of #50; the rest of #50 is not in this run).
+4. S3 and replication status, display only. His words (2026-11-28): "the UI
+   should at least be able to display some info from these things, and the
+   manager should not get in the way of being able to set up S3 or
+   replication."
+5. A mount the drive manager did not start shows in the page.
+
+Done by 20:20 UTC:
+- 2: `GET /policy` gains `host_mount {allowed, missing}`, asked of the
+  supervisor on each request (`MountSupervisor.fuse_missing`). The page
+  hides "Mount the drive" and "FUSE mount…" where it is false. CI's host has
+  no pyfuse3, so script/browser_check.py now checks the entries against the
+  answer there; here it was run against a host with FUSE and one without,
+  and against the page as it was, where it fails.
+- 3: "Sign-in: Drive manager user" on the card's WebDAV section, for a plain
+  volume while sign-in is on. script/users_check.py now wants a host that
+  serves WebDAV and walks it with a WebDAV client (401, then 207 with the
+  user's pair).
+- 4: `GET /s3` and an S3 section on the Info card. manager/s3.py gained
+  `S3Frontend`, `S3Activity`, `bucket_state` and `NOT_SERVED`. Replication
+  status is the frontend's own counters for the volume since the process
+  started (last write, writes, reads, errors with the last code); nothing
+  is read from a replica. script/s3_check.py is new and local, like the
+  other page checks that need their own host.
+- 5: `other_mounts` on each volume in the lists, and the "in use" badge with
+  "In use by another program". Tried in a browser beside a real Rust
+  `aloelite-fuse` (0.5.0-dev.24) on a scratch mountpoint; no committed
+  browser check does that, manager/test_other_mounts.py uses a second
+  Python process.
+
+Narrowed against what I told the owner at 19:30 UTC: I said the page would
+"not attach over" such a mount. It still attaches. The engine lets mounts
+overlap on purpose (operations.mount, D-4: "authorization, not
+correctness"), the page's own sessions all pass allow_overlap, and a
+refusal built on mount rows would lock people out through a stale row.
+
+Found on the way, fixed in the same pull request, each in the commit of the
+item that found it:
+- The S3 frontend served a volume mounted on the host: it opened a session
+  beside the mount and rewrote the record as attached, the bug #51 fixed
+  for WebDAV. Now 409 InvalidBucketState, record untouched.
+- A killed drive manager held its volumes for ever: its mounts have no
+  lease and named no holder, so a FUSE daemon was refused the volume. The
+  registry now passes `holder=identity()` and retires dead holders' mounts
+  at unlock. Tried both ways with the dev.24 builds (refused before,
+  mounted after).
+- "Locked" is a retired word (ui-spec.yaml vocabulary). My first wording of
+  one S3 reason used it and test_ui_spec.py did not see it, because it only
+  reads literals with a space in them. The reason now reads "Encrypted, not
+  attached". The test's blind spot is still there.
+
+Not done, and why:
+- A mount left by a drive manager older than this change names no holder.
+  Nothing retires it, and no command does either: `aloelite mounts` lists
+  mounts and there is no verb to end one.
+- The "Who is attached" list does not mark which rows are another
+  program's.
+- S3 holds each body (64 MiB) and a multipart upload (1 GiB) in memory.
+  doc/S3.md says so already; the nano measurements of this morning did not
+  cover S3. `GET /s3` reports what is staged.
+- The rest of #50, the page mounting through the Rust daemon, and the
+  install script: #52, 0.5.1.
+
+Checks: pytest, ruff 0.15.8, technoproj check, technoproj-changelog check
+and consistency, technoproj release check-workflow, script/browser_check.py
+and script/webdav_check.py as CI runs them, script/users_check.py and
+script/s3_check.py against their own hosts. No Rust file changed.
