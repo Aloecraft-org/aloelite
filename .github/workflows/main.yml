@@ -236,11 +236,12 @@ jobs:
 
     # ALOELITE_AUTH=cookie is what browser_check.py asserts against: the
     # per-client session mode the manager defaults to. The volume must be
-    # encrypted for the PIN paths to exist at all.
+    # encrypted for the PIN paths to exist at all. ALOELITE_WEBDAV=1 is for
+    # webdav_check.py: without it the page offers no WebDAV settings.
     - name: A manager, with an encrypted volume to unlock
       run: |
         ALOELITE_ROOT="$RUNNER_TEMP/checkroot" ALOELITE_API_PORT=8437 \
-          ALOELITE_AUTH=cookie aloelite-web &
+          ALOELITE_AUTH=cookie ALOELITE_WEBDAV=1 aloelite-web &
         for i in $(seq 1 30); do
           curl -sf http://127.0.0.1:8437/volumes >/dev/null && break || sleep 1
         done
@@ -250,6 +251,11 @@ jobs:
 
     - name: Two browser profiles against the admin page
       run: python script/browser_check.py
+
+    # The page's WebDAV settings, each change read back by a WebDAV client
+    # that is not the browser. It makes a drive of its own.
+    - name: WebDAV settings in the page, with a WebDAV client
+      run: python script/webdav_check.py
 
   # The Rust port (rust/). Two things this job exists to enforce, from before
   # the first line of engine code (doc/DECISIONS.md D-7):

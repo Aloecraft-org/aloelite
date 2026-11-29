@@ -31,6 +31,8 @@ function app() {
     infoVerMode: 'all', infoVerN: 1, infoDelMode: 'n', infoDelN: 1,
     infoFreeAsk: false, infoFreed: '',
     infoPinOpen: false, infoPinCur: '', infoPinNew: '', infoPinNew2: '', infoPinErr: '',
+    // the Info card's WebDAV setting as its control spells it: drive, on, off
+    infoDavMode: 'drive',
 
     mountTarget: null,
     mountPin: '', mountPath: '', mountErr: '', mounting: false,
@@ -596,6 +598,7 @@ function app() {
       this.infoFreeAsk = false; this.infoFreed = '';
       this.infoPinOpen = false; this.infoPinErr = '';
       this.infoPinCur = ''; this.infoPinNew = ''; this.infoPinNew2 = '';
+      this._infoDavSync();
       this._modal('infoModal').show();
       try {
         const r = await this.api('GET', `/volumes/${v.id}/info`);
@@ -691,6 +694,59 @@ function app() {
         } else this.infoPinErr = r.data?.error || `Could not change the PIN (${r.status}).`;
       } catch { this.infoPinErr = 'Could not reach API.'; }
       this.infoBusy = false;
+    },
+
+    // -- WebDAV ---------------------------------------------------------------
+    // Offered only where the host serves WebDAV: a drive and a volume then
+    // carry `webdav` (GET /filesystems). A volume's own setting wins, else
+    // its drive's, else off. Who may change one is the host's (GET /policy).
+    async setDriveDav(f, on) {
+      if (f._busy) return;
+      f._busy = true;
+      const r = await this.api('PUT', `/filesystems/${f.id}/webdav`, { enabled: on });
+      if (r.ok) this.addLog(`WebDAV ${on ? 'on' : 'off'} for "${f.display_name}"`);
+      else this.toast(`Could not change WebDAV for ${f.display_name}: ${r.data?.error || r.status}`, false);
+      await this.refresh();
+    },
+    // The Info card's volume as the rail has it now, which a refresh renews.
+    get infoDav() {
+      const id = this.infoVol?.id;
+      for (const f of this.fss) for (const v of f.volumes) if (v.id === id) return v.webdav || null;
+      return null;
+    },
+    get infoDavCan() { return this.can('webdav') && this.infoUsable; },
+    get infoDavDrive() {
+      const f = this.fss.find(f => f.id === this.infoVol?.fs_id);
+      return `Same as the drive (${f?.webdav?.on ? 'On' : 'Off'})`;
+    },
+    // The page's own origin is the address a client can reach: the server
+    // only knows the path.
+    get infoDavUrl() { return this.infoDav ? location.origin + this.infoDav.path : ''; },
+    // An encrypted volume's WebDAV password is its PIN. Asked of the rail's
+    // volume, which is there for as long as the card is: `info` is not
+    // while the card loads.
+    get infoDavPin() { return !!(this.infoDav?.on && this.infoVol?.encrypted); },
+    _infoDavSync() {
+      const set = this.infoDav?.setting;
+      this.infoDavMode = set == null ? 'drive' : (set ? 'on' : 'off');
+    },
+    async infoDavSave() {
+      const enabled = { drive: null, on: true, off: false }[this.infoDavMode];
+      this.infoBusy = true; this.infoErr = '';
+      try {
+        const r = await this.api('PUT', `/volumes/${this.infoVol.id}/webdav`, { enabled });
+        if (r.ok) this.addLog(`WebDAV ${r.data.webdav.on ? 'on' : 'off'} for "${this.infoVol.name}"`);
+        else this.infoErr = r.data?.error || `Could not change WebDAV (${r.status}).`;
+      } catch { this.infoErr = 'Could not reach API.'; }
+      await this.refresh();
+      this._infoDavSync();  // what the server has, also after a refusal
+      this.infoBusy = false;
+    },
+    async infoDavCopy() {
+      try {
+        await this.copyText(this.infoDavUrl);
+        this.toast('Address copied');
+      } catch { this.toast('Copy failed', false); }
     },
 
     // -- the rail as a drawer (phone) ---------------------------------------

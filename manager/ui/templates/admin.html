@@ -378,6 +378,11 @@
               <a class="dropdown-item" href="#" @click.prevent="mountFs(f)">Mount the drive</a></li>
             <li x-show="f.mount">
               <a class="dropdown-item" href="#" @click.prevent="unmountFs(f)">Unmount the drive</a></li>
+            <!-- only where the host serves WebDAV and lets this person set it -->
+            <li x-show="f.webdav && can('webdav') && !f.webdav.on">
+              <a class="dropdown-item" href="#" @click.prevent="setDriveDav(f, true)">Turn on WebDAV</a></li>
+            <li x-show="f.webdav && can('webdav') && f.webdav.on">
+              <a class="dropdown-item" href="#" @click.prevent="setDriveDav(f, false)">Turn off WebDAV</a></li>
             <li x-show="can('download_drive')">
               <a class="dropdown-item" href="#" @click.prevent="downloadFs(f)"
                  title="Download the drive as one file — take it with you">Download the drive</a></li>
@@ -1390,6 +1395,36 @@
                         @click="infoFreeAsk = false">Cancel</button>
               </div>
               <div x-show="infoFreed" id="infoFreed" class="small mb-3" x-text="infoFreed"></div>
+            </div>
+
+            <!-- WebDAV: only where the host serves it. The setting is a form
+                 control for someone who may change it and a property for
+                 anyone else; the address is there while the volume is served. -->
+            <div x-show="infoDav" id="infoDav">
+              <h6 class="info-head">WebDAV</h6>
+              <div x-show="infoDavCan" class="info-keep">
+                <select id="infoDavSel" class="form-select form-select-sm" aria-label="WebDAV"
+                        :disabled="infoBusy" x-model="infoDavMode" @change="infoDavSave()">
+                  <option value="drive" x-text="infoDavDrive"></option>
+                  <option value="on">On</option>
+                  <option value="off">Off</option>
+                </select>
+              </div>
+              <dl class="info-props" id="infoDavProps">
+                <dt x-show="!infoDavCan">Status</dt>
+                <dd x-show="!infoDavCan" id="infoDavStatus" x-text="infoDav && infoDav.on ? 'On' : 'Off'"></dd>
+                <dt x-show="infoDav && infoDav.on">Address</dt>
+                <dd x-show="infoDav && infoDav.on">
+                  <span x-show="infoDav && infoDav.served">
+                    <span class="mono" id="infoDavUrl" x-text="infoDavUrl"></span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 ms-1"
+                            id="infoDavCopy" @click="infoDavCopy()">Copy</button>
+                  </span>
+                  <span x-show="infoDav && !infoDav.served" id="infoDavPaused">Not served while mounted on the host</span>
+                </dd>
+                <dt x-show="infoDavPin">Password</dt>
+                <dd x-show="infoDavPin">The volume's PIN</dd>
+              </dl>
             </div>
 
             <div x-show="info.encryption !== 'none' && can('volume_settings')">

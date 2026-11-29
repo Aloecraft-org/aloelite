@@ -39,6 +39,7 @@ def _record(vid="v1", name="vol", encrypted=False) -> VolumeRecord:
         mounted=True,
         mountpoint=None,
         frontend=FRONTEND_DIRECT,
+        webdav=True,  # turned on for the volume: unset is off
     )
 
 

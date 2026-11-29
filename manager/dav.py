@@ -15,6 +15,19 @@ mount, no fuse3, and no root -- it works anywhere the manager runs.
 URL space is /dav/<volume-id>/<path>, one DAV collection per volume. The
 volume id (not its name) addresses it, matching every other manager route.
 
+WHICH VOLUMES
+-------------
+The host's switch (--webdav) is the gate, and by itself it serves nothing.
+Under it a drive has a setting and a volume has one (PUT
+/filesystems/<id>/webdav, PUT /volumes/<id>/webdav in manager/api.py): a
+volume's own wins, else its drive's, else off (store.webdav_on). A volume
+WebDAV does not serve is not there: 404, by id and by name, and its name is
+free for another volume.
+
+A volume mounted on the host (FUSE) is not served while it is: 409. A volume
+has one frontend, the host mount is it, and a session opened beside it used
+to rewrite the record so that the store forgot the mount.
+
 LOCKING (CLASS 2)
 -----------------
 OPTIONS answers `DAV: 1, 2`, which is the header the desktop clients gate on:
@@ -114,8 +127,13 @@ from flask import Blueprint, Response, request
 from . import errors as merr
 from .davlock import MAX_TIMEOUT, LockConflict, LockRegistry, parse_if
 from .engine import limits
-from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
-from .engine.store import VolumeRecord, VolumeStore
+from .engine.direct import (
+    FRONTEND_DIRECT,
+    FRONTEND_FUSE,
+    DirectSessionRegistry,
+    drop_unwritten,
+)
+from .engine.store import VolumeRecord, VolumeStore, webdav_on
 from .httprange import Unsatisfiable, byte_range, if_range_holds
 from .httprange import etag as _etag
 from .httprange import etag_matches as _etag_matches
@@ -473,7 +491,9 @@ def create_dav_blueprint(
     users: Users | None = None,
     on_paused: Callable[[str], None] | None = None,
 ) -> Blueprint:
-    """A Flask blueprint serving every volume in `store` over WebDAV.
+    """A Flask blueprint serving the volumes in `store` over WebDAV: each
+    one whose own setting, or else its drive's, turns WebDAV on
+    (store.webdav_on). A volume it does not serve is not there: 404.
 
     Registered by manager.api.create_app only when WebDAV is enabled, so an
     unconfigured manager has no DAV surface at all. `users`, when sign-in is
@@ -561,12 +581,25 @@ def create_dav_blueprint(
 
     def _mark_mounted(rec: VolumeRecord) -> None:
         """Keep the store's view honest so the web UI and GET /volumes agree
-        that this volume is up, exactly as the mount endpoint does."""
-        if not rec.mounted or rec.frontend != FRONTEND_DIRECT:
-            rec.mounted = True
-            rec.mountpoint = None
-            rec.frontend = FRONTEND_DIRECT
-            store.put(rec)
+        that this volume is up, exactly as the mount endpoint does. Asked
+        of the store as it is now, not as this request found it: a record
+        that says the volume was mounted on the host meanwhile is left as
+        it is, because the host mount is then the volume's frontend."""
+        now = store.get(rec.id) or rec
+        if _host_mounted(now):
+            return
+        if not now.mounted or now.frontend != FRONTEND_DIRECT:
+            now.mounted = True
+            now.mountpoint = None
+            now.frontend = FRONTEND_DIRECT
+            store.put(now)
+
+    def _served(rec: VolumeRecord) -> bool:
+        """The settings: the volume's own, else its drive's, else off."""
+        return webdav_on(rec, store.get_fs(rec.fs_id))
+
+    def _host_mounted(rec: VolumeRecord) -> bool:
+        return bool(rec.mounted and rec.frontend == FRONTEND_FUSE)
 
     def _require_volume(vid: str) -> VolumeRecord:
         """Resolve a volume by ID, or failing that by NAME.
@@ -587,11 +620,16 @@ def create_dav_blueprint(
         An ambiguous name is refused by name rather than resolved to whichever
         record happens to sort first: silently mounting the wrong volume is a
         far worse outcome than a 409 that says which ids to choose between.
+
+        Only a volume WebDAV serves is found, by id or by name. One it does
+        not serve is not there (404), and its name is free for another.
         """
         rec = store.get(vid)
         if rec is not None:
+            if not _served(rec):
+                raise DavFault(404, "no such volume")
             return rec
-        matches = [r for r in store.list() if r.name == vid]
+        matches = [r for r in store.list() if r.name == vid and _served(r)]
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
@@ -1356,6 +1394,16 @@ def create_dav_blueprint(
         stack = ExitStack()
         try:
             rec = _require_volume(vid)
+            # A volume has one frontend. Mounted on the host it is read
+            # through that mount, so no session is opened beside it and its
+            # record, which says where it is mounted, is not rewritten. While
+            # sign-in is on a plain volume says so to a user only (401
+            # first). An encrypted one's PIN cannot be checked without a
+            # session, so it answers without one.
+            if _host_mounted(rec):
+                if not rec.encrypted:
+                    _signed_in()
+                raise DavFault(409, "mounted on the host")
             path = _norm_path(rest)
             handler = _HANDLERS.get(request.method)
             if handler is None:

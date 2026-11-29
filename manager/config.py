@@ -253,6 +253,16 @@ SETTINGS: tuple[Setting, ...] = (
         choices=WHO,
     ),
     Setting(
+        "policy.webdav",
+        str,
+        "everyone",
+        "ALOELITE_POLICY_WEBDAV",
+        "Who may turn WebDAV on or off for a drive or a volume, where the "
+        "host serves WebDAV.",
+        runtime=True,
+        choices=WHO,
+    ),
+    Setting(
         "policy.chunk_size_min",
         size,
         4 << 10,

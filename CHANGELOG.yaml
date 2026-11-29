@@ -410,8 +410,39 @@ releases:
         A drive's mount ends with the drive manager and is not restored at
         the next start. When none of a drive's volumes can be mounted, on a
         host without FUSE for one, the drive is not mounted and the request
-        says why.
+        says why. A volume that browsers or WebDAV clients have attached is
+        detached from them before it is mounted, by a drive's mount and by
+        a volume's own, because a volume has one frontend at a time.
+      - |
+        **WebDAV is turned on and off for a drive and for a volume.**
+        On a drive manager that serves WebDAV (`--webdav`), a drive's
+        three-dot menu has "Turn on WebDAV" and "Turn off WebDAV", and a
+        volume's Info card has a WebDAV section: "Same as the drive", "On"
+        or "Off", and the volume's address with a Copy button. A volume's
+        own setting wins, then its drive's, and with neither set the volume
+        is not served. A volume that is not served answers `404` on `/dav`,
+        by id and by name, and its name no longer makes another volume's
+        ambiguous. Over the API the settings are `PUT
+        /filesystems/<id>/webdav` and `PUT /volumes/<id>/webdav` with
+        `{"enabled": true | false | null}`, `GET /filesystems` reports
+        `webdav` for each drive and volume, `policy.webdav`
+        (`ALOELITE_POLICY_WEBDAV`) says who may change them, and the history
+        records `drive.webdav_changed` and `volume.webdav_changed`.
+
+        A volume mounted on the host is not served over WebDAV while it is
+        mounted: `/dav` answers `409`, and the Info card says "Not served
+        while mounted on the host". Whether the host serves WebDAV at all is
+        still decided when the drive manager starts.
     changed:
+      - |
+        **`--webdav` by itself no longer serves every volume.** A drive
+        manager started with `--webdav` (or `ALOELITE_WEBDAV=1`) served
+        every volume on `/dav`. It now serves the volumes WebDAV is turned
+        on for, by their own setting or their drive's, and none until then.
+        After an upgrade a WebDAV client finds no volume (`404`) until
+        WebDAV is turned on for the drive (its menu in the web UI, or `PUT
+        /filesystems/<id>/webdav`) or for the volume (its Info card, or
+        `PUT /volumes/<id>/webdav`). The setting is kept across restarts.
       - |
         **aloelite has a new logo**, in the new Aloecraft family: the
         Aloecraft drop on its blue disc, with an open folder carrying a small drop
@@ -866,6 +897,13 @@ releases:
         with a JSON error that says what is missing, before anything is
         made on the host, and a rollback no longer needs `fusermount3`.
         ([#20](https://github.com/Aloecraft-org/aloelite/issues/20))
+      - |
+        **A WebDAV request no longer makes the drive manager forget a host
+        mount.** A request on `/dav` for a volume mounted on the host (FUSE)
+        was answered from a second, direct attachment, and rewrote the
+        volume's record as attached, with no mountpoint, while the FUSE
+        mount went on serving. Such a request is now refused with `409` and
+        the record is left as it is.
       - |
         **A FUSE mount name stays inside the mount directory.** `POST
         /volumes/<id>/mount` took `mount_name` as a path, so `"../x"` made

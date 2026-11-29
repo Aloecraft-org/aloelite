@@ -436,8 +436,9 @@ kernel module. The WebDAV frontend is a **peer of FUSE**, not a layer on it: it
 consumes the same ops API the browser UI does, so it runs anywhere the manager
 runs, including Windows and macOS hosts where FUSE was never an option.
 
-It is off by default — a second write-capable surface on every volume does not
-appear by accident:
+It is off by default — a second write-capable surface on a volume does not
+appear by accident. The host asks for it at start-up, and it is then turned on
+for a drive (the drive's menu in the web UI) or for one volume (its Info card):
 
 ```bash
 aloelite-web --webdav                  # or ALOELITE_WEBDAV=1
