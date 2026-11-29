@@ -1281,3 +1281,96 @@ when this is ready, the pull request is a draft into #40's branch.
 
 Tests: the routes with the faked supervisor, and real FUSE beside
 manager/engine/test_supervisor_fuse.py. Then the Every-run checks.
+
+Done by 07:49 UTC. 1 to 5 as planned, and 6, the page, since 1 to 5 were
+green at 07:45 UTC.
+
+- Store: FilesystemRecord.mount_name, .mountpoint.
+- Supervisor: mount(..., under=<drive>), mount_drive, unmount_drive;
+  shutdown clears a drive's mount; a volume is never mounted over a
+  drive's directory; an existing directory is taken over only when it is
+  empty and nothing is mounted on it.
+- Start-up recovery: a stale drive mount is cleared, with the empty
+  directories its volumes were mounted on. A directory that holds data
+  is left.
+- API: POST and DELETE /filesystems/<fid>/mount; GET /filesystems carries
+  mount, and a mounted volume's host_path; POST /volumes/<vid>/mount
+  lands under a mounted drive's directory and refuses mount_name and
+  persist there; events drive.mounted, drive.unmounted.
+- The page: "Mount the drive" and "Unmount the drive" in a drive's
+  three-dot menu; the drive's host path under its name in the rail; a
+  volume left out says why in a toast ("vault: PIN required"); the
+  volume's FUSE dialog under a mounted drive shows the drive's path and
+  asks for no name. A mounted volume's line in the rail now shows the
+  host's path (it showed the manager-internal one). ui-spec.yaml
+  drive_mount says so.
+
+Beyond the plan, each because a drive's mount would be wrong without it:
+
+- A volume has one frontend. On main, a browser's attach of a
+  FUSE-mounted volume, and a second FUSE mount under another name, both
+  answered 200, and the record forgot the first mount: after the
+  "unmount" two mounts were still served with no record of them (seen
+  by running those three requests against 3772d81). Both answer 409
+  now. A
+  FUSE mount of an attached volume ends the browsers' sessions once it
+  is up.
+- When none of a drive's volumes can be mounted and at least one failed
+  (a host without FUSE), the directory is removed again and the request
+  answers 500 with the reason. A drive whose volumes only wait for PINs
+  is mounted.
+- A volume's own mount cannot take a mounted drive's name, and a drive
+  cannot take a name a mount holds: 409 "mount name is taken".
+- A volume's directory is its name as one directory name, or its id when
+  another volume of the drive would take, or already holds, the same.
+
+Checked:
+
+- pytest, the whole suite: 911 passed, none skipped (126 s), with FUSE
+  available. The last edit after that run was a double-click guard in
+  admin.js; test_ui_spec.py, test_drive_mount.py and test_api_spec.py
+  were run again after it, and the browser run too.
+- 42 new tests: 33 in manager/test_drive_mount.py (the routes over the
+  real supervisor with the runner faked, one of them through real FUSE),
+  7 in manager/engine/test_supervisor.py, 1 through real FUSE in
+  test_supervisor_fuse.py, 1 in test_ui_spec.py. The 38 that existed
+  before the page part all failed on 3772d81.
+- Real FUSE ran here: this container had neither fusermount3 nor
+  pyfuse3, so I installed fuse3 (apt) and pyfuse3 (pip) for the session.
+  CI's test job installs both.
+- The page in a real browser, by hand: a scratch launcher with real FUSE
+  under a scratch mount directory, 16 checks at 1280 px and at 390 px,
+  no page errors. Screenshots: /mnt/project-files/manager-ui/step6-*.png.
+  Not committed as a check: CI's browser job has no FUSE, and the stock
+  server's mount directory is fixed at /mnt.
+- script/browser_check.py (the one CI runs) against a stock server: ALL
+  PASS.
+- ruff 0.15.8 check and format check, technoproj check,
+  technoproj-changelog check and consistency, technoproj release
+  check-workflow: OK. No Rust file is touched, so cargo was not run.
+- doc/REQUIREMENTS.md says nothing about the drive manager's mounts:
+  this needs no requirement and makes none false. Not edited.
+
+Not built, to say so plainly:
+
+- One FUSE session for a whole drive (my reading above chose a directory).
+- A drive's mount coming back after a restart.
+- From the page: choosing the directory's name, and giving PINs while
+  mounting the drive (an encrypted volume is mounted from its own
+  dialog afterwards). The API takes both (name, pins).
+- A committed browser check for the page part.
+- WebDAV settings in the page, S3 and replication status: later runs.
+
+Found, not changed:
+
+- FUSE mounting, a volume's and now a drive's, is open to everyone who
+  can use the page; no policy.* setting covers it. An encrypted volume
+  mounted on the host is read by every client through the page, as
+  before (the FUSE frontend is not gated by PIN sessions).
+- recover_stale_mounts runs fusermount3 unguarded: on a host without it,
+  a stale FUSE record stops the start with FileNotFoundError.
+- The stock server's mount directory is a constant (/mnt, MANAGER_MNT).
+- doc/volume_manager.md, "Mounting", step 3 still says a thread calls
+  trio.run; false since #37. The file is far past one screen.
+- host_path is built from HOST_MNT_PREFIX (/mnt/aloelite), right only
+  where the container's /mnt is bound there.

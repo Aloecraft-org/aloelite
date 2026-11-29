@@ -115,6 +115,23 @@ volume_states:
     means: mounted at a path on the host, which every client reads through
 
 # ----------------------------------------------------------------------------
+# A drive's mount: one directory on the host, with each of the drive's
+# volumes mounted under it as a subdirectory (POST /filesystems/<fid>/mount).
+# ----------------------------------------------------------------------------
+drive_mount:
+  # One of the two is in a drive's three-dot menu, by whether it is mounted.
+  actions:
+    mount: Mount the drive
+    unmount: Unmount the drive
+  shows: >
+    A mounted drive has its path on the host under its name in the rail, and
+    each volume mounted under it has its own path there and the FUSE badge.
+    A volume left out of the mount says why in a toast, as "<volume>:
+    <reason>"; an encrypted one waits for its PIN. "FUSE mount…" on a volume
+    of a mounted drive takes no name: the dialog shows the drive's path, and
+    the volume goes under it.
+
+# ----------------------------------------------------------------------------
 # Regions. `id` is the element a test or a script may rely on.
 # ----------------------------------------------------------------------------
 regions:

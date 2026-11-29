@@ -38,6 +38,7 @@ Key mappings at runtime:
 ```
 Host: /mnt/aloelite/<volume-id>        ← propagated from manager via rshared
 Manager-internal: /mnt/<volume-id>     ← FUSE mountpoint inside the manager
+Host: /mnt/aloelite/<drive>/<volume>   ← a volume mounted to its drive's mount
 Backing store: /aloelite-root/<id>.sqlite  ← persistent SQLite file (named volume)
 Consumer: /data  (or anything)         ← bind-mounted from host path above
 ```
@@ -208,6 +209,41 @@ Response `200`:
 ```json
 { "id": "...", "mounted": true, "mountpoint": "/mnt/abc123", "ready": true }
 ```
+
+### `POST /filesystems/<id>/mount`
+Mount a drive (one aloelite file): make one directory, and mount each of the
+drive's volumes under it as a subdirectory. The directory is not a FUSE
+session. Each volume is a FUSE mount of its own, in its own process.
+
+Request, both fields optional:
+```json
+{ "name": "photos", "pins": { "<volume id>": "secret" } }
+```
+`name` is the directory's name; the default is the drive's name as one
+directory name. An encrypted volume is mounted when its PIN is in `pins`, or
+afterwards with `POST /volumes/<id>/mount`, which mounts a volume of a mounted
+drive under the drive's directory and nowhere else.
+
+Response `200`:
+```json
+{ "id": "...",
+  "mount": { "name": "photos", "mountpoint": "/mnt/photos",
+             "host_path": "/mnt/aloelite/photos" },
+  "volumes": [
+    { "id": "...", "name": "2024", "mounted": true,
+      "mountpoint": "/mnt/photos/2024",
+      "host_path": "/mnt/aloelite/photos/2024" },
+    { "id": "...", "name": "vault", "mounted": false, "reason": "PIN required" }
+  ] }
+```
+
+Response `409` if the drive is already mounted or the name is taken. The mount
+ends with the manager and is not restored at the next start.
+
+### `DELETE /filesystems/<id>/mount`
+Unmount every volume under the drive's directory, then remove the directory.
+
+Response `204` on success. Response `404` if the drive is not mounted.
 
 ### `GET /volumes/<id>/stat`
 Returns lightweight metadata about the backing SQLite file. Intended as a

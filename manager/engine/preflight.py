@@ -232,7 +232,39 @@ def recover_stale_mounts(store: VolumeStore) -> list[CheckResult]:
         results.append(
             CheckResult(f"pending unmount {mp}", True, False, "drained pending unmount")
         )
+    # A drive's mount is a directory and ends with the drive manager. One
+    # whose volumes are all gone is cleared, with the empty directories the
+    # volumes were mounted on; rmdir leaves anything that still holds data.
+    for fsr in store.list_fs():
+        if not fsr.mountpoint:
+            continue
+        if any(v.mounted for v in store.volumes_of(fsr.id)):
+            continue  # a session outlived the last run and was kept above
+        _remove_drive_dir(fsr.mountpoint)
+        fsr.mount_name = None
+        fsr.mountpoint = None
+        store.put_fs(fsr)
+        results.append(
+            CheckResult(f"stale drive mount {fsr.id}", True, False, "cleared")
+        )
     return results
+
+
+def _remove_drive_dir(path: str) -> None:
+    """rmdir a drive's directory and the empty directories in it."""
+    try:
+        names = os.listdir(path)
+    except OSError:
+        return
+    for name in names:
+        try:
+            os.rmdir(os.path.join(path, name))
+        except OSError:
+            pass
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
 
 
 # --- runner ----------------------------------------------------------------

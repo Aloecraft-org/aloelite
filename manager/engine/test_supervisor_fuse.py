@@ -188,6 +188,34 @@ def test_a_wrong_pin_is_reported_from_the_child(sup):
         s.mount(store.get("vol-enc"), b"wrong-pin")
 
 
+def test_a_drives_volumes_are_subdirectories_of_its_directory(sup):
+    """A drive's mount is a directory. Each volume under it is a FUSE mount
+    and a process of its own, so one going leaves the other serving."""
+    s, store, tmp = sup
+    a = _volume(store, tmp, "a", fs_id="drive")
+    b = _volume(store, tmp, "b", fs_id="drive")
+    drive = s.mount_drive("photos")
+    a.mountpoint = s.mount(a, None, mp_path="a", under="photos")
+    b.mountpoint = s.mount(b, None, mp_path="b", under="photos")
+    assert (a.mountpoint, b.mountpoint) == (f"{drive}/a", f"{drive}/b")
+    assert os.path.ismount(a.mountpoint) and os.path.ismount(b.mountpoint)
+    assert not os.path.ismount(drive)
+
+    assert _run(f"echo A > {drive}/a/f && echo B > {drive}/b/f") == ""
+    assert _run(f"cd {drive} && ls && cat a/f b/f") == "a\nb\nA\nB"
+    assert len(_children_holding(str(tmp / "drive.sqlite"))) == 2
+
+    s.unmount(a)
+    assert not os.path.exists(a.mountpoint)
+    assert _run(f"cat {drive}/b/f") == "B"
+    # the drive's directory stays while a volume is still under it
+    s.unmount_drive(drive)
+    assert _run(f"cat {drive}/b/f") == "B"
+    s.unmount(b)
+    s.unmount_drive(drive)
+    assert not os.path.exists(drive)
+
+
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");

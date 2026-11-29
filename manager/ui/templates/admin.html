@@ -86,6 +86,7 @@
                  border-radius: .375rem; line-height: 1.6; }
     .rail-menu:hover { background: rgba(0,0,0,.08); color: #212529; }
     .rail-extra { padding: 0 .35rem .25rem 1.9rem; }
+    .rail-fs-mount { padding: 0 .35rem .25rem 0; }
     /* pages that are not a volume: AdminLTE's sidebar menu, below the drives */
     .rail-nav { margin-top: 1rem; padding-top: .5rem; border-top: 1px solid #dee2e6; }
     .app-sidebar .rail-nav .nav-link.active { background: var(--bs-primary-bg-subtle);
@@ -373,6 +374,10 @@
           <ul class="dropdown-menu dropdown-menu-end" style="font-size:.85rem;">
             <li><a class="dropdown-item" href="#" @click.prevent="addVolume(f)">Add a volume</a></li>
             <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename the drive</a></li>
+            <li x-show="!f.mount">
+              <a class="dropdown-item" href="#" @click.prevent="mountFs(f)">Mount the drive</a></li>
+            <li x-show="f.mount">
+              <a class="dropdown-item" href="#" @click.prevent="unmountFs(f)">Unmount the drive</a></li>
             <li x-show="can('download_drive')">
               <a class="dropdown-item" href="#" @click.prevent="downloadFs(f)"
                  title="Download the drive as one file — take it with you">Download the drive</a></li>
@@ -383,6 +388,9 @@
           </ul>
         </div>
       </div>
+      <!-- the drive's mount: the directory on the host its volumes are under -->
+      <div x-show="f.mount" class="rail-fs-mount mono"
+           x-text="'&#8594; ' + (f.mount ? f.mount.host_path : '')"></div>
 
       <template x-for="v in f.volumes" :key="v.id">
         <div class="rail-vol" :class="expVol && expVol.id === v.id ? 'active' : ''">
@@ -427,7 +435,7 @@
           </div>
 
           <div class="rail-extra">
-            <div x-show="v.mountpoint" class="mono" x-text="'&#8594; ' + v.mountpoint"></div>
+            <div x-show="v.mountpoint" class="mono" x-text="'&#8594; ' + (v.host_path || v.mountpoint)"></div>
             <!-- .stat-row, not d-flex: see the note in <style> -->
             <div x-show="v._stat" x-cloak class="stat-mini stat-row">
               <span><strong>Size:</strong> <span x-text="v._stat ? fmtBytes(v._stat.size_bytes) : ''"></span></span>
@@ -965,7 +973,11 @@
       </div>
       <div class="modal-body">
         <p class="small text-muted mb-3" x-text="mountTarget?.name"></p>
-        <div class="mb-3">
+        <div x-show="driveMount(mountTarget)" class="mb-3 small">
+          <div class="text-muted">Drive mount</div>
+          <div class="mono" x-text="driveMount(mountTarget)?.host_path"></div>
+        </div>
+        <div x-show="!driveMount(mountTarget)" class="mb-3">
           <label class="form-label small">Mount name <span class="text-muted fw-normal">(optional)</span></label>
           <input type="text" class="form-control form-control-sm" x-model="mountPath"
                 placeholder="volume ID">

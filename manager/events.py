@@ -79,6 +79,8 @@ KINDS: dict[str, Kind] = {
     "drive.renamed": Kind("Drive renamed", "renamed drive {subject} to {drive}"),
     "drive.downloaded": Kind("Drive downloaded", "downloaded drive {drive}"),
     "drive.deleted": Kind("Drive deleted", "deleted drive {drive}"),
+    "drive.mounted": Kind("Drive mounted", "mounted drive {drive} at {subject}"),
+    "drive.unmounted": Kind("Drive unmounted", "unmounted drive {drive}"),
     # volumes
     "volume.created": Kind(
         "Volume created", "created volume {volume} in drive {drive}"
