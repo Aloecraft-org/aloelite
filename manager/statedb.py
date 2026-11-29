@@ -3,8 +3,8 @@
 """
 manager.statedb — the drive manager's own database.
 
-Users, their sessions and the event history live here, in one SQLite file
-beside volumes.json.
+Users, their sessions, the event history and each person's pinned and recent
+items live here, in one SQLite file beside volumes.json.
 Never inside a drive: signing in, or looking at a drive, must not change the
 drive, and a drive that is copied elsewhere must not carry this host's
 accounts with it.
@@ -67,6 +67,19 @@ SCHEMA: dict[str, str] = {
         ) STRICT;
         CREATE INDEX IF NOT EXISTS event_volume ON event (volume, id);
         CREATE INDEX IF NOT EXISTS event_kind ON event (kind, id);
+    """,
+    # manager/shortcuts.py
+    "shortcuts": """
+        CREATE TABLE IF NOT EXISTS shortcut (
+          kind   TEXT NOT NULL,             -- a name in shortcuts.KINDS
+          user   TEXT NOT NULL,             -- '' while sign-in is off
+          volume TEXT NOT NULL,             -- the manager's volume id
+          path   TEXT NOT NULL,             -- inside the volume, from /
+          is_dir INTEGER NOT NULL,
+          at     REAL NOT NULL,             -- unix seconds: pinned, or opened
+          PRIMARY KEY (kind, user, volume, path)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS shortcut_volume ON shortcut (volume);
     """,
 }
 

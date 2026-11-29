@@ -196,7 +196,7 @@ policy:
       while no admin is configured. With `nobody`, an admin is refused too.
     refusal: '403 {"error": "this host lets only admins <do it>"}, or "... lets nobody <do it>"'
     settings:
-      policy.create_drive: POST /volumes without fs_id
+      policy.create_drive: POST /filesystems and POST /volumes without fs_id
       policy.import_drive: POST /filesystems/import
       policy.download_drive: GET /filesystems/<fid>/export and GET /volumes/<vid>/export
       policy.volume_settings: PATCH /volumes/<vid>/info and POST /volumes/<vid>/pin
@@ -219,7 +219,8 @@ policy:
       toward the limit until the volume is pruned. The limit is set when a
       volume is attached, so a change reaches a volume the next time it is.
     policy.chunk_size_min and policy.chunk_size_max: >
-      The chunk sizes POST /volumes may give a new volume, in bytes: 4 KiB
+      The chunk sizes POST /volumes and POST /filesystems may give a new
+      volume, in bytes: 4 KiB
       to 16 MiB unless the host says otherwise, and never more than 512
       MiB. A volume made without choosing gets 1 MiB, or the end of the
       host's range nearest to it. A chunk size is fixed when the volume is
@@ -389,16 +390,18 @@ routes:
 
   - path: /volumes/<vid>
     method: DELETE
-    summary: delete a volume and everything in it; the drive's file goes with its last volume
+    summary: delete a volume and everything in it; its drive stays
     responses:
       204: "deleted; no body"
       404: "no such volume"
       500: "the drive's file is damaged; nothing was deleted"
     note: >
-      Detaches every client and unmounts first. In a drive that keeps other
-      volumes the engine removes this one (delete_volume, forced), so its
-      files stop counting toward the drive's size and its name is free again.
-      There is no undo.
+      Detaches every client and unmounts first. The engine removes the
+      volume from its drive (delete_volume, forced), so its files stop
+      counting toward the drive's size and its name is free again. The
+      drive stays, also when this was its last volume: a drive goes only
+      by DELETE /filesystems/<fid>. The volume's pinned and recent items
+      go with it. There is no undo.
 
   # --- mount lifecycle ------------------------------------------------------
   - path: /volumes/<vid>/mount
@@ -658,6 +661,34 @@ routes:
       for a volume (PUT /volumes/<vid>/webdav says what each means), and
       null for both where the host does not serve WebDAV.
 
+  - path: /filesystems
+    method: POST
+    summary: create a drive, with the volumes it starts with
+    body:
+      display_name: "string, required: the drive's name"
+      volumes: "[{name, encrypted, pin}], optional: as POST /volumes takes each; names differ"
+      chunk_size: "bytes, optional: for every volume made here, as on POST /volumes"
+    responses:
+      201: "{id, display_name, volumes: [{id, name, encrypted, mounted}]}"
+      400: "display_name missing, a volume's name missing or given twice, pin/encrypted disagree, or chunk_size outside the host's range"
+      403: "policy.create_drive does not let the caller create a drive"
+      507: "the drive is full (policy.max_drive_size, or the host's disk)"
+    note: >
+      The volumes are made with the drive, all or none: a drive that could
+      not be made whole leaves no file and no record. `volumes` may be
+      empty, and a drive may hold none.
+
+  - path: /filesystems/<fid>
+    method: DELETE
+    summary: delete a drive, with every volume in it and its file
+    responses:
+      204: "deleted; no body"
+      404: "no such filesystem"
+    note: >
+      Detaches every client of each volume and unmounts first, the drive's
+      own mount included. The history gets a line for each volume and one
+      for the drive. There is no undo.
+
   - path: /filesystems/<fid>
     method: PATCH
     summary: rename a filesystem's display name
@@ -753,6 +784,63 @@ routes:
       uploads hold in memory right now, and the most one may. No secret and
       no access key id is reported. `virtual_host_suffix` null means the
       frontend is addressed path-style only.
+
+  # --- pinned and recent ------------------------------------------------------
+  # A person's own two lists (manager/shortcuts.py), kept in the drive
+  # manager's database and never in a drive. With sign-in off there is one
+  # pair of lists, which every client shares.
+  - path: /shortcuts
+    method: GET
+    summary: the caller's pinned and recent items, newest first
+    responses:
+      200: "{pinned: [Shortcut], recent: [Shortcut]}"
+    note: >
+      Shortcut is {volume, volume_name, drive, drive_name, path, name, type:
+      'file' | 'dir', at: seconds}. The names are looked up on each request.
+      An item is left out when its volume is gone, or is encrypted and not
+      attached by this client: the lists do not say what such a volume
+      holds. A path is not checked against the volume: an item whose file
+      is gone stays until it is opened, deleted or moved through this API.
+
+  - path: /shortcuts/pinned
+    method: PUT
+    summary: pin a file or a folder
+    body:
+      volume: "string, required: a volume's id"
+      path: "string, required: an absolute path in the volume"
+      type: "'file' (default) | 'dir'"
+    responses:
+      200: "{pinned, recent}, as GET /shortcuts"
+      400: "path is not an absolute path"
+      401: "the volume is encrypted and this client is not attached"
+      404: "no such volume"
+      409: "the caller already holds the most pins one may (shortcuts.PINNED_MAX)"
+
+  - path: /shortcuts/pinned
+    method: DELETE
+    summary: unpin it (?volume=, ?path=)
+    responses:
+      200: "{pinned, recent}, as GET /shortcuts; also when nothing was pinned there"
+      400: "path is not an absolute path"
+
+  - path: /shortcuts/recent
+    method: POST
+    summary: a file was opened; it becomes the newest recent item
+    body:
+      volume: "string, required: a volume's id"
+      path: "string, required: an absolute path in the volume"
+      type: "'file' (default) | 'dir'"
+    responses:
+      200: "{pinned, recent}, as GET /shortcuts"
+      400: "path is not an absolute path"
+      401: "the volume is encrypted and this client is not attached"
+      404: "no such volume"
+    note: >
+      The client says what was opened: a download is also how a thumbnail
+      is drawn, so the server cannot tell. A user keeps the newest
+      shortcuts.RECENT_KEPT. DELETE /volumes/<vid>/files drops the items at
+      and under the path for every user, and a move by POST
+      /volumes/<vid>/files/transfer renames them.
 
   # --- service --------------------------------------------------------------
   - path: /health

@@ -553,7 +553,7 @@ def test_a_volume_unmounted_by_itself_leaves_the_drive_mounted(m):
     assert m.listed(fid)["mount"]["name"] == "Work"
 
 
-def test_deleting_the_last_volume_takes_the_drives_directory_with_it(m):
+def test_deleting_the_last_volume_leaves_the_drive_mounted_and_empty(m):
     fid, (notes, plans) = m.drive("Work", "notes", "plans")
     assert m.mount(fid).status_code == 200
 
@@ -561,8 +561,20 @@ def test_deleting_the_last_volume_takes_the_drives_directory_with_it(m):
     assert os.listdir(f"{m.mnt}/Work") == ["plans"]  # the drive is still there
     assert m.c.delete(f"/volumes/{plans}", headers=_H).status_code == 204
 
+    assert os.listdir(f"{m.mnt}/Work") == []
+    assert m.listed(fid)["mount"]["name"] == "Work"
+    assert m.listed(fid)["volumes"] == []
+
+
+def test_deleting_a_drive_takes_its_directory_with_it(m):
+    fid, (notes, plans) = m.drive("Work", "notes", "plans")
+    assert m.mount(fid).status_code == 200
+
+    assert m.c.delete(f"/filesystems/{fid}", headers=_H).status_code == 204
+
     assert not os.path.exists(f"{m.mnt}/Work")
     assert m.c.get("/filesystems").json == []
+    assert m.store.get(notes) is None and m.store.get(plans) is None
 
 
 def test_the_mount_ends_with_the_drive_manager(m):
