@@ -1388,6 +1388,20 @@ into main gives this branch's tree, the one run 229 tested. A base
 change starts no checks, and this note's push does: they are read on
 the pull request into main before it is marked ready.
 
+## 2026-11-29 Logo: V2 instead of V4
+
+Plan: the owner looked at V4 on main (#41) and said "Actually, make it
+v2 on main". Round 5 "V2": the folder open toward the viewer, flap
+tipped less than V4, no page inside, the inside dark slate. Same files
+as #41; one pull request.
+
+Done: the same six files re-rendered from V2 (doc logo and favicon SVG,
+doc PNGs at 768px, manager favicon and 180px apple-touch icon). The
+changelog's "an open folder" still holds, so it is unchanged.
+
+Checked: doc/aloelite.png matches a fresh render of the round 5 V2 SVG
+(0 pixels differ); test_web_files.
+
 ## 2026-11-29 a conflict-free pull request flow
 
 Plan: the owner asked for a flow where one merge stops sending every other
@@ -1408,7 +1422,7 @@ Done:
   on `dev` (technoproj ci check), and nothing releases from it.
 - `.github/rulesets/dev.json`: the ruleset the owner imports for `dev`,
   with the nine CI/CD jobs required and a merge queue.
-- `dev` created from main at d58bbdb.
+- `dev` created from main at 2ac9308 (after #42 merged).
 
 Found, not changed: release.yml's concurrency never cancels, which
 technoproj ci check (on technoproj main, not v0.4.1) reports.
