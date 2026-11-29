@@ -75,10 +75,13 @@ presented PIN to the engine mount token that proving it produced, so the KDF
 runs once per credential per manager lifetime and every later request is a
 dict lookup plus an hmac compare. The PIN itself is never stored.
 
-An UNENCRYPTED volume needs no credential, mirroring the JSON API (where a
-plain volume's content routes are open once unlocked). WebDAV is exactly the
-feature that tempts people to bind past loopback, so the mitigation is that
-the whole frontend is opt-in and the bind address still defaults to 127.0.0.1.
+An UNENCRYPTED volume needs no credential while sign-in is off, mirroring
+the JSON API. Once sign-in is on (manager/users.py) it needs a drive manager
+username and password, the same pair the page's sign-in form takes:
+`Users.check_basic` remembers a correct pair for a few minutes so one
+listing is not dozens of scrypt checks, and counts failures apart from the
+page's, so a client retrying a stale saved password pauses only WebDAV for
+that name. An encrypted volume is unchanged: the PIN is its credential.
 
 XML
 ---
@@ -113,6 +116,7 @@ import threading
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import formatdate
+from typing import Callable
 from urllib.parse import quote, unquote, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
@@ -133,6 +137,7 @@ from .httprange import Unsatisfiable, byte_range, if_range_holds
 from .httprange import etag as _etag
 from .httprange import etag_matches as _etag_matches
 from .httprange import parse_etag_list as _parse_etag_list
+from .users import BadCredentials, Throttled, Users
 
 DAV_NS = "DAV:"
 
@@ -482,13 +487,17 @@ def create_dav_blueprint(
     *,
     url_prefix: str = "/dav",
     realm: str = "aloelite",
+    users: Users | None = None,
+    on_paused: Callable[[str], None] | None = None,
 ) -> Blueprint:
     """A Flask blueprint serving the volumes in `store` over WebDAV: each
     one whose own setting, or else its drive's, does not turn WebDAV off
     (store.webdav_on). A volume it does not serve is not there: 404.
 
     Registered by manager.api.create_app only when WebDAV is enabled, so an
-    unconfigured manager has no DAV surface at all.
+    unconfigured manager has no DAV surface at all. `users`, when sign-in is
+    on, is who may reach an unencrypted volume; `on_paused(name)` is told
+    when failed WebDAV sign-ins pause a username.
     """
     bp = Blueprint("dav", __name__)
     pins = _PinCache()
@@ -513,6 +522,7 @@ def create_dav_blueprint(
         Windows at the URL, type the PIN, and the volume comes up.
         """
         if not rec.encrypted:
+            _signed_in()
             if not registry.is_unlocked(rec.id):
                 try:
                     registry.unlock(rec, None, store.sqlite_path_of(rec))
@@ -547,6 +557,26 @@ def create_dav_blueprint(
         pins.put(rec.id, pin, token)
         _mark_mounted(rec)
         return token
+
+    def _signed_in() -> None:
+        """While sign-in is on, the request's Basic pair must be a drive
+        manager user's."""
+        if users is None or not users.enabled:
+            return
+        auth = request.authorization
+        if auth is None or auth.password is None:
+            raise DavFault(401, "sign in required")
+        try:
+            users.check_basic(auth.username, auth.password)
+        except Throttled as e:
+            headers = (
+                {} if e.retry_after is None else {"Retry-After": str(e.retry_after)}
+            )
+            raise DavFault(429, str(e), headers=headers) from e
+        except BadCredentials as e:
+            if e.paused and on_paused is not None:
+                on_paused(e.paused)
+            raise DavFault(401, str(e)) from e
 
     def _mark_mounted(rec: VolumeRecord) -> None:
         """Keep the store's view honest so the web UI and GET /volumes agree

@@ -110,14 +110,17 @@ users:
     ambient. Without it the answer is 403.
   not_covered: >
     The WebDAV and S3 frontends authenticate each request with their own
-    credentials (the volume PIN, a SigV4 key) and do not read the session
-    cookie: their clients cannot hold one.
+    credentials (a drive manager username and password or the volume PIN,
+    a SigV4 key) and do not read the session cookie: their clients cannot
+    hold one.
   principal: >
     A direct attach made while signed in passes the username to the engine
     as the mount's principal, and GET /volumes/<vid>/mounts reports it.
   throttle: >
-    Five failed sign-ins in a row for one username pause that username for
-    60 seconds: 429 with Retry-After.
+    signin.lockout_attempts failed sign-ins in a row for one username (5;
+    -1 never) pause that username for signin.lockout_seconds (60; -1 until
+    restart or a new password): 429, with Retry-After unless the pause has
+    no end. The page and WebDAV count separately.
 
 # ----------------------------------------------------------------------------
 # Events

@@ -893,6 +893,22 @@ host path the manifest grants.
   the daemon now waits for its FUSE session to end instead of
   scanning the mount table. (#15)
 
+### Security
+
+- **WebDAV asks for a drive manager user once sign-in is on.** An
+  unencrypted volume was served on `/dav/<id>` with no credential
+  even when the drive manager required sign-in, so anyone who could
+  reach the port could read and write it. It now takes a drive
+  manager username and password over Basic. An encrypted volume
+  still takes its PIN. A WebDAV client that relied on no credential
+  has to be given one.
+- **The sign-in lockout is two settings.** `signin.lockout_attempts`
+  (default 5) and `signin.lockout_seconds` (default 60), where -1
+  means never pause and a pause with no end, which a restart or a
+  new password set by an admin ends. The page and WebDAV keep
+  separate counts, so a client retrying a stale saved password does
+  not lock its user out of the page.
+
 ### Known issues
 
 - **PostgreSQL on the Python FUSE daemon does not finish loading

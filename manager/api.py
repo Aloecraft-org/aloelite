@@ -272,7 +272,15 @@ def create_app(
     config = config or load_config()
     check_config(config)  # ConfigError: a setting this start cannot honour
     state = state or open_state(":memory:")
-    users = Users(state, admin=config.admin, session_days=config.get("session.days"))
+    users = Users(
+        state,
+        admin=config.admin,
+        session_days=config.get("session.days"),
+        lockout=lambda: (
+            config.get("signin.lockout_attempts"),
+            config.get("signin.lockout_seconds"),
+        ),
+    )
     app.config["USERS"] = users
     app.config["STATE"] = state
     app.config["CONFIG"] = config
@@ -1995,7 +2003,8 @@ def create_app(
             token, user = users.sign_in(body.get("username"), body.get("password"))
         except Throttled as e:
             resp = jsonify(error=str(e))
-            resp.headers["Retry-After"] = str(e.retry_after)
+            if e.retry_after is not None:
+                resp.headers["Retry-After"] = str(e.retry_after)
             return resp, 429
         except BadCredentials as e:
             if e.paused:
@@ -2198,7 +2207,13 @@ def create_app(
         from .dav import create_dav_blueprint
 
         app.register_blueprint(
-            create_dav_blueprint(store, registry, url_prefix=DAV_PREFIX)
+            create_dav_blueprint(
+                store,
+                registry,
+                url_prefix=DAV_PREFIX,
+                users=users,
+                on_paused=lambda name: _note("user.sign_in_paused", subject=name),
+            )
         )
 
     # -- S3 (opt-in) --------------------------------------------------------

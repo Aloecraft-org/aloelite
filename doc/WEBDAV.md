@@ -87,7 +87,11 @@ would lock out every real DAV client — none of them can send a custom header.
 | Volume | Credential |
 |---|---|
 | Encrypted | Basic password **is the PIN**. Username is ignored. |
-| Plain | None, mirroring the JSON API's content routes. |
+| Plain, sign-in on | A drive manager username and password. |
+| Plain, sign-in off | None, mirroring the JSON API's content routes. |
+
+Failed WebDAV sign-ins count apart from the page's, under the same
+`signin.lockout_attempts` and `signin.lockout_seconds` settings.
 
 Proving the PIN also *unlocks* the volume, exactly as `POST /volumes/<id>/mount`
 does for a browser: point a client at the URL, type the PIN, and the volume
