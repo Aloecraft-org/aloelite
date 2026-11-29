@@ -823,3 +823,25 @@ radius is conflicting"): a table's cells painted a square white
 background over the card's rounded corners. Tables in a card now have a
 transparent background, and their corner cells take the card's inner
 radius. Checked: browser_check and ui_check, and a retake.
+
+## 2026-11-29 New aloelite logo
+
+Plan: the owner picked a logo in the project thread (round 4, "O2":
+the Aloecraft disc, leaf and drop unmoved, with a white folder glyph
+carrying a small blue drop centered in front). Replace it everywhere on
+main that shows the logo or an icon, in one pull request. Branch
+claude/project-thread-41u546 (session-assigned).
+
+Done: doc/aloelite.svg and doc/favicon.svg are the new SVG; doc/aloelite.png
+and doc/icon.png are 768px renders (every doc header and the README load
+doc/aloelite.png by URL, so no Markdown changed, and doc/REQUIREMENTS.md
+is untouched). The Drive Manager gains static/favicon.svg and a 180px
+apple-touch-icon.png, links both, and shows the logo as its sidebar and
+signed-out brand instead of the cylinder glyph. `make docgen` copies
+doc/favicon.svg into .html_doc, which the generated pages already linked
+as /favicon.svg. The candidate sheets and the generator scripts are in the
+project's shared files (logo/), not in the repo.
+
+Checked: test_web_files and test_ui_spec (54 passed), pinned ruff on the
+test file, technoproj check, changelog generate/check/consistency, and a
+screenshot of the manager header with the new brand.
