@@ -1737,3 +1737,19 @@ Checks: pytest, ruff 0.15.8, technoproj check, technoproj-changelog check
 and consistency, technoproj release check-workflow, script/browser_check.py
 and script/webdav_check.py as CI runs them, script/users_check.py and
 script/s3_check.py against their own hosts. No Rust file changed.
+
+## 2026-11-29 Logo: big folder, green drop in front (B3)
+
+Plan: the owner asked for the logo on main (V2) with the folder big and
+the green Aloecraft drop moved from behind the folder onto its front,
+replacing the small blue drop; he picked round 6 "B3" (folder about
+1.75x, vertically centred on the disc, larger drop) and said "put that
+in". First logo change under the dev flow (.claude/rules/integration.md):
+branch from dev, pull request into dev.
+
+Done: the same six files as #42 re-rendered from B3 (doc logo and
+favicon SVG, doc PNGs at 768px, manager favicon and 180px apple-touch
+icon). The 0.5.0 changelog bullet describes the new mark; regenerated.
+
+Checked: doc/aloelite.png matches a fresh render of the B3 SVG (0 pixels
+differ); changelog generate, check and consistency; test_web_files.
