@@ -1004,6 +1004,8 @@ requests were open. #34 does not touch it and merged while this was
 being fixed, so main is merged in a second time (changelog.json again;
 this entry now follows main's two, where an append belongs). The new
 check passes on that page too, and the old one still fails on it with
-the save held back. That thread is told about the check, and about
-what was seen on the page and left alone: closing the editor while its
-save is still on the way asks "Discard changes?".
+the save held back. That thread ended when #34 merged, so there is
+nobody to tell; the page files are free again. Seen on the page and not
+changed here, since it is no part of deleting a volume: closing the
+editor while its save is still on the way asks "Discard changes?". It
+is in the pull request under "Found, not fixed".
