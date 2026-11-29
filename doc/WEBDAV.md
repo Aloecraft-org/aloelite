@@ -49,6 +49,21 @@ The URL space is `/dav/<volume-id>/<path>`, one DAV collection per volume,
 addressed by volume id like every other manager route. `GET /volumes` lists the
 ids.
 
+### Which volumes
+
+A drive and a volume each have a WebDAV setting: on, off, or unset. A volume's
+own setting wins, then its drive's, and with neither set the volume is served.
+In the drive manager's page a drive's setting is in the drive's menu and a
+volume's is on its Info card, beside the volume's address. Over the API they
+are `PUT /filesystems/<id>/webdav` and `PUT /volumes/<id>/webdav`, described in
+[volume_manager.md](/doc/volume_manager.md). The `policy.webdav` setting says
+who may change them.
+
+| Volume | Answer on `/dav` |
+|---|---|
+| Off, by its own setting or its drive's | `404`, as for a volume that does not exist |
+| Mounted on the host (FUSE) | `409` until it is unmounted: a volume has one frontend at a time |
+
 ```bash
 # Linux
 sudo mount -t davfs http://127.0.0.1:8080/dav/<vid> /mnt/vault

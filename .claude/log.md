@@ -1473,3 +1473,75 @@ Steps:
 Not in this run: S3 and replication status (the next run of step 6), a
 host-wide switch in the page, WebDAV and a host mount on one volume at the
 same time.
+
+Done by 17:56 UTC, steps 1 to 5 as planned:
+- Store: `webdav` on both records, and `webdav_on(volume, drive)` in
+  manager/engine/store.py for what is in force.
+- dav.py: `_require_volume` answers 404 for a volume not in force, by id
+  and by name, and resolves a name among served volumes only. `_dispatch`
+  answers 409 "mounted on the host" before any session is opened, and
+  `_mark_mounted` does not write over a host mount's record.
+  `_session_token` is untouched: pull request #49 (another thread, sign-in
+  for a plain volume on /dav) edits it.
+- API: the two PUT routes ({"enabled": true | false | null}), `webdav` on
+  GET /filesystems for each drive and volume (null on a host that does not
+  serve WebDAV), `policy.webdav`, the kinds `drive.webdav_changed` and
+  `volume.webdav_changed`. A volume's route is gated like its other
+  settings: 401 for an encrypted volume the caller has not attached.
+- Page: "Turn off WebDAV" and "Turn on WebDAV" in a drive's menu; on a
+  volume's Info card a WebDAV section with "Same as the drive (On|Off)",
+  "On", "Off", the address with Copy, "Not served while mounted on the
+  host", and "Password: The volume's PIN" for an encrypted volume.
+- script/webdav_check.py, and CI's browser job starts its manager with
+  ALOELITE_WEBDAV=1 and runs it after browser_check.py. doc/WEBDAV.md
+  ("Which volumes"), doc/volume_manager.md (the two routes), CHANGELOG.yaml.
+
+Beyond the plan, found by the page against real FUSE: #43 (my own work)
+mounted a drive's volume first and ended its browser sessions after. The
+engine refuses a mount under an attached volume (`MountConflict: an rw
+mount already covers this subtree`), so on a real host "Mount the drive"
+answered 500 for a drive with an attached volume, and #43's test passed
+only because the faked runner did not refuse. Now `_fuse_mount` in api.py
+checks the PIN and the name, ends the sessions, then mounts, for a drive's
+mount and a volume's own. A mount that then fails leaves the volume
+detached. The faked runner in test_drive_mount.py now refuses what the
+engine refuses: with it, #43's own test fails on dev and passes here.
+
+Checked:
+- pytest: 935 passed (115 s), after the last code change except one line
+  ruff format rejoined in api.py; the four manager modules that cover it
+  passed again after that (99). manager/test_webdav_settings.py is new (15
+  tests, one through real FUSE, all failing before the change).
+- ruff 0.15.8 check and format --check, technoproj check,
+  technoproj-changelog check and consistency, technoproj release
+  check-workflow: all pass.
+- script/browser_check.py, then script/webdav_check.py, against one stock
+  manager started as CI starts it: both pass (26 checks in the new one, a
+  WebDAV client that is not the browser, 1280 px and 390 px).
+- The same page against a manager with real FUSE mounts under a scratch
+  directory (a scratch script, 32 checks): the card says "Not served while
+  mounted on the host", the client gets 409, the mount stays the volume's,
+  and it is served again after "Unmount the drive".
+
+Not built, to say so plainly:
+- No switch in the page for the host. Whether a host serves WebDAV is
+  still decided at start-up.
+- A volume cannot be served over WebDAV and mounted on the host at once.
+- The drive's setting shows only as its menu action and on each volume's
+  card. The rail has no WebDAV mark.
+- The address on the card is by id. The by-name address is not shown.
+- CI's browser job has no FUSE, so the 409 is covered by pytest only.
+- S3 and replication status: the next run of step 6.
+
+Found, not changed:
+- A plain volume is served on /dav without a credential, sign-in on or
+  off. #49 changes that, and issue #50 asks for the Info card to name the
+  sign-in as the WebDAV password. This run's card names no password for a
+  plain volume.
+- `policy.webdav` defaults to everyone, like `policy.volume_settings`.
+- Turning WebDAV off for a volume does not end the sessions WebDAV
+  clients opened on it. The 404 comes before any session is used (checked
+  in the browser run). That such a session then stays in the registry
+  until the manager stops is read from the code, not tested.
+- doc/WEBDAV.md says a volume is addressed by id only. dav.py also takes a
+  unique name.

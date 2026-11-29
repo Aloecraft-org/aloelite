@@ -1292,9 +1292,7 @@ def create_app(
         rec.webdav = enabled
         store.put(rec)
         if enabled is not was:
-            _note(
-                "volume.webdav_changed", rec=rec, subject=_WEBDAV_SET_VOLUME[enabled]
-            )
+            _note("volume.webdav_changed", rec=rec, subject=_WEBDAV_SET_VOLUME[enabled])
         return jsonify(id=vid, webdav=_volume_webdav(rec)), 200
 
     @app.post("/volumes/<vid>/prune")
