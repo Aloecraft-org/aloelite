@@ -35,8 +35,10 @@
        Below 768px (sidebar-expand-md) the rail is AdminLTE's drawer,
        opened from the header, and open by itself while no volume is. */
     .app-wrapper { height: 100vh; height: 100dvh; min-height: 0; }
+    /* the header is as tall as the sidebar's brand (AdminLTE's 3.5rem),
+       so their bottom borders meet in one line */
     .app-header { gap: .75rem; padding: .5rem 1rem; flex-wrap: nowrap;
-                  justify-content: flex-start; }
+                  justify-content: flex-start; height: 3.5rem; }
     .app-top-brand { display: flex; align-items: center; gap: .5rem; font-weight: 600; }
     .app-sidebar { --lte-sidebar-width: 17rem; border-right: 1px solid var(--bs-border-color); }
     .app-sidebar .sidebar-brand { justify-content: flex-start; padding: 0 1rem; }
@@ -84,7 +86,8 @@
     .rail-extra { padding: 0 .35rem .25rem 1.9rem; }
     /* pages that are not a volume: AdminLTE's sidebar menu, below the drives */
     .rail-nav { margin-top: 1rem; padding-top: .5rem; border-top: 1px solid #dee2e6; }
-    .rail-nav .nav-link.active { background: var(--bs-primary-bg-subtle); font-weight: 600; }
+    .app-sidebar .rail-nav .nav-link.active { background: var(--bs-primary-bg-subtle);
+                                         color: inherit; font-weight: 600; }
 
     .mono { font-family: monospace; font-size: .78rem; color: #6c757d; word-break: break-all; }
     .log-box { background: #212529; color: #adb5bd; font-family: monospace; font-size: .72rem;
@@ -131,6 +134,21 @@
                  border-radius: .375rem; background: #f1f3f5; }
     .exp-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
     .attach-pane { max-width: 20rem; margin: 12vh auto 0; text-align: center; }
+    /* AdminLTE cards: the listing, the users and events tables. A table
+       in a card starts at the card's edge, so its first and last columns
+       get the card's own padding. */
+    .card .table > :not(caption) > * > :first-child { padding-left: .75rem; }
+    .card .table > :not(caption) > * > :last-child { padding-right: .75rem; }
+    .card .table > :last-child > tr:last-child > * { border-bottom: 0; }
+    /* A table's cells paint their own square background, which covered the
+       card's rounded corners. The table lets the card's white through, and
+       its corner cells take the card's radius for a hover or a selection. */
+    .card .table { --bs-table-bg: transparent; }
+    .card .table > :first-child > tr:first-child > :first-child { border-top-left-radius: var(--bs-card-inner-border-radius); }
+    .card .table > :first-child > tr:first-child > :last-child { border-top-right-radius: var(--bs-card-inner-border-radius); }
+    .card .table > :last-child > tr:last-child > :first-child { border-bottom-left-radius: var(--bs-card-inner-border-radius); }
+    .card .table > :last-child > tr:last-child > :last-child { border-bottom-right-radius: var(--bs-card-inner-border-radius); }
+    .exp-card .exp-grid { padding: .75rem; }
     #signInPane { padding: 0 1rem; }
     /* a page that is not the explorer: users, events */
     .app-page { max-width: 60rem; }
@@ -470,6 +488,7 @@
 
 <!-- signed out: nothing of the drives is shown until someone signs in -->
 <div id="signInPane" class="attach-pane" x-show="needSignIn" x-cloak>
+ <div class="card"><div class="card-body">
   <div class="fs-1 mb-2" aria-hidden="true">&#128100;</div>
   <h6 class="mb-3">Sign in to the Drive Manager</h6>
   <form @submit.prevent="signIn()">
@@ -482,6 +501,7 @@
       <span x-text="siBusy ? 'Signing in…' : 'Sign in'"></span>
     </button>
   </form>
+ </div></div>
 </div>
 
 <div class="mgr-body" x-show="!needSignIn">
@@ -515,6 +535,7 @@
   <!-- an encrypted volume this browser has not attached: the PIN is asked
        for where the files will be -->
   <div id="attachPane" class="attach-pane" x-show="page === 'files' && expVol && expNeedPin" x-cloak>
+   <div class="card"><div class="card-body">
     <div class="fs-1 mb-2">&#128274;</div>
     <h6 class="mb-3">Attach <span x-text="expVol?.name"></span></h6>
     <input type="password" class="form-control mb-2" x-model="attachPin"
@@ -526,6 +547,7 @@
       <span x-text="attaching ? 'Attaching…' : 'Attach'"></span>
     </button>
     <div class="form-text mt-2">Encrypted. The PIN is never stored.</div>
+   </div></div>
   </div>
 
   <!-- the explorer -->
@@ -572,10 +594,12 @@
 
     <div x-show="expErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="expErr"></div>
 
+    <!-- The listing is an AdminLTE card. -->
+    <div class="card exp-card"><div class="card-body p-0">
     <!-- list view. x-if, not x-show, for both views: a hidden grid would
          still fetch every thumbnail. -->
     <template x-if="expView === 'list'">
-    <table class="table table-sm table-hover align-middle mb-0 bg-white"
+    <table class="table table-sm table-hover align-middle mb-0"
            style="font-size:.9rem;">
       <thead>
         <tr>
@@ -687,6 +711,7 @@
            x-text="expQuery ? 'No matches for “' + expQuery + '”' : 'Empty folder'"></div>
     </div>
     </template>
+    </div></div><!-- /.exp-card -->
   </section>
 
   <!-- ===================== users (admins only) ========================== -->
@@ -697,7 +722,8 @@
     </div>
     <p class="text-muted small">Every user can use every drive. Each browser asks for an encrypted volume's PIN.</p>
     <div x-show="usersErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="usersErr"></div>
-    <table class="table table-sm align-middle bg-white">
+    <div class="card mb-3"><div class="card-body p-0">
+    <table class="table table-sm align-middle mb-0">
       <thead><tr><th>Name</th><th>Role</th><th class="d-none d-md-table-cell">Added</th><th></th></tr></thead>
       <tbody>
         <template x-for="u in users" :key="u.name">
@@ -728,8 +754,10 @@
         </template>
       </tbody>
     </table>
-    <form class="row g-2 align-items-end" style="max-width:38rem;" @submit.prevent="userAdd()">
-      <div class="col-12"><h6 class="mb-0 mt-2">Add user</h6></div>
+    </div></div>
+    <form class="card" style="max-width:38rem;" @submit.prevent="userAdd()">
+      <div class="card-header"><h6 class="card-title mb-0">Add user</h6></div>
+      <div class="card-body row g-2 align-items-end mx-0">
       <div class="col-sm">
         <label class="form-label small mb-1" for="nuName">Username</label>
         <input id="nuName" class="form-control form-control-sm" x-model="nuName"
@@ -748,6 +776,7 @@
       </div>
       <div class="col-auto">
         <button class="btn btn-sm btn-primary" :disabled="usersBusy || !nuName || nuPass.length < 8">Add</button>
+      </div>
       </div>
     </form>
   </section>
@@ -782,7 +811,8 @@
       </select>
     </div>
     <div x-show="evErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="evErr"></div>
-    <table class="table table-sm align-middle bg-white" x-show="events.length">
+    <div class="card mb-3" x-show="events.length"><div class="card-body p-0">
+    <table class="table table-sm align-middle mb-0">
       <!-- On a phone the Who column folds into What, so a row reads as a
            sentence and the phrase keeps the width. -->
       <thead><tr><th>When</th><th class="not-phone" x-show="usersOn">Who</th><th>What</th></tr></thead>
@@ -797,6 +827,7 @@
         </template>
       </tbody>
     </table>
+    </div></div>
     <div id="evEmpty" x-show="!events.length && !evBusy && !evErr" x-cloak class="text-muted py-3"
          x-text="evKind || evVolume ? 'No matching events' : 'No events'"></div>
     <div class="ev-pager" x-show="evTrail.length || evNext" x-cloak>
