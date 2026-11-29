@@ -903,6 +903,42 @@ AdminLTE port is pull requests #33 and #34 from another thread; they
 and #35 share CHANGELOG.yaml, README.md and this log, so whichever
 merges later needs main merged into it.
 
+Added 01:22 UTC, after #35 was opened. Pull request #33 (the AdminLTE
+shell) merged at 00:44 and conflicted with #35 in this log and in
+changelog.json. Main is merged into the branch: both log entries kept,
+the changelog files regenerated, pytest 829 passed on the merged tree.
+
+manager-browser failed once on d029398 and passed when the same job was
+run again on the same commit. Cause: `new_file` in
+script/browser_check.py paused 600 ms after Save and then closed the
+editor. A save that has not landed by then (or one that failed) leaves
+unsaved edits, the page asks "Discard changes?", and the editor stays
+open, so the check timed out waiting for it to close. Reproduced with a
+server that holds browser B's upload back 0.9 s (a wrapper in the
+scratchpad, not in the repo): the check as it was fails with the same
+error every time, and the new one passes 4 runs of 4. With every upload
+refused the new check prints the editor's error and fails A3 and B3,
+where the old one died on the same timeout.
+
+The check now waits for the title's "unsaved" to go, or for the
+editor's error, up to OUTCOME_MS, and `listed_files` waits for the name
+its caller looks for. My first attempt waited for a disabled Save
+button and was wrong: the button is disabled while it still reads
+"Save" for about 3 ms at the start of every save (the page's x-show
+runs a moment after its x-bind), and that wait returned early 6 times
+in 10. Measured before it went in; the "unsaved" wait read 20 held-back
+saves of 20 correctly.
+
+Not known: what held that one save back on the runner. The job keeps no
+server log for that step. Here a save takes about 60 ms in the browser,
+on main and on the branch alike, and the diff has nothing on the upload
+path.
+
+script/browser_check.py is the AdminLTE thread's while #34 is open; #34
+does not touch it, and that thread was told. Seen on the page and left
+alone, since the page files are that thread's: closing the editor while
+its save is still on the way asks "Discard changes?".
+
 ## 2026-11-29 AdminLTE port, run 1: the shell
 
 Plan (thread "Port drive manager to AdminLTE", started 00:15 UTC on the
