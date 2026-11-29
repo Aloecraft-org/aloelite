@@ -6,6 +6,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Aloelite Drive Manager</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
   <!-- Vendored (manager/static): the manager must be fully self-contained.
        CDN references would leak page loads off a private deployment and
        break the UI where the VPN'd client has no other egress. -->
@@ -248,11 +250,7 @@
           aria-label="Drives and volumes" x-show="!needSignIn">&#9776;</button>
   <!-- the brand is in the sidebar; signed out there is no sidebar -->
   <span class="app-top-brand" x-show="needSignIn" x-cloak>
-    <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6"
-         viewBox="0 0 24 24" aria-hidden="true">
-      <ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/>
-      <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/>
-    </svg>
+    <img src="{{ url_for('static', filename='favicon.svg') }}" width="24" height="24" alt="">
     <span>Drive Manager</span>
   </span>
   <!-- Utility bar: one input, and a mode picked from the button on its
@@ -314,11 +312,7 @@
        x-show="!needSignIn">
   <div class="sidebar-brand">
     <a class="brand-link" href="#/">
-      <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6"
-           viewBox="0 0 24 24" aria-hidden="true">
-        <ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/>
-        <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/>
-      </svg>
+      <img src="{{ url_for('static', filename='favicon.svg') }}" width="24" height="24" alt="">
       <span class="brand-text">Drive Manager</span>
     </a>
   </div>

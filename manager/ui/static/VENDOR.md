@@ -27,7 +27,8 @@ thing to check before adding another.
 | `signature_pad.js` | [signature_pad](https://github.com/szimek/signature_pad) | 5.1.4 | MIT | 16,703 |
 
 `admin.js` is ours, not vendored — it is the Alpine component behind
-`templates/admin.html`.
+`templates/admin.html`. `favicon.svg` and `apple-touch-icon.png` are ours
+too: the aloelite logo, `doc/aloelite.svg`.
 
 ## Provenance
 

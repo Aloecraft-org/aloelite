@@ -441,6 +441,10 @@ def test_admin_page_is_self_contained(client):
         assert f"/static/{asset}" in body
         a = client.get(f"/static/{asset}")
         assert a.status_code == 200 and len(a.data) > 10_000
+    # the logo: small, so outside the size check above
+    for asset in ("favicon.svg", "apple-touch-icon.png"):
+        assert f"/static/{asset}" in body
+        assert client.get(f"/static/{asset}").status_code == 200
 
 
 # -- inline preview content types -------------------------------------------
