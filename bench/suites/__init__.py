@@ -46,12 +46,14 @@ SUITES: dict[str, str] = {
     "cli": "bench.suites.rust:cli",
     "interop": "bench.suites.rust:interop",
     "postgres": "bench.suites.apps:postgres",
+    "sqlite": "bench.suites.sqlitedb:sqlite",
 }
 
 # What CI runs, and in what order. `core` is the set that fits a runner
 # comfortably; `deep` adds the ones that want minutes and disk; `external`
 # needs gocryptfs/restic installed and is opt-in everywhere. `apps` runs real
-# programs (PostgreSQL) on a mount and skips when they are not installed.
+# programs (PostgreSQL, SQLite) on a mount; a program that is not installed
+# is skipped.
 GROUPS: dict[str, tuple[str, ...]] = {
     "core": ("throughput", "smallfile", "random", "append", "space", "dedup"),
     "deep": (
@@ -69,7 +71,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "cli",
         "interop",
     ),
-    "apps": ("postgres",),
+    "apps": ("postgres", "sqlite"),
     "external": ("external",),
 }
 GROUPS["all"] = GROUPS["core"] + GROUPS["deep"] + GROUPS["apps"] + GROUPS["external"]

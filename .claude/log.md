@@ -1845,3 +1845,40 @@ Not done, and why:
 Checks: cargo fmt, clippy, cargo test -p aloelite-fuse; pytest
 tests/test_posix_surface.py with pyfuse3; technoproj check,
 technoproj-changelog check and consistency.
+
+## 2026-11-29 Benchmarks: a SQLite database on a mount
+
+Plan: the owner asked whether the WAL numbers in #58 had benchmarks.
+They did not (a one-off probe). He picked "Add a SQLite suite" on the
+card. One suite beside `postgres`, its own pull request into dev after
+#58, since #58 was already reviewed and queued.
+
+Done: `bench/suites/sqlitedb.py:sqlite`, in the `apps` group. Writer
+processes commit one row at a time while reader processes count rows,
+WAL and rollback journal (TRUNCATE), synchronous=FULL, ext4 baseline,
+both daemons, one mount per cell. Rows: commit tps with latencies, read
+qps with a `backwards` count, integrity, host bytes per database byte
+and per commit. Chunk size comes from $ALOELITE_BENCH_FUSE_ARGS as it
+does for `postgres`. Scale keys in harness.SCALES, section and columns
+in report.py, and a section in doc/BENCHMARKS.md.
+
+Measured (smoke, one run per column, 4-vCPU x86_64 cloud box, sqlite
+3.53.1): WAL tps rust-fuse 218 / 778 / 837 at 1M / 64K / 16K, fuse
+116 / 347 / 356, ext4 2,933. Rollback rust-fuse 189 / 190 / 203, fuse
+113 / 113 / 135, ext4 880. Every cell integrity ok, no reader went
+backwards. A second 1M run after merging dev: 215 and 109.
+
+Not done, and why:
+- `--retention 1 --prune-every 5` was tried at 64K and 16K and changed
+  nothing for WAL: a smoke run ends before a prune lands. Not written up
+  as a result.
+- The WAL read rate differs 15 to 50x between the daemons (rust-fuse
+  about 400,000 queries/s, fuse 8,000 to 30,000). Not investigated.
+- Slowest single commit was 1.5 to 5 s on a mount and 0.2 to 0.6 s on
+  ext4, at p99 under 30 ms. Likely sqlite's busy backoff among three
+  writers; not investigated.
+- Not run at ci or full scale, on ARM, or on a 512 MB box.
+
+Checks: ruff 0.15.8 check and format, pytest (981), the suite at smoke
+scale four times, technoproj check, technoproj-changelog check and
+consistency. No Rust file changed.
