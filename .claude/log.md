@@ -761,7 +761,7 @@ not true of the first: what it removed is gone for good.
 
 ## 2026-11-29 engine: delete a volume (issue #32)
 
-Plan, written 00:34 UTC before any change. Started 00:17 UTC at the
+Plan, written 00:24 UTC before any change. Started 00:17 UTC at the
 owner's "yes" in the thread to the issue and to building the verb
 before step 6. Outside I0 Seed, as the drive manager runs were; his
 word in the thread is the authority. One run, 60 minutes, branch
@@ -822,3 +822,75 @@ and script/*_check.py. The AdminLTE port the owner asked for in another
 thread owns the page. doc/REQUIREMENTS.md is the owner's: VOL-1 to
 VOL-4 say nothing about deleting a volume, so the requirement goes to
 him as a queue item with its text prepared.
+
+Done 00:40 UTC, 23 minutes after the start. (The plan's first line said
+00:34 until I checked the clock: it was written at 00:24. Times here come
+from `date`, not from my sense of them.)
+
+Built, as planned, on claude/project-thread-wwekkv:
+- 5281c74 queue item: the requirement for deleting a volume, text
+  prepared, for the owner to write. doc/REQUIREMENTS.md untouched.
+- c76fef1 the verb in both engines. mount-api.yaml declares it;
+  sql-templates.yaml has its seven leaves (check_volume_mounted,
+  delete_volume_locks, _mounts, _edges, unlink_root,
+  delete_volume_nodes, delete_volume) and it reuses
+  prune_content_chunks. mount_conflict's description now covers a
+  mounted volume, and the Rust variant carries its message. Each
+  connection forgets the deleted volume's id mint and drops the session
+  cipher when the session was on that volume.
+- 72c3088 `volume delete NAME [--force]` in both CLIs. A sub-verb can
+  have flags now: cli.yaml declares them and both contract tests hold
+  them. The Rust parser accepts a sub-verb's flag only after its name,
+  as argparse does.
+- 7cd55f1 the drive manager: DELETE /volumes/<id> calls the verb when
+  the drive keeps other volumes, forced; POST /volumes answers 409 for
+  a name the drive's file holds without a record. api-spec.yaml said
+  200 and 409 for the delete where the code answers 204: corrected.
+- README, CHANGELOG.yaml and the generated files, in the commit with
+  this entry.
+
+Checked: pytest (829 passed, 3 skipped, the whole suite), the pinned
+ruff, technoproj check, technoproj-changelog check and consistency,
+release check-workflow; cargo fmt, clippy -D warnings, and cargo test
+--workspace, where everything passes except
+a_killed_daemons_mount_does_not_block_a_remount (aloelite-fuse), which
+fails here at `fusermount3 -u`: this container has /dev/fuse and no
+fusermount3. The assertion is on that command's status, before anything
+this run changed could matter, and CI installs fuse3. Not run: the
+browser checks (no page file changed).
+
+My decisions, all in the pull request for the owner: a valid mount
+refuses unless forced; no PIN; the verb sweeps the pool itself; the
+drive manager forces (it has detached its own sessions, and a direct
+session's mount has no lease, so a crashed session's row would make the
+volume undeletable from the page); `volume delete` never defaults its
+NAME and refuses a name two volumes share.
+
+Found, not fixed:
+- Deleting is quadratic in a large file. Each node removed makes SQLite
+  scan every placement for edge.from_id, because both indexes on
+  from_id are partial (archived = 0) and a foreign key check cannot use
+  them. Measured with the Python engine, deleting a volume of N files
+  beside another of N: 2,000 in 0.27 s, 4,000 in 0.89 s, 8,000 in
+  3.8 s. prune and purge pay the same scan per node they remove. The
+  fix is a full index on edge (from_id): a schema change that costs
+  every write and every file a little, so it is the owner's decision
+  and its own run. Said in the changelog entry and the pull request.
+- DELETE /volumes/<id> has no guard and no policy setting: any client
+  the host admits can delete any volume, encrypted ones included. It
+  was so before (the last volume took the drive's file with it); it now
+  destroys data in every case. Belongs with access control, which the
+  owner has deferred; a `policy.delete_volume` setting would be the
+  same shape as `policy.volume_settings`. Said in the pull request.
+- Volumes an earlier "Delete volume" left in a drive are still there.
+  Nothing lists or removes them. A new volume of such a name is now a
+  409 with a reason, not a 500.
+- The conformance suite cannot call a verb that takes the handle
+  (create_volume, the retention settings, prune, delete_volume). A
+  scenario step that names the file, with the harness exposing its
+  volumes, would let it. A change to the format and both runners.
+
+Learned: both runners already skip everything volume-level, so "the
+same cases in both engines, under the same names" is the convention to
+follow until the suite can do it; and measure before calling a verb
+done, because the foreign key cost was invisible in every test.

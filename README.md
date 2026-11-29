@@ -322,8 +322,14 @@ aloelite -f notebook.fs prune --vacuum
 aloelite -f notebook.fs mounts # List Mounts (ACC-1a)
 aloelite --pin -f notebook.fs volume create vault   # explicit (encrypted) volume
 aloelite -f notebook.fs volume ls                   # alias of `volumes`
+aloelite -f notebook.fs volume delete vault         # destroy a volume and everything in it
 aloelite --version
 ```
+
+`volume delete NAME` has no undo. The other volumes of the file are
+untouched. A volume that is still mounted is refused; `--force` deletes
+it anyway and ends its mounts. `prune --vacuum` then returns the space
+to the file system.
 
 Running `aloelite -f FILE` with no command creates the file on first
 run (bootstrapping a default volume named `main` — encrypted if a
@@ -521,7 +527,7 @@ docker run -d --privileged \
 |---|---|---|
 | `POST` | `/volumes` | Create a volume (`fs_id` adds it to an existing file; omitted creates a new file) |
 | `GET` | `/volumes` | List all volumes |
-| `DELETE` | `/volumes/<id>` | Delete a volume (unmounts first; the backing file is removed with its last volume) |
+| `DELETE` | `/volumes/<id>` | Delete a volume and everything in it (detaches and unmounts first; the drive's file goes with its last volume) |
 | `POST` | `/volumes/<id>/mount` | Mount a volume (`{"mode": "direct"}` opens a direct session instead of FUSE) |
 | `DELETE` | `/volumes/<id>/mount` | Unmount a volume |
 | `GET` | `/volumes/<id>/mount` | Mount status |
