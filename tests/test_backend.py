@@ -5,6 +5,7 @@ The storage backend seam (aloelite/backends/): which backend a database
 reference names, and how a template's `dialects:` override is chosen.
 """
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from aloelite import Aloelite
 from aloelite.backends import BACKENDS, Backend, backend_for, is_file, printable
 from aloelite.backends.sqlite import SqliteBackend
 from aloelite.db import Templates
+from aloelite.errors import Unsupported
 
 
 @pytest.mark.parametrize(
@@ -50,11 +52,22 @@ def test_an_unknown_scheme_is_refused_by_name():
         backend_for("oracle://host/db")
 
 
-def test_every_registered_backend_names_itself_by_its_key():
+def test_every_registered_backend_loads_or_names_the_extra_it_needs():
     for key in BACKENDS:
-        backend = backend_for(f"{key}://x")
+        try:
+            backend = backend_for(f"{key}://x")
+        except Unsupported as missing:  # its driver is an optional dependency
+            assert "pip install 'aloelite[" in str(missing)
+            continue
         assert isinstance(backend, Backend)
         assert backend.name in BACKENDS
+
+
+def test_a_backend_without_its_driver_says_which_extra_installs_it(monkeypatch):
+    monkeypatch.setitem(sys.modules, "psycopg", None)  # import psycopg now fails
+    monkeypatch.delitem(sys.modules, "aloelite.backends.postgres", raising=False)
+    with pytest.raises(Unsupported, match=r"aloelite\[postgres\]"):
+        backend_for("postgresql://host/db")
 
 
 def test_a_dialect_override_wins_only_for_its_backend(tmp_path):
