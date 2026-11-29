@@ -10,8 +10,11 @@ tiers:
     - spawn subagents within limits
     - in a batch, branch a step from an earlier unmerged step of the
       same batch (operating.md, Batches)
+    - merge a pull request into dev through its merge queue once its
+      checks pass, and merge main into dev (.claude/rules/integration.md)
   approve_first:
-    - merge to main, except inside self_merge
+    - merge to main, except inside self_merge; dev reaches main only
+      through a pull request the owner merges
     - any change to .claude/CLAUDE.md, .claude/rules/, authority.yaml or goal.md
     - any write outside this repo
     - any message to a person other than the owner
