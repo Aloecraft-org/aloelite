@@ -526,6 +526,10 @@ docker run -d --privileged \
 | `DELETE` | `/volumes/<id>/mount` | Unmount a volume |
 | `GET` | `/volumes/<id>/mount` | Mount status |
 | `GET` | `/volumes/<id>/mounts` | List durable engine mounts in the volume file (`?all=1` includes retired) |
+| `GET` | `/volumes/<id>/info` | A volume's properties: drive, encryption, chunk size, retention |
+| `PATCH` | `/volumes/<id>/info` | Change its retention (`retention`, `retention_on_delete`); removes nothing |
+| `POST` | `/volumes/<id>/prune` | Free up space: remove what is beyond the volume's retention |
+| `POST` | `/volumes/<id>/pin` | Change an encrypted volume's PIN (`pin`, `new_pin`) |
 | `GET` | `/volumes/<id>/stat` | Backing file metadata (size, mtime) |
 | `GET` | `/volumes/<id>/export` | Checkpoint + stream the SQLite file |
 | `POST` | `/volumes/<id>/checkpoint` | Run `WAL_CHECKPOINT(TRUNCATE)` |
@@ -644,9 +648,13 @@ policy:
   download_drive: nobody
   max_upload_size: 2G      # one upload: a file into a volume, or a drive being imported
   max_drive_size: 50G      # the largest a drive's file may grow
+  volume_settings: admins  # who may change a volume's retention, and its PIN
+  chunk_size_max: 4M       # the largest chunk size a new volume may be given
 ```
 
 The API refuses what the policy rules out, and the web UI does not offer it. Adding a volume to a drive that exists is not creating a drive. `admins` needs sign-in. The upload limit does not cover WebDAV, S3 or a FUSE mount. The drive limit covers the web UI, WebDAV and S3, and not a FUSE mount: a write the drive has no room for is refused and undone. Deleted files and earlier versions count toward it until the volume is pruned.
+
+**A volume's settings.** "Info" in a volume's menu shows what the volume is (its drive, encryption and chunk size, which are fixed) and its retention: how many versions are kept per file, and per deleted file. Changing retention removes nothing. "Free up space" on the same card prunes the volume, which is what removes the versions and deleted files beyond retention and gives their room back. An encrypted volume's PIN is changed there too, with the current PIN. A new volume's chunk size is chosen when it is created, from 4 KiB to 16 MiB unless `policy.chunk_size_min` and `policy.chunk_size_max` say otherwise.
 
 **Events.** The drive manager records what is done through it (sign-ins, and drives and volumes being created, attached, mounted, renamed, downloaded or deleted) with the signed-in user's name, and shows it on the Events page. It does not see changes to single files, or anything done through a FUSE mount, WebDAV or S3.
 

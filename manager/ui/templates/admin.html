@@ -194,6 +194,16 @@
     .sk-sw { width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff;
              box-shadow: 0 0 0 1px #adb5bd; cursor: pointer; padding: 0; }
     .sk-sw[aria-pressed="true"] { box-shadow: 0 0 0 2px #0d6efd; }
+    /* a volume's Info card: a property per line, the name in its own column */
+    .info-props { display: grid; grid-template-columns: max-content 1fr;
+                  gap: .2rem .9rem; font-size: .85rem; margin-bottom: 1rem; }
+    .info-props dt { font-weight: 600; color: #495057; }
+    .info-props dd { margin: 0; overflow-wrap: anywhere; }
+    .info-head { font-size: .8rem; text-transform: uppercase; letter-spacing: .03em;
+                 color: #6c757d; border-top: 1px solid #dee2e6;
+                 padding-top: .75rem; margin: 0 0 .5rem; }
+    .info-keep { display: flex; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+    .info-keep .form-control { max-width: 5.5rem; }
   </style>
 </head>
 <!-- No x-init: Alpine calls a component's init() itself, and naming it here
@@ -388,6 +398,7 @@
                 <li x-show="v.mounted && v.frontend === 'fuse'">
                   <a class="dropdown-item" href="#" @click.prevent="detachVol(v)">Unmount</a></li>
                 <li><hr class="dropdown-divider"></li>
+                <li><a class="dropdown-item" href="#" @click.prevent="infoOpen(v)">Info</a></li>
                 <li><a class="dropdown-item" href="#" @click.prevent="doStat(v)">Stat</a></li>
                 <li><a class="dropdown-item" href="#" @click.prevent="doCheckpoint(v)">Checkpoint</a></li>
                 <li><a class="dropdown-item" href="#" @click.prevent="doMounts(v)">Who is attached</a></li>
@@ -853,6 +864,21 @@
             There is no recovery. If you lose the PIN, the data is gone.
           </div>
         </div>
+        <!-- Offered when the host's range holds more than one size. A
+             volume's chunk size is fixed here and shown on its Info card. -->
+        <div x-show="chunkSizes.length > 1" class="mb-3">
+          <label class="form-label small" for="newChunk">Chunk size</label>
+          <select class="form-select form-select-sm" id="newChunk" x-model.number="newChunk">
+            <template x-for="s in chunkSizes" :key="s">
+              <option :value="s" :selected="s === newChunk"
+                      x-text="fmtBytes(s) + (s === chunkDefault ? ' (default)' : '')"></option>
+            </template>
+          </select>
+          <div class="form-text" style="font-size:.72rem;">
+            Cannot be changed later. Smaller sizes suit files edited in
+            place, such as databases.
+          </div>
+        </div>
         <!-- Always offered once a drive exists: several volumes in one
              drive is an ordinary thing to want, not an advanced one. -->
         <div x-show="fss.length" class="mb-3">
@@ -1219,6 +1245,115 @@
             </tr>
           </tbody>
         </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- a volume's Info card: its properties, its retention, freeing up space, its PIN.
+     Its text is labels and values: see "wording" in ui-spec.yaml. -->
+<div class="modal fade" id="infoModal" tabindex="-1" aria-labelledby="infoModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title" id="infoModalLabel"
+            x-text="infoVol ? infoVol.name : ''"></h6>
+        <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div x-show="infoErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="infoErr"></div>
+        <div x-show="!info && !infoErr" class="text-body-secondary small">Loading…</div>
+        <template x-if="info">
+          <div>
+            <dl class="info-props" id="infoProps">
+              <dt>Drive</dt><dd x-text="info.drive.name"></dd>
+              <dt>Created</dt><dd x-text="fmtTimeFull(info.created_at)"></dd>
+              <dt>Encryption</dt><dd x-text="infoEncryption"></dd>
+              <dt>Chunk size</dt><dd x-text="fmtBytes(info.chunk_size)"></dd>
+            </dl>
+
+            <h6 class="info-head">Retention</h6>
+            <!-- Where the host does not let this person change settings, or
+                 the volume is encrypted and not attached here, the same two
+                 are properties and there is no form. -->
+            <div x-show="!infoCanChange" id="infoKeeps" class="mb-3">
+              <dl class="info-props mb-0">
+                <dt>Versions per file</dt><dd x-text="infoKeeps[0]"></dd>
+                <dt>Versions per deleted file</dt><dd x-text="infoKeeps[1]"></dd>
+              </dl>
+              <div x-show="can('volume_settings') && !infoUsable" class="small text-body-secondary mt-1">
+                Attach the volume to change retention or free up space.</div>
+            </div>
+            <form x-show="infoCanChange" id="infoKeep" @submit.prevent="infoSave()">
+              <label class="form-label small mb-1" for="infoVersions">Versions per file</label>
+              <div class="info-keep">
+                <select id="infoVersions" class="form-select form-select-sm" x-model="infoVerMode">
+                  <option value="all">All</option>
+                  <option value="n">Latest</option>
+                </select>
+                <input x-show="infoVerMode === 'n'" id="infoVersionsN" type="number" min="1" step="1"
+                       inputmode="numeric" class="form-control form-control-sm"
+                       x-model.number="infoVerN" aria-label="Versions per file">
+              </div>
+              <label class="form-label small mb-1" for="infoDeleted">Versions per deleted file</label>
+              <div class="info-keep">
+                <select id="infoDeleted" class="form-select form-select-sm" x-model="infoDelMode">
+                  <option value="all">All</option>
+                  <option value="n">Latest</option>
+                  <option value="none">None</option>
+                </select>
+                <input x-show="infoDelMode === 'n'" id="infoDeletedN" type="number" min="1" step="1"
+                       inputmode="numeric" class="form-control form-control-sm"
+                       x-model.number="infoDelN" aria-label="Versions per deleted file">
+              </div>
+              <div class="form-text mb-2" style="font-size:.75rem;">Takes effect when space is freed.</div>
+              <button class="btn btn-sm btn-primary mb-3" id="infoSaveBtn"
+                      :disabled="infoBusy || !infoChanged">Save</button>
+            </form>
+
+            <div x-show="infoUsable">
+              <h6 class="info-head">Space</h6>
+              <p class="small mb-2">Permanently removes versions and deleted files beyond retention.</p>
+              <button x-show="!infoFreeAsk" type="button" id="infoFree"
+                      class="btn btn-sm btn-outline-danger mb-2"
+                      :disabled="infoBusy" @click="infoFreeAsk = true">Free up space</button>
+              <div x-show="infoFreeAsk" class="mb-2">
+                <button type="button" id="infoFreeYes" class="btn btn-sm btn-danger"
+                        :disabled="infoBusy" @click="infoFree()">Delete permanently</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary"
+                        @click="infoFreeAsk = false">Cancel</button>
+              </div>
+              <div x-show="infoFreed" id="infoFreed" class="small mb-3" x-text="infoFreed"></div>
+            </div>
+
+            <div x-show="info.encryption !== 'none' && can('volume_settings')">
+              <h6 class="info-head">PIN</h6>
+              <button x-show="!infoPinOpen" type="button" id="infoPinBtn"
+                      class="btn btn-sm btn-outline-secondary"
+                      @click="infoPinOpen = true">Change PIN…</button>
+              <form x-show="infoPinOpen" id="infoPin" @submit.prevent="infoPinSave()">
+                <label class="form-label small mb-1" for="infoPinCur">Current PIN</label>
+                <input id="infoPinCur" type="password" class="form-control form-control-sm mb-2"
+                       x-model="infoPinCur" autocomplete="current-password">
+                <label class="form-label small mb-1" for="infoPinNew">New PIN</label>
+                <input id="infoPinNew" type="password" class="form-control form-control-sm mb-2"
+                       x-model="infoPinNew" autocomplete="new-password">
+                <label class="form-label small mb-1" for="infoPinNew2">Confirm new PIN</label>
+                <input id="infoPinNew2" type="password" class="form-control form-control-sm"
+                       x-model="infoPinNew2" autocomplete="new-password">
+                <div class="form-text mb-2" style="font-size:.75rem;">
+                  Does not detach anyone already attached. There is no
+                  recovery. If you lose the PIN, the data is gone.
+                </div>
+                <div x-show="infoPinErr" class="alert alert-danger py-1 px-2 small" x-text="infoPinErr"></div>
+                <button class="btn btn-sm btn-primary" id="infoPinSave"
+                        :disabled="infoBusy || !infoPinCur || !infoPinNew || !infoPinNew2">Change PIN</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary"
+                        @click="infoPinOpen = false; infoPinErr = ''">Cancel</button>
+              </form>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
   </div>

@@ -6,13 +6,15 @@ It needs a drive manager with sign-in on, an empty data root, and this policy:
     ALOELITE_ADMIN_USER=root ALOELITE_ADMIN_PASSWORD='correct horse battery' \\
         ALOELITE_POLICY_CREATE_DRIVE=admins ALOELITE_POLICY_IMPORT_DRIVE=admins \\
         ALOELITE_POLICY_DOWNLOAD_DRIVE=nobody ALOELITE_POLICY_MAX_UPLOAD_SIZE=64K \\
-        ALOELITE_POLICY_MAX_DRIVE_SIZE=1M \\
+        ALOELITE_POLICY_MAX_DRIVE_SIZE=1M ALOELITE_POLICY_VOLUME_SETTINGS=admins \\
         ALOELITE_ROOT=/tmp/checkroot ALOELITE_API_PORT=8437 aloelite-web &
     python script/policy_check.py       # CHROMIUM=/path/to/chrome to override
 
 It walks an ordinary user and an admin through the same page: what the user
 may not do is absent for them and present for the admin, what nobody may do
 is absent for both, and an upload past the limit is stopped before it is sent.
+A volume's Info card lets the admin change the volume's retention and shows
+it to the user read-only.
 It then fills the drive to the host's limit and checks that the page says why
 the next upload is refused.
 On a phone it checks the same menus inside the rail's drawer.
@@ -74,6 +76,22 @@ def new_menu(page):
     ]
 
 
+def open_info(page, name):
+    """A volume's three-dot menu, then Info; returns the card."""
+    page.get_by_role("button", name=f"More actions for {name}", exact=True).click()
+    page.wait_for_timeout(300)
+    page.locator("#rail .dropdown-menu.show").get_by_role("link", name="Info").click()
+    card = page.locator("#infoModal")
+    card.locator("#infoProps").wait_for(state="visible", timeout=5000)
+    page.wait_for_timeout(400)
+    return card
+
+
+def close_info(page):
+    page.locator("#infoModal .btn-close").click()
+    page.locator("#infoModal").wait_for(state="hidden", timeout=5000)
+
+
 def run_desktop(page):
     page.goto(f"{BASE}/")
     sign_in(page, ADMIN, ADMIN_PW)
@@ -85,7 +103,8 @@ def run_desktop(page):
         and policy["import_drive"]["who"] == "admins"
         and policy["download_drive"]["who"] == "nobody"
         and policy["max_upload_size"] == 65536
-        and policy["max_drive_size"] == 1 << 20,
+        and policy["max_drive_size"] == 1 << 20
+        and policy["volume_settings"]["who"] == "admins",
     )
     check(
         "the data root starts empty",
@@ -144,6 +163,13 @@ def run_desktop(page):
     )
     page.keyboard.press("Escape")
     shot(page, "policy-admin.png")
+    card = open_info(page, "plans")
+    check(
+        "admin: the Info card has the retention form",
+        card.locator("#infoKeep").is_visible()
+        and not card.locator("#infoKeeps").is_visible(),
+    )
+    close_info(page)
     sign_out(page)
 
     # -- the user again, now that a drive exists ------------------------------
@@ -171,6 +197,15 @@ def run_desktop(page):
         and sorted(v["name"] for v in drives[0]["volumes"]) == ["notes", "plans"],
     )
     shot(page, "policy-user.png")
+    card = open_info(page, "notes")
+    check(
+        "user: the Info card shows retention read-only and has no form",
+        card.locator("#infoKeeps dd").all_inner_texts() == ["All", "Latest 1"]
+        and not card.locator("#infoKeep").is_visible()
+        and card.locator("#infoFree").is_visible(),
+    )
+    shot(page, "policy-user-info.png")
+    close_info(page)
 
     # -- the largest upload ------------------------------------------------
     sent = []

@@ -149,6 +149,9 @@ events:
     - volume.detached
     - volume.mounted
     - volume.unmounted
+    - volume.settings_changed
+    - volume.pin_changed
+    - volume.pruned
   user: >
     The signed-in user's name, or null when nobody is: with sign-in off, on
     manager.started, and on user.sign_in_paused unless the attempts came
@@ -189,6 +192,7 @@ policy:
       policy.create_drive: POST /volumes without fs_id
       policy.import_drive: POST /filesystems/import
       policy.download_drive: GET /filesystems/<fid>/export and GET /volumes/<vid>/export
+      policy.volume_settings: PATCH /volumes/<vid>/info and POST /volumes/<vid>/pin
   limits:
     policy.max_upload_size: >
       The largest body POST /volumes/<vid>/files/upload and POST
@@ -206,12 +210,22 @@ policy:
       the limit is answered 413. Deleted files and earlier versions count
       toward the limit until the volume is pruned. The limit is set when a
       volume is attached, so a change reaches a volume the next time it is.
+    policy.chunk_size_min and policy.chunk_size_max: >
+      The chunk sizes POST /volumes may give a new volume, in bytes: 4 KiB
+      to 16 MiB unless the host says otherwise, and never more than 512
+      MiB. A volume made without choosing gets 1 MiB, or the end of the
+      host's range nearest to it. A chunk size is fixed when the volume is
+      made (CV-1), so nothing changes it afterwards.
   not_covered: >
     policy.max_upload_size: the WebDAV and S3 frontends, and a FUSE mount; a
     write through any of them is not an upload in this sense.
     policy.max_drive_size: a FUSE mount, which is the host's own path and a
     connection of its own, and the write-ahead log SQLite keeps beside a
     drive while it is in use.
+    policy.chunk_size_min and policy.chunk_size_max: a volume that arrives
+    in an imported drive, which keeps the chunk size it was made with.
+    policy.volume_settings: POST /volumes/<vid>/prune, which removes only
+    what the retention in force gave up.
 
 # ----------------------------------------------------------------------------
 # Routes
@@ -223,7 +237,7 @@ routes:
     method: GET
     summary: what the host lets the caller do
     responses:
-      200: "{create_drive: Who, import_drive: Who, download_drive: Who, max_upload_size: bytes | null, max_drive_size: bytes | null}"
+      200: "{create_drive: Who, import_drive: Who, download_drive: Who, volume_settings: Who, max_upload_size: bytes | null, max_drive_size: bytes | null, chunk_size: {min, max, default}}"
     note: >
       Who is {who: 'everyone' | 'admins' | 'nobody', allowed: bool}. `who`
       is the host's setting and `allowed` the answer for whoever is asking,
@@ -337,9 +351,10 @@ routes:
       encrypted: "bool, default false"
       pin: "string, required iff encrypted; rejected otherwise"
       fs_id: "string, optional — place this volume in an existing filesystem"
+      chunk_size: "bytes, optional — inside the host's range (GET /policy); fixed from here on"
     responses:
       201: "{id, name, encrypted, mounted}"
-      400: "name missing, or pin/encrypted disagree"
+      400: "name missing, pin/encrypted disagree, or chunk_size outside the host's range"
       403: "no fs_id, and policy.create_drive does not let the caller create a drive"
       404: "fs_id names no filesystem"
       409: "a volume with that name already exists in that filesystem"
@@ -394,6 +409,79 @@ routes:
     query: {all: "'1' to include unmounted (historical) rows"}
     responses: {200: "[MountInfo + principal]", 401: "gated, no session", 404: "no such volume"}
     auth: gated
+
+  # --- a volume itself ------------------------------------------------------
+  # These need no mount of their own. They run on the attached session's
+  # connection when the drive manager holds one, else on a short-lived one.
+  - path: /volumes/<vid>/info
+    method: GET
+    summary: what a volume is and what it keeps
+    responses:
+      200: "VolumeInfo"
+      404: "no such volume, or its drive holds no volume of that name"
+    note: >
+      VolumeInfo is {id, name, drive: {id, name}, created_at (seconds),
+      encryption: 'none' | 'convergent' | 'random', chunk_size (bytes),
+      retention, retention_on_delete, can_change}. `retention` is how many
+      versions of a file are kept, the current one counted, or null for
+      every version. `retention_on_delete` is how many versions of a
+      deleted file are kept: -1 every one, 0 nothing. Both are the
+      engine's own (CV-6r1). `can_change` is policy.volume_settings as it
+      applies to the caller. Needs neither an attach nor a PIN: none of
+      it is content.
+
+  - path: /volumes/<vid>/info
+    method: PATCH
+    summary: change what a volume keeps
+    body:
+      retention: "whole number >= 1, or null for every version; optional"
+      retention_on_delete: "-1 (every version), 0 (nothing) or a count; optional"
+    responses:
+      200: "VolumeInfo, as changed"
+      400: "neither key given, a value out of range, or a key that cannot be changed"
+      401: "gated, no session"
+      403: "policy.volume_settings does not let the caller change settings"
+      404: "no such volume"
+    auth: gated
+    note: >
+      Removes nothing. Retention is enforced only by a prune, so what a
+      smaller number gives up is still there until POST
+      /volumes/<vid>/prune, or until a write the drive has no room for
+      makes the drive manager prune the volume itself.
+
+  - path: /volumes/<vid>/prune
+    method: POST
+    summary: free up space — remove what the volume no longer keeps
+    responses:
+      200: "{entries, versions, chunks, freed_bytes}"
+      401: "gated, no session"
+      404: "no such volume"
+    auth: gated
+    note: >
+      The engine's prune and then its prune_content for this volume:
+      deleted files past retention_on_delete, versions past retention,
+      what unfinished writes left, and the chunks nothing refers to any
+      more. It cannot be undone. `freed_bytes` is how much of the drive's
+      file became free to be written again; the file itself does not
+      shrink. Not under policy.volume_settings: it removes only what the
+      retention in force gave up.
+
+  - path: /volumes/<vid>/pin
+    method: POST
+    summary: change an encrypted volume's PIN
+    body:
+      pin: "string, required — the current PIN"
+      new_pin: "string, required"
+    responses:
+      204: "changed"
+      400: "a PIN missing, the current PIN wrong, or the volume is not encrypted"
+      403: "policy.volume_settings does not let the caller change settings"
+      404: "no such volume"
+      409: "the host holds this volume's PIN for a mount at start (pin_env, pin_file)"
+    note: >
+      The current PIN is the proof, as for an attach, so no session is
+      needed. The volume's key does not change: whoever is attached stays
+      attached, and the next attach needs the new PIN.
 
   - path: /volumes/<vid>/stat
     method: GET

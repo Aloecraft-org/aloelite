@@ -26,8 +26,18 @@ from manager.users import hash_password
 _H = {"X-Aloelite": "1"}
 _ADMIN = ("root", "correct horse battery")
 _USER = ("sam", "a long enough password")
-_WHO_SETTINGS = ("policy.create_drive", "policy.import_drive", "policy.download_drive")
-_SIZE_SETTINGS = ("policy.max_upload_size", "policy.max_drive_size")
+_WHO_SETTINGS = (
+    "policy.create_drive",
+    "policy.import_drive",
+    "policy.download_drive",
+    "policy.volume_settings",
+)
+_SIZE_SETTINGS = (
+    "policy.max_upload_size",
+    "policy.max_drive_size",
+    "policy.chunk_size_min",
+    "policy.chunk_size_max",
+)
 _MIB = 1 << 20
 
 
@@ -179,8 +189,11 @@ def test_the_default_policy_allows_what_was_always_allowed(host):
         "create_drive": {"who": "everyone", "allowed": True},
         "import_drive": {"who": "everyone", "allowed": True},
         "download_drive": {"who": "everyone", "allowed": True},
+        "volume_settings": {"who": "everyone", "allowed": True},
         "max_upload_size": None,
         "max_drive_size": None,
+        # a volume made without choosing gets 1 MiB, as it always did
+        "chunk_size": {"min": 4 << 10, "max": 16 << 20, "default": 1 << 20},
     }
     fid = _drive(c)
     assert c.get(f"/filesystems/{fid}/export").status_code == 200

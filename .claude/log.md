@@ -607,3 +607,154 @@ HeadObject finding was looked into after all. Werkzeug recomputes
 Content-Length from a HEAD's empty body, so every HeadObject answered 0;
 manager/dav.py already restamps the header and manager/s3.py now does
 the same, with a test. It is in pull request #29 as one more fix.
+
+## 2026-11-28 drive manager: step 5, a volume's Info card
+
+Plan: the owner chose "Start part 3 now" (23:14 UTC) on the card that
+followed part 2. Outside I0 Seed, as parts 1 and 2 were; his word in
+the thread is the authority. One run of at most limits.run_minutes, on
+claude/project-thread-wwekkv-3 from part 2's head, as a pull request
+into claude/project-thread-wwekkv-2. No agents.
+
+Also in this run, at his word at 23:21 UTC ("fix the conflicts on PR 28
+and 29"): pull request #13 had merged, so main is merged into #28 and
+#28 into #29 (the log keeps both sets of entries, the changelog files
+are regenerated). This branch starts from that head.
+
+Steps, in order:
+1. API. GET and PATCH /volumes/<vid>/info (properties; retention and
+   retention_on_delete editable), POST /volumes/<vid>/prune ("free up
+   space": prune, then prune_content, and what it gave back), POST
+   /volumes/<vid>/pin (change_pin), `chunk_size` on POST /volumes inside
+   policy.chunk_size_min and policy.chunk_size_max, and
+   policy.volume_settings (who may change a volume's settings).
+   Work on a volume itself goes through the attached session's own
+   connection when there is one and a short-lived, capped one when
+   there is not.
+2. Tests: the routes, the policy refusals, and the loop part 2 left
+   open (a full drive, delete, change retention, free up space, the
+   upload fits).
+3. The page: Info in a volume's three-dot menu, chunk size in the New
+   volume dialog, on a phone too.
+4. A browser check, the two specs, README, changelog.
+5. Pull request, checks.
+
+Decided before writing code, to be flagged in the pull request:
+- Lean safe (his words): a retention change destroys nothing by
+  itself. Freeing up space is a separate, explicit act that says it
+  cannot be undone.
+- Changing settings (retention, PIN) is one "who may" setting, default
+  everyone. Freeing up space is not under it: it removes only what the
+  retention in force no longer keeps, which the drive manager already
+  does by itself when a drive is full (#29).
+- An encrypted volume's settings need this browser to be attached to
+  it. A PIN change needs the current PIN and nothing else.
+
+Done, part 3 (23:39 UTC, inside the run): the routes, the three
+settings, the Info card and the chunk size chooser, as planned.
+manager/test_volume_info.py holds the routes (39 tests) and
+script/info_check.py the page (22 checks, desktop and phone);
+script/policy_check.py gained the card for an admin and a user (25).
+pytest 813 passed, 3 skipped; the pinned lint, the release metadata
+checks and the five older page checks pass.
+
+Found while building it:
+- The loop part 2 left open closes: a full drive, a delete, "keep
+  nothing of a deleted file", free up space, and the upload fits
+  (test_changing_what_is_kept_removes_nothing_until_space_is_freed).
+- "Saving removes nothing" is true of the save. On a drive at its
+  limit the registry's own prune (#29) then applies the new numbers the
+  next time a write is refused, without anyone freeing space. The card
+  says so: "or when the drive runs out of room".
+- A prune's worth is the pages SQLite takes back (PRAGMA
+  freelist_count), not the file's size: the file never shrinks
+  (auto_vacuum is off), and a later write reuses those pages. The rail's
+  drive size therefore does not go down after freeing space. A VACUUM
+  would shrink the file; it needs the drive to itself and room for a
+  copy, so it is not done here.
+- Neither engine has a verb that deletes a volume. "Delete volume" on a
+  drive that holds others removes the drive manager's record only: the
+  volume's files stay in the drive, count toward its limit and cannot
+  be reached again from the page. Not changed here; it needs an engine
+  verb in both engines, which is the owner's call. Said in the pull
+  request.
+- A volume in an imported drive keeps its chunk size, whatever the
+  host's range is. The range is for volumes made here.
+
+Not done: the Info card has no per-file retention (the engine has
+set_retention per entry) and no list of versions; both belong to
+version history and Trash, later in the roadmap. doc/REQUIREMENTS.md
+still lists when a prune may run as open; nothing here makes a
+requirement false.
+
+Learned: a page check that needs room taken must upload new noise each
+time, because a chunk already stored takes none (the first run of
+info_check "filled" the drive with the same bytes twice and it fitted).
+A push to a stacked pull request whose base is not main started
+pull_request runs of both workflows (23:23 UTC, #29), so the hand
+dispatch of main.yml is only needed before GitHub has the stack.
+
+Added 23:43 UTC, inside the run: the owner merged #28 (23:37 UTC) and
+#29 (23:38 UTC) while part 3 was being finished, so pull request #31,
+opened against claude/project-thread-wwekkv-2 two minutes later, was
+pointed at main. Nothing was rebased this time: both branches stayed
+where they were and main has their heads as ancestors, so this branch
+merges into main as it is. With #31, all of step 5 is merged or in
+review. Step 6 (exposure) waits for his go.
+
+Added 23:50 UTC, at the owner's comments on the Info card's screenshots
+(six pins, 23:46 to 23:48 UTC): "overly conversational language" on the
+heading "What this volume keeps", on ", set when the volume was created"
+after the chunk size and on the label "Earlier versions of a file";
+"verbose/confusing language" on the hint under the two fields and on the
+paragraph under Space. Plan, on this branch, for #31:
+1. The card reads like a properties panel: a noun for a heading or a
+   field, a bare value for a property, one line of hint at most. The
+   heading becomes "Retention" (his own word for it), the fields
+   "Versions per file" and "Versions per deleted file" with "All",
+   "Latest" and a number, or "None". Someone who may not change them
+   sees the same two as properties, not as sentences.
+2. The same register for everything else #31 put on the page: the Space
+   line, the confirm button, what a prune reports, the PIN form, the
+   chunk size field in the New volume dialog, the toasts, the event
+   sentence.
+3. manager/ui-spec.yaml gets the rule, so it holds for what comes next.
+   The checks, the README and the changelog entry quote the new labels.
+He also answered one open point (23:49 UTC): changing a volume's
+settings open to everyone by default is "correct, for now".
+
+Done 23:56 UTC, the wording: the Info card is labels and values. Heading
+"Retention"; fields "Versions per file" (All, or Latest and a number)
+and "Versions per deleted file" (All, Latest and a number, None); one
+hint, "Takes effect when space is freed."; the chunk size is a bare
+value; Space has one line, "Permanently removes versions and deleted
+files beyond retention.", and its confirm button says "Delete
+permanently"; a prune reports "Freed 1.3 MB." or "Nothing to free.";
+the PIN form says "Change PIN" and "Confirm new PIN"; encryption is
+"Encrypted (convergent)", the engine's own name for the mode. Someone
+who may not change retention sees the same two rows as properties. The
+New volume dialog marks the "(default)" size and its hint is two short
+sentences. Toast "Retention saved"; the event reads "changed the
+retention of volume X". manager/ui-spec.yaml has the rule as
+rules.wording, and info_check holds the card to it (headings, choices,
+bare chunk size). README and the changelog entry say "retention" where
+they said "what it keeps".
+
+Checked: pytest manager (375 passed; the full suite was not rerun, only
+strings changed and CI runs it), the pinned ruff, the technoproj
+checks, info_check (23), policy_check (25), browser_check and ui_check.
+
+Not changed: text the earlier steps put on the page ("Nothing here
+yet.", "Create your first volume", "Empty folder, drop files anywhere
+to upload"). It is in the same voice, and he has not been asked about
+it; said in the reply.
+
+Learned: the owner reads a card as a properties panel. A heading or a
+field is a noun, a property is a bare value, a hint is one line. Write
+that first, not a sentence to be cut down later.
+
+Added 23:59 UTC: a prune that removes something without a whole page
+coming free (an empty deleted file, or content another file still
+holds) reports "No space freed.", and one that finds nothing reports
+"Nothing to free." For a minute both said "Nothing to free.", which was
+not true of the first: what it removed is gone for good.

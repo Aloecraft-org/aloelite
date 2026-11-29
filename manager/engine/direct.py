@@ -31,6 +31,10 @@ The host's limit on a drive's size is held on that connection (limits.py):
 `registry.reclaim(volume_id)` prunes the volume after a write the drive had
 no room for. `drop_unwritten(mount, path)` is for every frontend's whole-file
 write: it removes the entry such a write made and then could not fill.
+
+`registry.handle(volume_id)` is for work on a volume itself (its settings,
+a prune) instead of on a path in it: the session's engine handle under the
+session's lock, or None when the volume is not attached.
 """
 
 from __future__ import annotations
@@ -320,6 +324,24 @@ class DirectSessionRegistry:
             if key is None:
                 raise NotAuthorized("no session for this client")
             yield entry.clients[key]
+
+    @contextmanager
+    def handle(self, volume_id: str) -> Iterator[Any]:
+        """Serialized access to an attached volume's engine handle (the
+        Aloelite that owns the connection), for work on the volume itself
+        and not on a path in it: its settings, a prune. Yields None when the
+        volume is not attached, and the caller then opens the drive itself.
+        Who may do the work is the caller's question; a client's own mount
+        is checked with session(volume_id, token=...)."""
+        with self._lock:
+            entry = self._sessions.get(volume_id)
+        if entry is None:
+            yield None
+            return
+        with entry.lock:
+            with self._lock:
+                live = self._sessions.get(volume_id) is entry
+            yield entry.fs if live else None
 
     def reclaim(self, volume_id: str) -> None:
         """Prune a volume after a write its drive had no room for

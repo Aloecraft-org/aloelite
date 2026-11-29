@@ -13,6 +13,7 @@ Entry points:
   Config.get(name)                      a setting's value, or its default
   Config.admin                          the configured admin's (name, hash), or None
   check(config)                         the rules that span settings
+  chunk_size_range(config)              the chunk sizes a new volume may have
   default_path(root)                    where the file is looked for
   size(raw), human_size(n)              a byte count as the file spells it,
                                         and as a person reads it
@@ -22,6 +23,8 @@ Configurable values:
   WHO                                   the answers to "who may do this"
   SIZE_SUFFIXES                         the suffixes a size may carry
   MIN_DRIVE_SIZE                        the smallest limit on a drive's size
+  DEFAULT_CHUNK_SIZE                    a new volume's chunk size, unless chosen
+  CHUNK_SIZE_CEILING                    the largest chunk size any host may allow
   SETTINGS                              every setting: name, type, default,
                                         environment variable, the values it
                                         may take, whether it is a secret, and
@@ -41,6 +44,8 @@ The file is YAML. Dotted names are nested keys:
       create_drive: admins
       max_upload_size: 2G
       max_drive_size: 50G
+      volume_settings: admins
+      chunk_size_max: 4M
 """
 
 from __future__ import annotations
@@ -65,6 +70,15 @@ SIZE_SUFFIXES = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
 # already 144 KiB and a volume stores a file in chunks of 1 MiB unless told
 # otherwise, so a smaller limit is a drive nothing can be written to.
 MIN_DRIVE_SIZE = 1 << 20
+
+# The chunk size of a volume made without choosing one: the engine's own
+# default (aloelite/operations.py, create_volume).
+DEFAULT_CHUNK_SIZE = 1 << 20
+
+# policy.chunk_size_max may not pass this on any host. A chunk is stored as
+# one SQLite value, and SQLite takes none of 1,000,000,000 bytes or more;
+# this is the largest power of two below that.
+CHUNK_SIZE_CEILING = 1 << 29
 
 
 class ConfigError(ValueError):
@@ -154,7 +168,8 @@ SETTINGS: tuple[Setting, ...] = (
         runtime=True,
     ),
     # policy.*: what the host lets a client do. Each default is what the
-    # drive manager did before the setting existed.
+    # drive manager did before the setting existed. The chunk size range is
+    # the one new freedom: a volume made without choosing still gets 1 MiB.
     Setting(
         "policy.create_drive",
         str,
@@ -203,6 +218,34 @@ SETTINGS: tuple[Setting, ...] = (
         "attached. A FUSE mount is the host's own path and is not limited. "
         "Deleted files and earlier versions count until the volume is "
         "pruned.",
+        runtime=True,
+    ),
+    Setting(
+        "policy.volume_settings",
+        str,
+        "everyone",
+        "ALOELITE_POLICY_VOLUME_SETTINGS",
+        "Who may change a volume's settings: its retention and its PIN.",
+        runtime=True,
+        choices=WHO,
+    ),
+    Setting(
+        "policy.chunk_size_min",
+        size,
+        4 << 10,
+        "ALOELITE_POLICY_CHUNK_SIZE_MIN",
+        "The smallest chunk size a new volume may be given, written like "
+        "the upload limit. A volume's chunk size is fixed when it is made.",
+        runtime=True,
+    ),
+    Setting(
+        "policy.chunk_size_max",
+        size,
+        16 << 20,
+        "ALOELITE_POLICY_CHUNK_SIZE_MAX",
+        "The largest chunk size a new volume may be given. A write holds a "
+        "whole chunk in memory and a read fetches a whole one, so this is "
+        "what one client can make each of them cost.",
         runtime=True,
     ),
 )
@@ -332,6 +375,24 @@ def check(config: Config) -> None:
             f"needs at least {human_size(MIN_DRIVE_SIZE)}: raise it, or use "
             "0 for no limit"
         )
+    low = config.get("policy.chunk_size_min")
+    high = config.get("policy.chunk_size_max")
+    if not 0 < low <= high <= CHUNK_SIZE_CEILING:
+        raise ConfigError(
+            f"policy.chunk_size_min is {human_size(low)} and "
+            f"policy.chunk_size_max is {human_size(high)}: the smallest must "
+            "be at least 1 byte and no more than the largest, and the "
+            f"largest no more than {human_size(CHUNK_SIZE_CEILING)}"
+        )
+
+
+def chunk_size_range(config: Config) -> tuple[int, int, int]:
+    """(smallest, largest, default) chunk size of a new volume on this host.
+    The default is the engine's own, moved to the nearest end of the host's
+    range when it lies outside it."""
+    low = config.get("policy.chunk_size_min")
+    high = config.get("policy.chunk_size_max")
+    return low, high, min(max(DEFAULT_CHUNK_SIZE, low), high)
 
 
 def load(path: str | None = None, environ: Mapping[str, str] = os.environ) -> Config:
@@ -367,8 +428,11 @@ def load(path: str | None = None, environ: Mapping[str, str] = os.environ) -> Co
 
 
 __all__ = [
+    "CHUNK_SIZE_CEILING",
     "CONFIG_ENV",
     "CONFIG_NAME",
+    "DEFAULT_CHUNK_SIZE",
+    "MIN_DRIVE_SIZE",
     "SETTINGS",
     "SIZE_SUFFIXES",
     "WHO",
@@ -376,6 +440,7 @@ __all__ = [
     "ConfigError",
     "Setting",
     "check",
+    "chunk_size_range",
     "default_path",
     "human_size",
     "load",
