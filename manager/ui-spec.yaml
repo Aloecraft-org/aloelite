@@ -40,6 +40,7 @@ rules:
   shell: >
     The page is laid out with AdminLTE 4 (ui/static/VENDOR.md): its header
     across the top, its sidebar as the rail, the explorer in its main area.
+    A listing (files, users, events) and a pane (sign-in, PIN) is a card.
     Bootstrap's own components (modals, dropdowns, tooltips) are used as
     they are.
   phone: >

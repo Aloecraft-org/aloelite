@@ -350,6 +350,8 @@ releases:
         **The Drive Manager is laid out with AdminLTE 4.** Its header
         replaces the top bar and its sidebar is the rail; on a phone the
         rail is AdminLTE's drawer, which Escape or a tap beside it closes.
+        The file list, the users and events tables and the sign-in and PIN
+        panes are AdminLTE cards.
         AdminLTE 4.10.0 is vendored like every other asset, and its
         stylesheet (Bootstrap 5.3.8 with AdminLTE's layout) replaces
         `bootstrap.min.css`. The page's older text is labels and values

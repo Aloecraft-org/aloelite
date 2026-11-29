@@ -798,3 +798,22 @@ technoproj check, changelog check and consistency.
 
 Next (run 2): tables and panels as AdminLTE cards, a phone pass, and the
 header and sidebar-brand heights (they differ by a few pixels).
+
+## 2026-11-29 AdminLTE port, run 2: cards and the phone
+
+Plan: stacked on #33 (branch claude/project-thread-8f29eq-2); the
+coordinator passed on the go and the owner wrote "start" (00:34 UTC).
+Listings and panes as AdminLTE cards, header height equal to the
+sidebar brand, a phone pass, checks green.
+
+Done: the file list (list and grid), the users table, the Add user form,
+the events table, and the sign-in and PIN panes are cards; a table in a
+card gets the card's padding on its outer columns. The header is 3.5rem,
+AdminLTE's sidebar-brand height, so the two bottom borders are one line.
+The Events link's active colour was AdminLTE's grey (its selector won);
+it is the rail's blue again. Phone pass by screenshot (390px): header,
+drawer, PIN card, list with sizes folded under names, grid, users and
+events pages; nothing overflowed and nothing needed changing.
+
+Checked: all six browser checks after the card change, test_ui_spec and
+test_web_files, technoproj-changelog check.
