@@ -67,9 +67,11 @@ planned: []
 
 releases:
   - version: "0.5.0"
-    date: null
-    status: unreleased
-    stable: false
+    date: "2026-11-29"
+    status: released
+    stable: true
+    latest: true
+    mirror: true
     api_version: 5
     summary: |
       **The Drive Manager is a place to keep drives, not a demo.** It has
@@ -1130,7 +1132,6 @@ releases:
     date: 2026-09-12
     status: released
     stable: true
-    latest: true
     mirror: true
     candidates:
       - version: "0.4.0rc1"
