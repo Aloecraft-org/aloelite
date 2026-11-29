@@ -479,6 +479,12 @@ class Db:
                 mint.fence(row["wm_ts"], row["wm_seq"])
         return mint
 
+    def forget_volume(self, volume: str) -> None:
+        """Drop this connection's id mint for a volume that no longer exists
+        (delete_volume). A mint is per volume and nothing else names it."""
+        self._mints.pop(volume, None)
+        self._pending_wm.pop(volume, None)
+
     def create_monotonic(self, insert_template: str, params: Mapping[str, Any]) -> str:
         """Create a node/edge with a host-minted monotonic id, passed to the
         template as :id. `params` must include 'volume' (which may be None on

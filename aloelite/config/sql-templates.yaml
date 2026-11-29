@@ -837,6 +837,55 @@ mutation:
     consumed_by: [purge]
     notes: "Hard removal, step 2. content, manifest and xattr rows cascade; pool chunks are reclaimed by the next prune_content (CV-7), since a chunk may be shared."
 
+  delete_volume_locks:
+    sql: |
+      DELETE FROM lock
+      WHERE node_id IN (SELECT node_id FROM node WHERE volume_id = :volume)
+    params: { volume: "VolumeId being deleted" }
+    returns: rowcount
+    consumed_by: [delete_volume]
+    notes: "delete_volume, step 1: every lock on one of the volume's nodes, whichever mount holds it. lock.node_id has no cascade, so a lock left behind would refuse step 5."
+
+  delete_volume_mounts:
+    sql: |
+      DELETE FROM mount WHERE volume_id = :volume
+    params: { volume: "VolumeId being deleted" }
+    returns: rowcount
+    consumed_by: [delete_volume]
+    notes: "delete_volume, step 2: every mount row of the volume, retired ones included; their remaining locks cascade. A valid one was refused by check_volume_mounted before this ran, unless the caller forced it."
+
+  delete_volume_edges:
+    sql: |
+      DELETE FROM edge WHERE volume_id = :volume
+    params: { volume: "VolumeId being deleted" }
+    returns: rowcount
+    consumed_by: [delete_volume]
+    notes: "delete_volume, step 3: every placement record of the volume, archived ones included (edge_volume serves it). A placement that names one of the volume's nodes from ANOTHER volume is an edge_volume_mismatch anomaly: it is left in place and makes step 5 fail on the foreign key."
+
+  unlink_root:
+    sql: |
+      UPDATE volume SET root_node_id = NULL WHERE volume_id = :volume
+    params: { volume: "VolumeId being deleted" }
+    returns: rowcount
+    consumed_by: [delete_volume]
+    notes: "delete_volume, step 4, the reverse of link_root: the volume row references its root node, so the reference is dropped before the nodes are. 0 rows => not_found."
+
+  delete_volume_nodes:
+    sql: |
+      DELETE FROM node WHERE volume_id = :volume
+    params: { volume: "VolumeId being deleted" }
+    returns: rowcount
+    consumed_by: [delete_volume]
+    notes: "delete_volume, step 5: every node of the volume, the root included. content, manifest, commit and xattr rows cascade. A foreign key failure here means something outside the volume still references one of its nodes: the caller reports corrupt and the transaction is rolled back."
+
+  delete_volume:
+    sql: |
+      DELETE FROM volume WHERE volume_id = :volume
+    params: { volume: "VolumeId being deleted" }
+    returns: rowcount
+    consumed_by: [delete_volume]
+    notes: "delete_volume, step 6: the volume row, and with it the wrapped volume key. The pool sweep (prune_content_chunks) follows in the same transaction, so chunks nothing else references are gone when the operation returns."
+
   update_volume_crypto:
     sql: |
       UPDATE volume SET enc_mode = :enc_mode, wrapped_key = :wrapped_key, wrap_nonce = :wrap_nonce
@@ -957,6 +1006,20 @@ validation:
       Overlapping rw mounts are an explicit opt-in (allow_overlap) -- id
       correctness never depends on this (D-1/D-2); entry write locks
       arbitrate actual write-write conflicts. ro mounts never conflict.
+
+  check_volume_mounted:
+    sql: |
+      SELECT mount_id FROM valid_mount
+      WHERE volume_id = :volume
+      ORDER BY created_at, mount_id
+      LIMIT 1
+    params: { volume: "VolumeId about to be deleted" }
+    returns: "{ mount_id } of a valid mount on the volume, or empty"
+    consumed_by: [delete_volume]
+    notes: >
+      A row => mount_conflict, unless the caller forces the delete. Reads
+      valid_mount, so a retired mount or one whose lease has run out never
+      refuses: only a mount something may still be using does.
 
   check_cycle:
     sql: |
@@ -1215,11 +1278,12 @@ maintenance:
       WHERE chunk_hash NOT IN (SELECT chunk_hash FROM content_version)
     params: {}
     returns: rowcount
-    consumed_by: [prune_content]
+    consumed_by: [prune_content, delete_volume]
     notes: >
       CV-7 step 2: after non-retained manifest rows are gone, sweep pool chunks
       that no surviving manifest row references. Liveness = referenced by any
-      retained version of any node.
+      retained version of any node. delete_volume runs it as its last step,
+      once the volume's manifests have cascaded away.
 
   health_check:
     sql: |
