@@ -317,6 +317,12 @@ host_policy:
       "Turn on WebDAV" and "Turn off WebDAV" in a drive's three-dot menu,
       and the WebDAV setting on a volume's Info card. What is in force is
       still shown there, read-only, with the address.
+  # Not a setting: what the host cannot do is not offered either.
+  cannot:
+    host_mount: >
+      "Mount the drive" in a drive's three-dot menu and "FUSE mount…" in a
+      volume's, on a host that cannot make a FUSE mount. "Unmount the
+      drive" and "Unmount" stay for a mount that is there.
   limits:
     max_upload_size: >
       A file larger than the host takes in one upload is not sent. The page

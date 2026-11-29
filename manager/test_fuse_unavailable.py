@@ -59,6 +59,41 @@ def test_a_volume_mount_without_mode_answers_503(manager):
     assert not mnt.exists() or os.listdir(mnt) == []
 
 
+def test_policy_says_the_host_cannot_mount_and_what_it_lacks(manager):
+    """What the page reads so as not to offer a mount (GET /policy)."""
+    c, _store, _mnt = manager
+
+    r = c.get("/policy")
+
+    assert r.json["host_mount"] == {"allowed": False, "missing": _MISSING}
+
+
+def test_policy_says_a_host_with_fuse_can_mount(tmp_path):
+    """Asked on each request: FUSE that arrives is reported without a restart."""
+    store = JsonVolumeStore(str(tmp_path / "store.json"))
+    lacks = [_MISSING]
+    supervisor = MountSupervisor(
+        store,
+        aloelite_root=str(tmp_path),
+        mnt_dir=str(tmp_path / "mnt"),
+        fuse_check=lambda: lacks[0],
+    )
+    app = create_app(
+        store, supervisor=supervisor, aloelite_root=str(tmp_path), config=Config({})
+    )
+    app.testing = True
+    c = app.test_client()
+    try:
+        assert c.get("/policy").json["host_mount"]["allowed"] is False
+
+        lacks[0] = None
+
+        assert c.get("/policy").json["host_mount"] == {"allowed": True, "missing": None}
+    finally:
+        supervisor.shutdown()
+        store.close()
+
+
 def test_a_direct_attach_still_works(manager):
     c, store, _ = manager
     vid = c.post("/volumes", json={"name": "photos"}, headers=_H).json["id"]

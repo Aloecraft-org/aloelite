@@ -374,7 +374,8 @@
           <ul class="dropdown-menu dropdown-menu-end" style="font-size:.85rem;">
             <li><a class="dropdown-item" href="#" @click.prevent="addVolume(f)">Add a volume</a></li>
             <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename the drive</a></li>
-            <li x-show="!f.mount">
+            <!-- only where the host can make a mount; one that is there can still be undone -->
+            <li x-show="!f.mount && can('host_mount')">
               <a class="dropdown-item" href="#" @click.prevent="mountFs(f)">Mount the drive</a></li>
             <li x-show="f.mount">
               <a class="dropdown-item" href="#" @click.prevent="unmountFs(f)">Unmount the drive</a></li>
@@ -423,7 +424,8 @@
                   <a class="dropdown-item" href="#" @click.prevent="openVol(v)">Attach</a></li>
                 <li x-show="v.mounted && v.frontend === 'direct' && attachedFor(v)">
                   <a class="dropdown-item" href="#" @click.prevent="detachVol(v)">Detach</a></li>
-                <li><a class="dropdown-item" href="#" @click.prevent="mountVol(v)">FUSE mount…</a></li>
+                <li x-show="can('host_mount')">
+                  <a class="dropdown-item" href="#" @click.prevent="mountVol(v)">FUSE mount…</a></li>
                 <li x-show="v.mounted && v.frontend === 'fuse'">
                   <a class="dropdown-item" href="#" @click.prevent="detachVol(v)">Unmount</a></li>
                 <li><hr class="dropdown-divider"></li>

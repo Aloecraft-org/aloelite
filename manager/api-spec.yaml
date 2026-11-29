@@ -234,6 +234,13 @@ policy:
     in an imported drive, which keeps the chunk size it was made with.
     policy.volume_settings: POST /volumes/<vid>/prune, which removes only
     what the retention in force gave up.
+  host_mount: >
+    Not a setting: whether this host can make a FUSE mount, which GET /policy
+    reports beside the settings. A host without /dev/fuse, fusermount3 or
+    pyfuse3 cannot, and the routes that mount (POST /volumes/<vid>/mount
+    without `mode: direct`, POST /filesystems/<fid>/mount) answer 503 with
+    the same reason. It is asked on each request, so FUSE that arrives on a
+    running host is reported without a restart. Unmounting is not covered.
 
 # ----------------------------------------------------------------------------
 # Routes
@@ -245,12 +252,14 @@ routes:
     method: GET
     summary: what the host lets the caller do
     responses:
-      200: "{create_drive: Who, import_drive: Who, download_drive: Who, volume_settings: Who, max_upload_size: bytes | null, max_drive_size: bytes | null, chunk_size: {min, max, default}}"
+      200: "{create_drive: Who, import_drive: Who, download_drive: Who, volume_settings: Who, webdav: Who, max_upload_size: bytes | null, max_drive_size: bytes | null, chunk_size: {min, max, default}, host_mount: {allowed: bool, missing: str | null}}"
     note: >
       Who is {who: 'everyone' | 'admins' | 'nobody', allowed: bool}. `who`
       is the host's setting and `allowed` the answer for whoever is asking,
-      so the same route answers differently for an admin and a user. A key
-      a client does not know is a setting newer than it.
+      so the same route answers differently for an admin and a user.
+      `host_mount` has no `who`: it is the same for everyone, and `missing`
+      is what the host lacks while `allowed` is false. A key a client does
+      not know is newer than it.
 
   # --- sessions and users ---------------------------------------------------
   - path: /session

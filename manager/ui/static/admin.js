@@ -238,8 +238,9 @@ function app() {
       } catch { this.policy = null; }
     },
     // `what` is a key of GET /policy: create_drive, import_drive,
-    // download_drive, volume_settings. Unknown (no answer yet, or an older
-    // server) counts as allowed: the server still has the last word.
+    // download_drive, volume_settings, webdav, and host_mount (not a
+    // setting: whether the host has FUSE). Unknown (no answer yet, or an
+    // older server) counts as allowed: the server still has the last word.
     can(what) { return this.policy?.[what]?.allowed !== false; },
     // A volume can be made when a drive may be created, or one exists to
     // add it to.

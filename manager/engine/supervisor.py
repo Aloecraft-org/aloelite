@@ -29,7 +29,8 @@ under=<drive>)), so the volumes of one drive stay in separate processes.
 A host without FUSE (no /dev/fuse, fusermount3 or pyfuse3) is refused before
 anything is made: mount and mount_drive raise FuseUnavailable. require_fuse
 asks the same question without mounting, for a caller that gives something up
-before it mounts.
+before it mounts, and fuse_missing answers it without raising, for a caller
+that only reports it.
 
 The FUSE runner, readiness probe, unmount command and FUSE check are
 injectable (with real defaults) so the whole lifecycle is testable without
@@ -200,12 +201,18 @@ class MountSupervisor:
     def mountpoint_for(self, record: VolumeRecord) -> str:
         return f"{str(self.mnt_dir).rstrip('/')}/{record.id}"
 
+    def fuse_missing(self) -> str | None:
+        """What this host lacks to make a FUSE mount, or None. Asked each
+        time, not kept: FUSE can arrive on a running host. GET /policy reports
+        it, so that a page does not offer a mount this host would refuse."""
+        return self._fuse_check() or None
+
     def require_fuse(self) -> None:
         """Raise FuseUnavailable when this host cannot make a FUSE mount.
         mount and mount_drive ask it themselves. A caller asks first when it
         gives something up for the mount, as the API does before it ends a
         volume's sessions."""
-        missing = self._fuse_check()
+        missing = self.fuse_missing()
         if missing:
             raise FuseUnavailable(missing)
 

@@ -129,6 +129,9 @@ _POLICY_WHO = {
     "policy.volume_settings": "change a volume's settings",
     "policy.webdav": "change WebDAV settings",
 }
+# GET /policy's `host_mount` when the app was built without a mount supervisor
+# (create_app(store, None)): the mount routes have nothing to mount with.
+_NO_SUPERVISOR = "this drive manager makes no host mounts"
 
 # Text-ish extensions that an inline (preview) download must serve as
 # text/plain. mimetypes.guess_type is actively wrong for a preview here: it
@@ -2161,7 +2164,8 @@ def create_app(
         would be refused. `allowed` is the answer for whoever is asking;
         `who` is the host's setting. A limit that is not set is null.
         `chunk_size` is what a new volume may be given, and what it gets
-        when nothing is chosen."""
+        when nothing is chosen. `host_mount` is whether this host can make
+        a FUSE mount at all, and what it lacks when it cannot."""
         out: dict = {
             name.split(".", 1)[1]: {"who": config.get(name), "allowed": _may(name)}
             for name in _POLICY_WHO
@@ -2170,6 +2174,11 @@ def create_app(
         out["max_drive_size"] = config.get("policy.max_drive_size") or None
         low, high, default = chunk_size_range(config)
         out["chunk_size"] = {"min": low, "max": high, "default": default}
+        # Not a setting: what the host can do, asked each time. A mount it
+        # cannot make is refused with 503 and the same reason (the mount
+        # routes), so a client need not offer one.
+        missing = _NO_SUPERVISOR if supervisor is None else supervisor.fuse_missing()
+        out["host_mount"] = {"allowed": missing is None, "missing": missing}
         return jsonify(out), 200
 
     @app.get("/health")

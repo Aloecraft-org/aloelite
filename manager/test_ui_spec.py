@@ -130,7 +130,7 @@ def test_the_page_asks_for_every_policy_answer_the_spec_says_it_hides():
 
     hides = set(_SPEC["host_policy"]["hides"])
     assert hides == {name.split(".", 1)[1] for name in _POLICY_WHO}
-    for key in hides:
+    for key in hides | set(_SPEC["host_policy"]["cannot"]):
         assert f"can('{key}')" in _TEMPLATE, f"admin.html never asks can('{key}')"
     assert "'/policy'" in _SCRIPT
     for limit in _SPEC["host_policy"]["limits"]:
