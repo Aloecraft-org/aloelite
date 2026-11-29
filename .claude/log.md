@@ -758,3 +758,67 @@ coming free (an empty deleted file, or content another file still
 holds) reports "No space freed.", and one that finds nothing reports
 "Nothing to free." For a minute both said "Nothing to free.", which was
 not true of the first: what it removed is gone for good.
+
+## 2026-11-29 engine: delete a volume (issue #32)
+
+Plan, written 00:34 UTC before any change. Started 00:17 UTC at the
+owner's "yes" in the thread to the issue and to building the verb
+before step 6. Outside I0 Seed, as the drive manager runs were; his
+word in the thread is the authority. One run, 60 minutes, branch
+claude/project-thread-wwekkv from main f8ab225, one pull request.
+
+What is wrong today: neither engine can delete a volume. The drive
+manager's "Delete volume" on a drive that holds other volumes drops only
+its own record: the files stay in the drive, count toward its size
+limit, cannot be reached from the page, and creating a volume of that
+name again answers 500.
+
+The verb: `delete_volume(fs, volume, force = false) -> void`, raises
+not_found, mount_conflict, corrupt. One transaction:
+  1. refuse with mount_conflict while a VALID mount is on the volume,
+     unless force; with force those mounts end with the volume
+  2. locks on the volume's nodes, then its mount rows (their locks
+     cascade)
+  3. its placements (edge.volume_id), then the root link, then its
+     nodes (content, manifests, commits and xattrs cascade)
+  4. the volume row
+  5. the pool sweep prune_content already runs, so chunks nothing else
+     references are gone when it returns
+A foreign key that refuses any of it is a damaged file: corrupt, and
+nothing is changed.
+
+My decisions, flagged in the pull request for the owner:
+- a live mount refuses the delete (lean safe); force is the override
+- no PIN is asked for: the settings verbs ask for none, and whoever
+  holds the file can delete the file. Access control may change this.
+- the verb sweeps the pool itself. purge leaves that to the next
+  prune_content, but a deleted volume has no later prune of its own,
+  and the space is the point of the issue.
+- freed pages are not zeroed, as with every delete here (SQLite's
+  secure_delete is off); the file shrinks at the next VACUUM.
+
+Steps, in order:
+  1. mount-api.yaml and sql-templates.yaml: the operation and its
+     templates
+  2. Python: ops.delete_volume, the facade method, `volume delete` in
+     the CLI, tests/test_delete_volume.py
+  3. Rust: ops::delete_volume, the table and dispatch in aloelite-api,
+     `volume delete` in the CLI, the same cases as tests
+  4. drive manager: DELETE /volumes/<id> calls it when the drive keeps
+     other volumes; POST /volumes answers 409 when the drive already
+     holds the name; api-spec.yaml and tests
+  5. README, CHANGELOG.yaml (generated files regenerated), the pull
+     request
+
+Conformance: every scenario step acts through a mount, so the suite
+cannot call a verb that takes the handle (purge.yaml says the same of
+the volume settings). Both engines get the same cases as their own
+tests. Letting a scenario call a handle-level verb is a change to the
+suite's format and to both runners; a suggestion for the pull request,
+not this run.
+
+Not touched: manager/ui/, manager/ui-spec.yaml, manager/test_ui_spec.py
+and script/*_check.py. The AdminLTE port the owner asked for in another
+thread owns the page. doc/REQUIREMENTS.md is the owner's: VOL-1 to
+VOL-4 say nothing about deleting a volume, so the requirement goes to
+him as a queue item with its text prepared.
