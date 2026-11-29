@@ -1,17 +1,25 @@
 # ./manager/engine/supervisor.py
 # License: Apache-2.0 (disclaimer at bottom of file)
 """
-manager.engine.supervisor — mount supervisor and per-mount FUSE thread lifecycle.
+manager.engine.supervisor — mount supervisor and per-mount FUSE process lifecycle.
 
-One daemon thread per active FUSE mount, each running its own trio.run() over
-aloelite.fuse.fuse_main(...). A threading.Event is the stop signal; readiness is
+Each active FUSE mount is a child process of its own
+(manager/engine/mount_child.py), watched by one thread here. pyfuse3 keeps a
+single session per process, so mounts cannot share one; and a process keeps a
+crash (segfault, OOM kill) in one volume away from the others and from the
+manager. The thread's threading.Event is the stop signal: the thread then
+closes the child's stdin, which is the child's "unmount". Readiness is
 detected by polling st_dev (a live FUSE mount differs from its parent dir).
 
-Mount/PIN errors are surfaced synchronously to the API: fuse_main performs its
-Aloelite mount *before* the blocking pyfuse3.main loop, so a wrong PIN makes the
-thread exit fast with the error captured; the readiness poll notices the early
-exit and translates BadKey -> BadPin, EncryptionRequired -> EncryptionMismatch.
-This avoids a second (Argon2id-costly) validation mount.
+Mount/PIN errors are surfaced synchronously to the API: the child performs its
+Aloelite mount *before* the blocking pyfuse3.main loop, so a wrong PIN makes it
+exit fast and report the error's class name; the readiness poll notices the
+early exit and translates BadKey -> BadPin, EncryptionRequired ->
+EncryptionMismatch. This avoids a second (Argon2id-costly) validation mount.
+
+A child that dies after it was ready is logged, its dead session is detached,
+and its thread ends; the volume's status then reads mounted but not ready, and
+an unmount clears it. Nothing restarts it.
 
 The FUSE runner, readiness probe, and unmount command are injectable (with real
 defaults) so the whole lifecycle is testable without root, FUSE, or aloelite.
@@ -19,8 +27,11 @@ defaults) so the whole lifecycle is testable without root, FUSE, or aloelite.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import subprocess
+import sys
 import threading
 import time
 
@@ -37,6 +48,25 @@ from .store import VolumeRecord, VolumeStore
 
 _LOG = logging.getLogger("manager.engine.supervisor")
 
+# The child each mount runs in (see its docstring for the protocol).
+CHILD_COMMAND = [sys.executable, "-m", "manager.engine.mount_child"]
+
+# How long a child gets to exit after its stdin closes before SIGKILL.
+CHILD_EXIT_TIMEOUT = 10.0
+
+
+class ChildMountError(Exception):
+    """The error that ended a mount's child process. `kind` is the class name
+    the child reported (BadKey, EncryptionRequired, ...), or "Crashed" for a
+    child that died without reporting one."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+# depth: the default runner — one child process per mount
+
 
 def _default_fuse_runner(
     record: VolumeRecord,
@@ -47,26 +77,55 @@ def _default_fuse_runner(
     *,
     allow_other: bool,
 ) -> None:
-    """Run one mount's FUSE loop to completion (real path). Imports lazily so
-    tests that inject a fake runner never need the aloelite package."""
-    import functools
-
-    import trio
-
-    from aloelite.fuse import fuse_main
-
-    trio.run(
-        functools.partial(
-            fuse_main,
-            sqlite_path,
-            record.name,
-            mountpoint,
-            pin,
-            stop_event=stop_event,
-            allow_other=allow_other,
-            create=True,  # the manager created the volume row; tolerate races
-        )
+    """Run one mount's child process to completion (real path)."""
+    job = {
+        "sqlite_path": sqlite_path,
+        "volume": record.name,
+        "mountpoint": mountpoint,
+        "pin_hex": pin.hex() if pin is not None else None,
+        "allow_other": allow_other,
+        "create": True,  # the manager created the volume row; tolerate races
+    }
+    child = subprocess.Popen(
+        CHILD_COMMAND,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        # its own session: a Ctrl-C at the manager's terminal reaches the
+        # manager, which then stops each mount in order
+        start_new_session=True,
     )
+    try:
+        child.stdin.write(json.dumps(job) + "\n")
+        child.stdin.flush()
+        while child.poll() is None and not stop_event.wait(0.1):
+            pass
+        stopped = stop_event.is_set()
+        child.stdin.close()
+        try:
+            child.wait(CHILD_EXIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _LOG.warning("mount child for %s ignored stop; killing it", mountpoint)
+            child.kill()
+            child.wait()
+        report = child.stdout.read().strip()
+    except BaseException:
+        child.kill()
+        child.wait()
+        raise
+    finally:
+        child.stdout.close()
+    if report:
+        err = json.loads(report)
+        raise ChildMountError(err["error"], err["message"])
+    if child.returncode != 0:
+        if not stopped:
+            _LOG.warning(
+                "mount child for %s died (exit %s)", mountpoint, child.returncode
+            )
+        raise ChildMountError("Crashed", f"mount process exited {child.returncode}")
+    if not stopped:
+        _LOG.warning("mount %s ended without an unmount request", mountpoint)
 
 
 class MountSupervisor:
@@ -139,7 +198,7 @@ class MountSupervisor:
     def _translate(err: BaseException | None) -> Exception:
         if err is None:
             return MountFailed("FUSE thread exited before becoming ready")
-        name = type(err).__name__
+        name = getattr(err, "kind", type(err).__name__)
         if name == "BadKey":
             return BadPin("wrong PIN for encrypted volume")
         if name == "EncryptionRequired":
@@ -155,6 +214,10 @@ class MountSupervisor:
         except BaseException as e:  # noqa: BLE001 — capture to report to caller
             result_box["error"] = e
         finally:
+            if not stop_event.is_set():
+                # the mount ended on its own (its process died): detach the
+                # dead session so the path stops answering ENOTCONN
+                self._unmount_cmd(mountpoint)
             done_event.set()
 
     def _await_ready(self, mountpoint, done_event, result_box) -> None:
@@ -280,6 +343,10 @@ class MountSupervisor:
     def is_active(self, mountpoint: str | None) -> bool:
         if not mountpoint:
             return False
+        with self._lock:
+            entry = self._threads.get(mountpoint)
+        if entry is not None and entry["done"].is_set():
+            return False  # its process has ended, whatever the kernel says
         return bool(self._ready_probe(mountpoint))
 
     def shutdown(self) -> None:

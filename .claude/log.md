@@ -823,3 +823,47 @@ radius is conflicting"): a table's cells painted a square white
 background over the card's rounded corners. Tables in a card now have a
 transparent background, and their corner cells take the card's inner
 radius. Checked: browser_check and ui_check, and a retake.
+
+## 2026-11-29 multi-volume crash isolation fixes
+
+Plan: the owner asked (thread "Assess multi-volume crash isolation",
+01:08 UTC, "yes please do so") for the fixes found by that assessment;
+the coordinator confirmed this thread owns the manager per-process change.
+Outside the roadmap (I0 Seed still active), like the last few runs.
+Branch claude/project-thread-gf8ywf, one pull request.
+1. Engine, both: txn() opens with BEGIN IMMEDIATE. Every txn caller
+   writes; a deferred BEGIN upgraded to a write lock fails SQLITE_BUSY at
+   once instead of waiting busy_timeout, which surfaced as EIO when two
+   daemons wrote volumes in one file.
+2. Engine, both: schema install/migration under BEGIN IMMEDIATE, era read
+   again inside the lock, so two first opens of a new file cannot race
+   ("no such table: edge").
+3. Manager: each FUSE mount runs in its own child process. pyfuse3 keeps
+   one session per process, so two mounts in one process froze the
+   manager. Keep the supervisor's thread per mount as the child's
+   babysitter so the lifecycle and its tests stay.
+Tests for each, then the Every-run checks and a changelog entry.
+
+Done: all three. Engine: txn() is BEGIN IMMEDIATE in db.py and db.rs;
+schema install is one BEGIN IMMEDIATE transaction with the era read again
+inside it (db.py _install_schema, db.rs install_schema), and schema.sql
+lost its own BEGIN/COMMIT around the directory_listing swap (the whole
+script is now one transaction). Manager: manager/engine/mount_child.py is
+one mount per process (job and PIN on stdin, stdin EOF = stop, error as one
+JSON line on stdout); the supervisor's default runner starts it, the
+thread-per-mount lifecycle and test_supervisor.py are unchanged. A child
+that dies on its own gets its dead session lazy-unmounted, and is_active
+reads false for it. No restart policy yet. doc/volume_manager.md said
+"no new process per volume" was a requirement; it now describes the
+process per mount (the owner asked for it). fuse_main's docstring no
+longer claims one-per-thread works.
+
+Checked: new tests tests/test_shared_file_writers.py and
+rust/aloelite-store/tests/shared_file.rs fail on main (2 of 3 Python, 2 of
+3 Rust) and pass here; manager/engine/test_supervisor_fuse.py (real FUSE:
+two mounts side by side, two volumes of one file writing at once, a killed
+child, a killed manager, a wrong PIN). pytest 849 passed; ruff 0.15.8 check
+clean, format --check flags the same 5 Markdown files as main; cargo fmt,
+clippy -D warnings, cargo test --workspace green; technoproj check,
+changelog check and consistency OK. technoproj lockstep check still fails
+on goal.md and the sources.yaml dispatch block, as on main.

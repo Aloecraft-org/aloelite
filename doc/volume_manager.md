@@ -79,19 +79,21 @@ The consumer sees a plain directory. It has no knowledge of FUSE or Aloelite.
 
 ## Architecture
 
-### Single Process, Multiple Volumes
+### One Process per Mount
 
 The manager runs as one Python process containing:
 
-- **API server** (Flask or FastAPI) in the main thread
-- **Mount supervisor** in a dedicated thread
-- **One thread per active FUSE mount**, each running its own `trio.run()` loop
+- **API server** (Flask) in the main thread
+- **Mount supervisor**, with one watcher thread per active FUSE mount
+- **One child process per active FUSE mount** (`manager/engine/mount_child.py`),
+  each running its own `trio.run()` loop and pyfuse3 session
 
-`pyfuse3` with Trio is used for FUSE. Each mount thread is isolated — it owns its
-event loop and its FUSE session. Inter-mount coordination is limited to the mount
-supervisor, which uses thread-safe primitives (locks, events) to track state.
-
-This satisfies the requirement of no new process per volume.
+pyfuse3 keeps a single FUSE session per process, so mounts cannot share one.
+A process also keeps a crash in one volume (segfault, OOM kill) away from the
+other volumes and from the manager. The child reads its job, PIN included,
+from stdin, and unmounts and exits when stdin closes: the supervisor closes it
+to unmount, and the kernel closes it when the manager dies, so no mount
+outlives the manager.
 
 ### Storage Concerns
 
@@ -280,7 +282,7 @@ not an error but should be logged.
 
 ### Mount Readiness Check
 
-After spawning the FUSE thread, the API handler polls in a loop:
+After starting the mount's child process, the API handler polls in a loop:
 
 ```python
 import os, time
@@ -298,15 +300,16 @@ def wait_for_mount(mountpoint, timeout=2.0, interval=0.1):
     return False
 ```
 
-If this returns `False`, the FUSE thread is signalled to stop, the mountpoint
+If this returns `False`, the mount's child is stopped, the mountpoint
 is cleaned up, and the API returns `503`.
 
 ### Unmounting
 
-1. Signal the FUSE thread to stop (via a thread event or Trio cancellation scope).
+1. Signal the mount's watcher thread to stop; it closes the child's stdin.
 2. Call `fusermount3 -uz <mountpoint>` (lazy unmount, safe if consumers still have
    it open).
-3. Join the thread with a timeout (5 seconds). If it does not exit, log and continue.
+3. Join the watcher with a timeout (5 seconds). If it does not exit, log and
+   continue. A child that ignores the stop is killed after 10 seconds.
 4. Run `PRAGMA wal_checkpoint(TRUNCATE)` on the backing SQLite file. This collapses
    any pending WAL frames into the main file, resets WAL size to zero, and leaves
    the backing file in the cleanest possible state for export or backup. Log
@@ -373,14 +376,14 @@ Registered as handlers for both `SIGTERM` and `SIGINT`.
 
 1. Stop accepting new API requests (close the listening socket or set a flag).
 2. For each active mount, in any order:
-   a. Signal the FUSE thread to stop.
+   a. Signal the mount's watcher thread to stop.
    b. Call `fusermount3 -uz <mountpoint>`.
-   c. Join the thread with a 5-second timeout.
+   c. Join the watcher with a 5-second timeout.
 3. Update `VolumeStore`: set all `mounted=False`.
 4. Close the `VolumeStore`.
 5. Exit 0.
 
-If any FUSE thread fails to join within the timeout, log the mountpoint and
+If any watcher fails to join within the timeout, log the mountpoint and
 continue shutdown. Do not block indefinitely.
 
 ---
@@ -473,7 +476,8 @@ aloelite-py/
   manager/
     __init__.py
     api.py              # Flask/FastAPI endpoints (nine routes)
-    supervisor.py       # Mount supervisor thread, FUSE thread lifecycle
+    supervisor.py       # Mount supervisor, per-mount child process lifecycle
+    mount_child.py      # One FUSE mount in its own process
     store.py            # VolumeStore abstraction + JSON implementation
     preflight.py        # All preflight checks
 

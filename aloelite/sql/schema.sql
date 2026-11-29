@@ -492,10 +492,10 @@ CREATE VIEW IF NOT EXISTS subtree AS
 -- a derived object holding no data, and this one returns exactly what the old
 -- one did, so this needs no schema-era bump and costs an older build nothing:
 -- one that opens the file simply reinstalls its own equivalent definition.
--- The pair is wrapped in a transaction because the schema script runs on
--- EVERY open: without it a concurrent opener could observe the moment between
--- the DROP and the CREATE and fail with "no such table".
-BEGIN;
+-- The schema script runs on EVERY open, and each engine runs all of it inside
+-- one write transaction, so a concurrent opener never observes the moment
+-- between the DROP and the CREATE. The script itself must therefore hold no
+-- BEGIN or COMMIT of its own.
 DROP VIEW IF EXISTS directory_listing;
 CREATE VIEW directory_listing AS
   SELECT
@@ -518,7 +518,6 @@ CREATE VIEW directory_listing AS
     FROM active_edge ae JOIN node n ON n.node_id = ae.to_id
   )
   ORDER BY container_id, edge_id, node_id;
-COMMIT;
 
 -- PI-3: no incoming edge of any kind, and not a volume root. Node-side input
 -- to prune.

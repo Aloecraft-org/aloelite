@@ -235,6 +235,86 @@ _MIGRATIONS = {
 }
 
 
+def _schema_statements(script: str) -> list[str]:
+    """The schema script as single statements, so it can run inside one
+    transaction: executescript() commits whatever transaction is open first.
+    A trigger body's inner semicolons do not end its statement."""
+    statements, pending = [], ""
+    for line in script.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            statements.append(pending)
+            pending = ""
+    if pending.strip():
+        statements.append(pending)
+    return statements
+
+
+def _install_schema(conn: sqlite3.Connection, script: str) -> None:
+    """Gate on the file's schema era, migrate it, install the schema, stamp.
+
+    All of it under one write lock (BEGIN IMMEDIATE), with the era read again
+    once the lock is held: two first opens of a new file (two daemons
+    started together) then install the schema once, in turn. Without the
+    lock the second open saw some tables of the first's half-run script and
+    migrated a file that had none of the rest ("no such table: edge"). The
+    stamp is written last, inside the same transaction, so a file stamped at
+    SCHEMA_ERA is a complete one. The script still runs on every open (it
+    replaces derived objects, see schema.sql), so every open writes, as it
+    always has.
+    """
+    era = conn.execute("PRAGMA user_version").fetchone()[0]
+    if era > SCHEMA_ERA:
+        raise Unsupported(
+            f"file was written by a newer aloelite (schema era {era}; "
+            f"this build understands {SCHEMA_ERA}). Upgrade aloelite "
+            f"to open it."
+        )
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        era = conn.execute("PRAGMA user_version").fetchone()[0]
+        fresh = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1"
+            ).fetchone()
+            is None
+        )
+        if era < SCHEMA_ERA:
+            # Table-shape migrations first (new columns, value rewrites),
+            # oldest era to newest, so the derived objects rebuilt below
+            # can reference the new columns. Each step is idempotent; the
+            # stamp at the end is what marks the whole upgrade done. A
+            # fresh file has no tables to migrate -- the schema script below
+            # creates them era-current.
+            if not fresh:
+                for target in range(max(era + 1, 2), SCHEMA_ERA + 1):
+                    step = _MIGRATIONS.get(target)
+                    if step is not None:
+                        step(conn)
+            # Derived objects belong to the installed version, not to the
+            # file's creation era: drop every view and trigger so
+            # the schema script below re-creates them from the CURRENT schema.
+            # They hold no data, so this is always safe; tables keep
+            # IF NOT EXISTS and are never dropped here.
+            derived = conn.execute(
+                "SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view')"
+            ).fetchall()
+            for typ, name in derived:
+                if typ == "trigger":
+                    conn.execute(f'DROP TRIGGER IF EXISTS "{name}"')
+            for typ, name in derived:
+                if typ == "view":
+                    conn.execute(f'DROP VIEW IF EXISTS "{name}"')
+        for statement in _schema_statements(script):
+            conn.execute(statement)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_ERA}")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
 def _check_sqlite_capabilities(conn: sqlite3.Connection) -> None:
     """Refuse a too-old sqlite AT OPEN with an actionable message, instead of
     letting it surface later as a NOT NULL IntegrityError, a wrong-answer NULL
@@ -368,50 +448,11 @@ class Db:
             raise
         db = cls(conn, Templates.load(templates_path))
         if schema_path is not None:
-            era = conn.execute("PRAGMA user_version").fetchone()[0]
-            if era > SCHEMA_ERA:
+            try:
+                _install_schema(conn, _FsPath(schema_path).read_text())
+            except BaseException:
                 conn.close()
-                raise Unsupported(
-                    f"file was written by a newer aloelite (schema era {era}; "
-                    f"this build understands {SCHEMA_ERA}). Upgrade aloelite "
-                    f"to open it."
-                )
-            fresh = (
-                conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1"
-                ).fetchone()
-                is None
-            )
-            if era < SCHEMA_ERA:
-                # Table-shape migrations first (new columns, value rewrites),
-                # oldest era to newest, so the derived objects rebuilt below
-                # can reference the new columns. Each step is idempotent; the
-                # stamp at the end is what marks the whole upgrade done. A
-                # fresh file has no tables to migrate -- executescript below
-                # creates them era-current.
-                if not fresh:
-                    for target in range(max(era + 1, 2), SCHEMA_ERA + 1):
-                        step = _MIGRATIONS.get(target)
-                        if step is not None:
-                            step(conn)
-                # Derived objects belong to the installed version, not to the
-                # file's creation era: drop every view and trigger so the
-                # executescript below re-creates them from the CURRENT schema.
-                # They hold no data, so this is always safe; tables keep
-                # IF NOT EXISTS and are never dropped here.
-                derived = conn.execute(
-                    "SELECT type, name FROM sqlite_master "
-                    "WHERE type IN ('trigger', 'view')"
-                ).fetchall()
-                for typ, name in derived:
-                    if typ == "trigger":
-                        conn.execute(f'DROP TRIGGER IF EXISTS "{name}"')
-                for typ, name in derived:
-                    if typ == "view":
-                        conn.execute(f'DROP VIEW IF EXISTS "{name}"')
-            conn.executescript(_FsPath(schema_path).read_text())
-            conn.execute(f"PRAGMA user_version = {SCHEMA_ERA}")
-            conn.commit()
+                raise
         return db
 
     def close(self) -> None:
@@ -513,8 +554,14 @@ class Db:
         """Atomic boundary for an operation. Commit on success, rollback on any
         exception. Nesting is not supported here (operations are flat); a single
         with-block wraps one whole Mount API operation.
+
+        IMMEDIATE: every operation writes, so it takes the write lock as it
+        begins, where busy_timeout lets it wait for another connection's
+        write. A deferred BEGIN reads first and upgrades later, and SQLite
+        refuses that upgrade at once (SQLITE_BUSY) when another connection
+        committed in between: two daemons on one file then failed writes.
         """
-        self._conn.execute("BEGIN")
+        self._conn.execute("BEGIN IMMEDIATE")
         try:
             yield self
         except BaseException:
