@@ -608,7 +608,12 @@ def create_app(
         except merr.MountTimeout:
             out["reason"] = "not ready in time"
             return out
-        except (merr.AlreadyMounted, merr.BadMountName, merr.MountFailed) as e:
+        except (
+            merr.AlreadyMounted,
+            merr.BadMountName,
+            merr.FuseUnavailable,
+            merr.MountFailed,
+        ) as e:
             out["reason"] = str(e) or "mount failed"
             return out
         rec.mounted = True
@@ -929,6 +934,8 @@ def create_app(
             return jsonify(error="already mounted"), 409
         except merr.BadMountName as e:
             return jsonify(error=str(e)), 400
+        except merr.FuseUnavailable as e:
+            return jsonify(error=str(e)), 503
         except merr.MountTimeout:
             return jsonify(error="mount readiness check timed out"), 503
         except (merr.BadPin, merr.EncryptionMismatch) as e:
@@ -1832,6 +1839,8 @@ def create_app(
             mountpoint = supervisor.mount_drive(name)
         except merr.BadMountName as e:
             return jsonify(error=str(e)), 400
+        except merr.FuseUnavailable as e:
+            return jsonify(error=str(e)), 503
         except merr.AlreadyMounted:
             return jsonify(error="mount name is taken"), 409
         except merr.MountFailed as e:
