@@ -1115,3 +1115,33 @@ tell this program from aloelite's other parts.
 
 Not in this run: the sign-in card's person glyph (he has not answered
 whether the logo goes there), and a title that names the open volume.
+
+Added 04:16 UTC. At 04:12 UTC, with the change made and checked on main,
+the owner wrote in the thread: "Rebase on top of,
+https://github.com/Aloecraft-org/aloelite/pull/37". Nothing was pushed
+yet, so the two commits were replayed onto #37's head e10b523, which
+holds main ef4c96a: this entry now follows #37's, and changelog.json and
+CHANGELOG.md are regenerated from the merged CHANGELOG.yaml. The pull
+request targets #37's branch, claude/project-thread-gf8ywf, and says so
+in its first line.
+
+Done: admin.html says "Aloelite" beside the logo in both places, as the
+header's aria-label and in the sign-in heading. ui-spec.yaml gains
+meta.shown_as and rules.naming; test_ui_spec.py gains
+test_the_page_calls_itself_what_the_spec_says, which fails on the page
+as it was (['Drive Manager', 'Drive Manager']). The changelog's logo
+entry gains a sentence. Unchanged, as planned: the tab's title, the
+Events page, the event phrase.
+
+Checked on main before the move: pytest 830 passed, 3 skipped. On #37's
+head after it: pytest 833 passed, 4 skipped; pinned ruff; technoproj check, changelog
+check and consistency, release check-workflow; script/browser_check.py
+(12 checks) and script/users_check.py (18, sign-in on, desktop and
+phone), both before and after the move. No Rust file is touched and
+cargo was not run again: rust/ under this change is byte for byte #37's
+(tree 7154044), which its own rust job passed on e10b523. Screenshots,
+before and after, desktop and phone, are in the project's files
+(manager-ui/, logo-* before and name-aloelite-* after).
+
+Two guesses the pull request puts to him: the capital A, and leaving the
+tab's title as it is.
