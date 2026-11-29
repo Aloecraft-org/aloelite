@@ -1738,6 +1738,114 @@ and consistency, technoproj release check-workflow, script/browser_check.py
 and script/webdav_check.py as CI runs them, script/users_check.py and
 script/s3_check.py against their own hosts. No Rust file changed.
 
+## 2026-11-29 Logo: big folder, green drop in front (B3)
+
+Plan: the owner asked for the logo on main (V2) with the folder big and
+the green Aloecraft drop moved from behind the folder onto its front,
+replacing the small blue drop; he picked round 6 "B3" (folder about
+1.75x, vertically centred on the disc, larger drop) and said "put that
+in". First logo change under the dev flow (.claude/rules/integration.md):
+branch from dev, pull request into dev.
+
+Done: the same six files as #42 re-rendered from B3 (doc logo and
+favicon SVG, doc PNGs at 768px, manager favicon and 180px apple-touch
+icon). The 0.5.0 changelog bullet describes the new mark; regenerated.
+
+Checked: doc/aloelite.png matches a fresh render of the B3 SVG (0 pixels
+differ); changelog generate, check and consistency; test_web_files.
+
+## 2026-11-29 Storage backends, step 1: the seam in the Python engine
+
+Plan: the owner asked to start on SQL backends other than SQLite
+(Postgres and MariaDB first, SQL Server if practical). Read the October
+scoping doc, both engines and #46/#23, sent him the plan and one open
+choice (which engine goes first; recommended Python, as
+doc/RUST_PORT.md says). This run does only the step every ordering
+needs: a backend seam in the Python engine with SQLite as its one
+backend and no change in behaviour, plus the shared format for a
+per-backend template. Branch from dev, pull request into dev.
+
+Done:
+- `aloelite/backends/`: `Backend` (connect, capability check, connection
+  settings, schema install and era stamp, execute, begin/commit/
+  rollback, compact), the `BACKENDS` registry keyed by reference scheme,
+  and `SqliteBackend`, which now holds what db.py did SQLite's way (the
+  probe, the pragmas, the era migrations, BEGIN IMMEDIATE). Moved, not
+  rewritten.
+- `Db` reaches the database only through its backend. Its two inline
+  statements (the watermark read and flush) use named binds now.
+  `SCHEMA_ERA` stays in db.py (script/checks.py reads it there).
+- `sql-templates.yaml`: an optional `dialects:` map per template.
+  `Templates.load(path, dialect)` picks it. No template has one yet.
+  The Rust build script reads `sql` only, so it is unaffected.
+- Outside db.py: `delete_volume` catches the backend's IntegrityError,
+  `prune --vacuum` calls `Db.compact()`.
+
+Not done, and why:
+- No Postgres or MariaDB code. Next step, after the owner's answer.
+- `Db.connection` still hands out the raw connection (tests, bench and
+  manager/engine/limits.py use it with SQLite PRAGMAs). Those callers
+  are SQLite-only until a second backend exists to test them against.
+- The transaction model for a shared database (one writer at a time by
+  a store-wide lock, as told to the owner) is not built; `begin` is
+  where it goes.
+- An era-6 migration (#46) now belongs in aloelite/backends/sqlite.py,
+  not db.py.
+
+Checks: pytest (933 passed, 6 skipped) before the last formatting-only
+edits, then the files touched after it again (167 passed); ruff 0.15.8;
+technoproj check, technoproj-changelog check and consistency. No Rust
+file changed and cargo was not run here; CI runs it. No changelog
+bullet: nothing a user can see changed, and 0.5.0 is the newest entry
+and is marked released.
+
+## 2026-11-29 SQLite WAL on a mount: the docs were stale, the Rust daemon untested
+
+Plan: the owner quoted the README ("SQLite in WAL mode can't run on an
+aloelite mount: no shared-writable mmap") and asked for it addressed.
+Find why both daemons lack shared mmap, then fix it properly. Branch
+from dev, pull request into dev.
+
+Found: nothing is missing. Both daemons leave the kernel page cache on
+(no direct_io), so MAP_SHARED and the -shm wal-index work within one
+mount. doc/COMPATIBILITY.md already said so and tests/test_posix_surface.py
+holds it for the Python daemon. The README, FAQ, Getting Started and
+Troubleshooting still carried the pre-era-2 statement (and "hard links
+unsupported", equally stale). The Rust daemon had no test of its own:
+mount.rs listed sqlite and mmap as "not ported".
+
+Measured on real mounts (x86_64 cloud box, 3 writer and 2 reader
+processes, 900 one-row commits, WAL): integrity ok on both daemons, no
+reader saw the count go backwards. Rust daemon 209 commits/s and a
+468 MiB volume file at the default 1M chunk, 745/s and 34 MiB at
+--chunk-size 64K. Python daemon 124/s at 1M. ext4 3,255/s. The Rust CLI
+making an aloelite file on a Rust mount leaves it in WAL (header bytes
+18,19 = 2,2).
+
+Done: the four documents now say WAL works, name the one-mount limit and
+point a database at a small chunk size and retention. mount.rs gains
+shared-mapping and sqlite tests (rollback and WAL, WAL across two
+processes) against the daemon binary in its own process.
+
+Learned: a test that maps a file on the mount (sqlite does, for -shm)
+deadlocks if the daemon runs in the test's own process, which is how
+`Mounted` runs it. Three such tests hung until moved to a spawned
+daemon. That is likely why they were never ported.
+
+Not done, and why:
+- No changelog bullet: 0.5.0 is released and CHANGELOG.yaml has no
+  unreleased entry; opening 0.5.1 is release preparation.
+- Two mounts of one volume still do not share locks or mappings
+  (doc/COMPATIBILITY.md, D-4). A WAL database opened through both is
+  not safe. Not measured here.
+- The default chunk size is still 1M, which is what makes a database on
+  a default volume slow and large. Owner's call (noted on 2026-11-28).
+- Not run on ARM or on a 512 MB box.
+
+Checks: cargo fmt, clippy, cargo test -p aloelite-fuse; pytest
+tests/test_posix_surface.py with pyfuse3; technoproj check,
+technoproj-changelog check and consistency.
+
 ## 2026-11-29 drive manager: drives first (the owner's first-run feedback on 0.5.0)
 
 Asked by the owner in the project thread "Collect 0.5.0 feedback", from a

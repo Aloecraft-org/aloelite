@@ -232,8 +232,8 @@ aloelite-fuse -f vault.fs ~/vault --pin          # bare --pin: prompts
 
 Large sequential copies stream with bounded memory, and random-access
 programs work too — writes are committed in atomic batches. Symlinks
-are supported, and SQLite databases run in rollback-journal mode (see
-Troubleshooting for the recipe).
+are supported, and SQLite databases run in WAL and rollback-journal
+mode (see Troubleshooting for the settings a database wants).
 
 ---
 

@@ -426,9 +426,9 @@ asset names, and every merge to `main` cuts a dev build.
   WebDAV is turned on for the drive (its menu in the web UI, or `PUT
   /filesystems/<id>/webdav`) or for the volume (its Info card, or
   `PUT /volumes/<id>/webdav`). The setting is kept across restarts.
-- **aloelite has a new logo**, in the new Aloecraft family: the
-  Aloecraft drop on its blue disc, with an open folder carrying a small drop
-  in front of it. It replaces the old logo and favicon in `doc/`, and
+- **aloelite has a new logo**, in the new Aloecraft family: a large
+  open folder on the Aloecraft blue disc and leaf, with the green
+  Aloecraft drop on its front. It replaces the old logo and favicon in `doc/`, and
   the Drive Manager now has a favicon, a home-screen icon, and the
   logo as its sidebar brand. Its page calls itself Aloelite beside the
   logo and on the sign-in pane, where it said "Drive Manager".
