@@ -630,6 +630,7 @@ routes:
       404: "no such filesystem"
       409: "already mounted, or the name is taken by another mount"
       500: "the directory could not be made, or no volume could be mounted (the drive is then not mounted)"
+      503: "FUSE is unavailable on this deployment"
     auth: open
     note: >
       The drive's mount is a directory, not a FUSE session: each volume

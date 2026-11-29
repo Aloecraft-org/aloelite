@@ -858,6 +858,15 @@ releases:
         separate module. The browser suite passes unchanged on it. (#8)
     fixed:
       - |
+        **A FUSE mount on a host without FUSE answers 503.** `POST
+        /volumes/<id>/mount` without `"mode": "direct"`, on a host with no
+        `/dev/fuse`, `fusermount3` or `pyfuse3`, answered a bare HTML 500:
+        the mount failed, and its rollback's call to `fusermount3` failed
+        over it. Both mount routes now answer the 503 the API promises,
+        with a JSON error that says what is missing, before anything is
+        made on the host, and a rollback no longer needs `fusermount3`.
+        ([#20](https://github.com/Aloecraft-org/aloelite/issues/20))
+      - |
         **A FUSE mount name stays inside the mount directory.** `POST
         /volumes/<id>/mount` took `mount_name` as a path, so `"../x"` made
         the drive manager create a directory outside its mount directory,

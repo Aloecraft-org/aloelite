@@ -32,6 +32,11 @@ class MountFailed(ManagerError):
     """FUSE thread died before/while becoming ready (-> 500)."""
 
 
+class FuseUnavailable(ManagerError):
+    """A FUSE mount asked of a host that cannot make one: no /dev/fuse,
+    fusermount3 or pyfuse3 (-> 503)."""
+
+
 class BadMountName(ManagerError):
     """A mount name that is not one path component under the mount directory,
     such as "../x" or "a/b" (-> 400)."""
@@ -59,6 +64,7 @@ __all__ = [
     "NotMounted",
     "MountTimeout",
     "MountFailed",
+    "FuseUnavailable",
     "BadMountName",
     "BadPin",
     "EncryptionMismatch",
