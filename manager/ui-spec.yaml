@@ -84,7 +84,8 @@ vocabulary:
     A FUSE path on the host, and nothing else. A volume a browser is
     connected to is attached, not mounted.
   in use: >
-    Attached by another browser or device, and not by this one.
+    Attached by another browser or device, and not by this one. Also said
+    of a volume nobody attached here that another program holds a mount on.
   # Words a person must never be shown. test_ui_spec.py searches the page's
   # text, its tooltips and labels, and the sentences in the script.
   retired:
@@ -110,6 +111,13 @@ volume_states:
     means: >
       another browser or device is connected and this one is not; the badge
       carries a tooltip that says so (hover, or tap on a phone)
+    # The same badge on a volume nobody attached through this drive manager,
+    # while another program holds a mount on it (GET /filesystems:
+    # other_mounts): a FUSE daemon run beside the drive manager, say. The
+    # page still attaches such a volume: the engine lets mounts overlap, and
+    # refuses only a host mount over one.
+    other_program:
+      tooltip: In use by another program
   fuse:
     badge: FUSE
     means: mounted at a path on the host, which every client reads through
@@ -130,6 +138,76 @@ drive_mount:
     <reason>"; an encrypted one waits for its PIN. "FUSE mount…" on a volume
     of a mounted drive takes no name: the dialog shows the drive's path, and
     the volume goes under it.
+
+# ----------------------------------------------------------------------------
+# WebDAV: which volumes the WebDAV frontend serves (PUT
+# /filesystems/<fid>/webdav, PUT /volumes/<vid>/webdav). Nothing here is on
+# the page unless the host serves WebDAV.
+# ----------------------------------------------------------------------------
+webdav:
+  rule: >
+    A drive has a setting and a volume has one. A volume's own wins, else
+    its drive's, else off: nothing is served until someone turns it on.
+  drive:
+    # One of the two is in a drive's three-dot menu, by what is in force.
+    actions:
+      "on": Turn on WebDAV
+      "off": Turn off WebDAV
+  volume:
+    # A section of the Info card, headed with the word itself.
+    id: infoDav
+    heading: WebDAV
+    # The setting, where this person may change it: a volume without one of
+    # its own says what its drive gives it, as "Same as the drive (Off)".
+    options: [Same as the drive, "On", "Off"]
+    # Otherwise the same as a property, with what is in force: On or Off.
+    status: Status
+    shows: >
+      While WebDAV is on for the volume: its address, which is the page's
+      own origin and the volume's path, with a Copy button, and what a
+      client signs in with. For an encrypted volume that is the volume's
+      PIN as the password; for a plain volume while sign-in is on, a drive
+      manager user's name and password; for a plain volume while sign-in is
+      off, nothing, and the card has no such row. A volume mounted on the
+      host is not served while it is, and the address says so in its place.
+    address: Address
+    copy: Copy
+    paused: Not served while mounted on the host
+    password: [Password, The volume's PIN]
+    sign_in: [Sign-in, Drive manager user]
+
+# ----------------------------------------------------------------------------
+# S3: what the S3 frontend serves and did (GET /s3). Display only: it is set
+# up where the drive manager is started, nothing about it is set from the
+# page, and none of it is on the page unless the host serves S3.
+# ----------------------------------------------------------------------------
+s3:
+  volume:
+    # A section of the Info card, headed with the word itself.
+    id: infoS3
+    heading: S3
+    rows: [Bucket, Endpoint, Addressing, Status, Last write, Writes, Reads, Errors, Counted since]
+    shows: >
+      The volume's bucket, which is its name. The endpoint, which is the
+      page's own origin, with a Copy button. How a client addresses a
+      bucket. Whether the volume is served, and why not. What the frontend
+      did for the volume since the drive manager started: the last write,
+      which is how recently a replica shipped; writes and reads, each as a
+      count and a size; errors, with the last one's code and time. The card
+      shows what was so when it opened.
+    copy: Copy
+    addressing: [Path-style, "Virtual host (<bucket>.<suffix>)"]
+    status:
+      served: Served
+      not_served: "Not served: <reason>"
+      # one for each reason the server gives (manager/s3.py: NOT_SERVED)
+      reasons:
+        reserved: Name reserved by the drive manager
+        shadowed: Name taken by an earlier volume
+        scope: Outside the access key scope
+        host_mount: Mounted on the host
+        locked: Encrypted, not attached
+    no_write: "None"
 
 # ----------------------------------------------------------------------------
 # Regions. `id` is the element a test or a script may rely on.
@@ -279,6 +357,16 @@ host_policy:
       On a volume's Info card, the retention form and the PIN change.
       Retention is still shown, read-only. "Free up space" stays: it
       removes only what retention already gave up.
+    webdav: >
+      "Turn on WebDAV" and "Turn off WebDAV" in a drive's three-dot menu,
+      and the WebDAV setting on a volume's Info card. What is in force is
+      still shown there, read-only, with the address.
+  # Not a setting: what the host cannot do is not offered either.
+  cannot:
+    host_mount: >
+      "Mount the drive" in a drive's three-dot menu and "FUSE mount…" in a
+      volume's, on a host that cannot make a FUSE mount. "Unmount the
+      drive" and "Unmount" stay for a mount that is there.
   limits:
     max_upload_size: >
       A file larger than the host takes in one upload is not sent. The page

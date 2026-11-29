@@ -26,8 +26,16 @@ unmount_drive). It holds no session of its own: each volume mounted to the
 drive is a mount like any other, at <mnt_dir>/<drive>/<volume> (mount(...,
 under=<drive>)), so the volumes of one drive stay in separate processes.
 
-The FUSE runner, readiness probe, and unmount command are injectable (with real
-defaults) so the whole lifecycle is testable without root, FUSE, or aloelite.
+A host without FUSE (no /dev/fuse, fusermount3 or pyfuse3) is refused before
+anything is made: mount and mount_drive raise FuseUnavailable. require_fuse
+asks the same question without mounting, for a caller that gives something up
+before it mounts, and fuse_missing answers it without raising, for a caller
+that only reports it.
+
+The FUSE runner, readiness probe, unmount command and FUSE check are
+injectable (with real defaults) so the whole lifecycle is testable without
+root, FUSE, or aloelite. A custom runner brings its own FUSE, so with one the
+default check passes.
 """
 
 from __future__ import annotations
@@ -46,11 +54,12 @@ from ..errors import (
     BadMountName,
     BadPin,
     EncryptionMismatch,
+    FuseUnavailable,
     MountFailed,
     MountTimeout,
     NotMounted,
 )
-from .preflight import _is_fuse_active, _lazy_unmount
+from .preflight import _is_fuse_active, _lazy_unmount, fuse_missing
 from .store import VolumeRecord, VolumeStore
 
 _LOG = logging.getLogger("manager.engine.supervisor")
@@ -158,6 +167,7 @@ class MountSupervisor:
         fuse_runner=None,
         ready_probe=None,
         unmount_cmd=None,
+        fuse_check=None,
     ) -> None:
         self.store = store
         self.aloelite_root = aloelite_root
@@ -168,6 +178,13 @@ class MountSupervisor:
         self.poll_interval = poll_interval
         self._ready_probe = ready_probe or _is_fuse_active
         self._unmount_cmd = unmount_cmd or _lazy_unmount
+        # () -> what the host lacks for a FUSE mount, or None
+        if fuse_check is not None:
+            self._fuse_check = fuse_check
+        elif fuse_runner is not None:
+            self._fuse_check = lambda: None
+        else:
+            self._fuse_check = fuse_missing
         # Default runner binds allow_other; a custom runner takes the 4 core args.
         # Runner contract: (record, pin, mountpoint, stop_event, sqlite_path).
         if fuse_runner is not None:
@@ -183,6 +200,21 @@ class MountSupervisor:
     # -- helpers ------------------------------------------------------------
     def mountpoint_for(self, record: VolumeRecord) -> str:
         return f"{str(self.mnt_dir).rstrip('/')}/{record.id}"
+
+    def fuse_missing(self) -> str | None:
+        """What this host lacks to make a FUSE mount, or None. Asked each
+        time, not kept: FUSE can arrive on a running host. GET /policy reports
+        it, so that a page does not offer a mount this host would refuse."""
+        return self._fuse_check() or None
+
+    def require_fuse(self) -> None:
+        """Raise FuseUnavailable when this host cannot make a FUSE mount.
+        mount and mount_drive ask it themselves. A caller asks first when it
+        gives something up for the mount, as the API does before it ends a
+        volume's sessions."""
+        missing = self.fuse_missing()
+        if missing:
+            raise FuseUnavailable(missing)
 
     @staticmethod
     def _check_name(name: str) -> None:
@@ -269,6 +301,7 @@ class MountSupervisor:
         sqlite_path = self.store.sqlite_path_of(record)
         name = mp_path or record.id
         self._check_name(name)
+        self.require_fuse()
         if under is None:
             mountpoint = f"{str(self.mnt_dir).rstrip('/')}/{name}"
         else:
@@ -323,6 +356,7 @@ class MountSupervisor:
         """Make the directory a drive's volumes are mounted under and return
         it. No FUSE session: the directory is the drive's mount."""
         path = self.drive_dir(name)
+        self.require_fuse()
         with self._lock:
             if path in self._threads:
                 raise AlreadyMounted(f"a volume is mounted at {path}")

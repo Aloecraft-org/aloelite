@@ -81,6 +81,10 @@ KINDS: dict[str, Kind] = {
     "drive.deleted": Kind("Drive deleted", "deleted drive {drive}"),
     "drive.mounted": Kind("Drive mounted", "mounted drive {drive} at {subject}"),
     "drive.unmounted": Kind("Drive unmounted", "unmounted drive {drive}"),
+    # {subject} is the setting in words: on, off, or to the default
+    "drive.webdav_changed": Kind(
+        "Drive WebDAV changed", "set WebDAV {subject} for drive {drive}"
+    ),
     # volumes
     "volume.created": Kind(
         "Volume created", "created volume {volume} in drive {drive}"
@@ -101,6 +105,10 @@ KINDS: dict[str, Kind] = {
         "Volume PIN changed", "changed the PIN of volume {volume}"
     ),
     "volume.pruned": Kind("Space freed", "freed up space in volume {volume}"),
+    # {subject}: on, off, or to its drive's setting
+    "volume.webdav_changed": Kind(
+        "Volume WebDAV changed", "set WebDAV {subject} for volume {volume}"
+    ),
 }
 
 PAGE_DEFAULT = 50

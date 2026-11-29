@@ -50,12 +50,27 @@ The frontend mounts at the application root so that `endpoint` needs no path
 component. Flask routes static rules ahead of dynamic ones, so the manager's
 own paths still win; a volume NAMED one of them would be shadowed instead of
 served, which is a confusing failure, so those names are refused by name.
+
+WHICH VOLUMES ARE SERVED, AND WHAT THE PAGE IS TOLD
+---------------------------------------------------
+A bucket is a volume's name, and a name is unique in a drive, not across
+drives: the first volume of a name, as the store lists them, is the bucket.
+A volume mounted on the host (FUSE) is not served while it is (409
+InvalidBucketState), as WebDAV and the page's attach refuse it: the host
+mount is then its one frontend, and a session opened beside it would rewrite
+the record that says where it is mounted.
+
+`bucket_state` says why a volume is not served, in the words of NOT_SERVED,
+and `S3Activity` counts what was done for each volume since this process
+started. `S3Frontend.status` puts the two together for GET /s3, which is all
+the page shows of this frontend: nothing here is set from the page.
 """
 
 from __future__ import annotations
 
 import hashlib
 import threading
+import time
 import uuid
 from contextlib import ExitStack
 from urllib.parse import quote, unquote
@@ -65,7 +80,12 @@ from flask import Blueprint, Response, request
 
 from . import errors as merr
 from .engine import limits
-from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
+from .engine.direct import (
+    FRONTEND_DIRECT,
+    FRONTEND_FUSE,
+    DirectSessionRegistry,
+    drop_unwritten,
+)
 from .engine.store import VolumeRecord, VolumeStore
 from .sigv4 import Credentials, SigV4Error
 from .sigv4 import verify as sigv4_verify
@@ -101,7 +121,24 @@ MAX_MAX_KEYS = 1000
 # above it accommodates a client configured with larger parts.
 MAX_BODY_BYTES = 64 * 1024 * 1024
 
+# How many buffered bodies' worth of parts one multipart upload may stage in
+# memory before Complete writes it (_MultipartUploads): 1 GiB at the default.
+MULTIPART_STAGING_BODIES = 16
+
 _STREAM_CHUNK = 1024 * 1024
+
+# Why a volume is not served as a bucket (bucket_state), in the order asked:
+#   reserved    its name is one the manager serves itself (RESERVED_BUCKETS)
+#   shadowed    an earlier volume has its name, and a bucket is a name
+#   scope       no access key may address its name
+#   host_mount  it is mounted on the host, which is then its one frontend
+#   locked      it is encrypted and not unlocked: this frontend has no PIN
+NOT_SERVED = ("reserved", "shadowed", "scope", "host_mount", "locked")
+
+# What S3Activity counts for a volume. `last_error` is {code, at} or None;
+# the `last_*` times are seconds since the epoch, or None.
+_COUNTERS = ("requests", "writes", "bytes_in", "reads", "bytes_out", "errors")
+_LASTS = ("last_write", "last_read", "last_error")
 
 
 class S3Error(Exception):
@@ -113,6 +150,92 @@ class S3Error(Exception):
         self.message = message
         self.status = status
         self.key = key
+
+
+def bucket_volume(records, bucket: str) -> VolumeRecord | None:
+    """The volume a bucket name addresses: the first of that name."""
+    for rec in records:
+        if rec.name == bucket:
+            return rec
+    return None
+
+
+def _host_mounted(rec: VolumeRecord) -> bool:
+    return bool(rec.mounted and rec.frontend == FRONTEND_FUSE)
+
+
+def bucket_state(
+    rec: VolumeRecord,
+    records,
+    registry: DirectSessionRegistry,
+    credentials: dict[str, Credentials],
+) -> str | None:
+    """Why `rec` is not served as a bucket right now, as one of NOT_SERVED,
+    or None: it is. What a request for it would meet, asked without one."""
+    if rec.name in RESERVED_BUCKETS:
+        return "reserved"
+    first = bucket_volume(records, rec.name)
+    if first is not None and first.id != rec.id:
+        return "shadowed"
+    if not any(c.may_access(rec.name) for c in credentials.values()):
+        return "scope"
+    if _host_mounted(rec):
+        return "host_mount"
+    if rec.encrypted and not registry.is_unlocked(rec.id):
+        return "locked"
+    return None
+
+
+class S3Activity:
+    """What the frontend did for each volume since this process started.
+
+    Counters in memory, so a restart begins again and `since` says when. A
+    request that named no volume (an unknown bucket, or none) is counted
+    under None. `staged` is how much multipart staging holds right now, as
+    (uploads, bytes): the blueprint that records here sets it.
+    """
+
+    def __init__(self) -> None:
+        self.since = time.time()
+        self.staged = lambda: (0, 0)
+        self._lock = threading.Lock()
+        self._by_volume: dict[str | None, dict] = {}
+
+    def _row(self, vid: str | None) -> dict:
+        row = self._by_volume.get(vid)
+        if row is None:
+            row = dict.fromkeys(_COUNTERS, 0) | dict.fromkeys(_LASTS)
+            self._by_volume[vid] = row
+        return row
+
+    def request(self, vid: str | None) -> None:
+        with self._lock:
+            self._row(vid)["requests"] += 1
+
+    def wrote(self, vid: str, size: int) -> None:
+        with self._lock:
+            row = self._row(vid)
+            row["writes"] += 1
+            row["bytes_in"] += size
+            row["last_write"] = time.time()
+
+    def read(self, vid: str, size: int) -> None:
+        with self._lock:
+            row = self._row(vid)
+            row["reads"] += 1
+            row["bytes_out"] += size
+            row["last_read"] = time.time()
+
+    def failed(self, vid: str | None, code: str) -> None:
+        with self._lock:
+            row = self._row(vid)
+            row["errors"] += 1
+            row["last_error"] = {"code": code, "at": time.time()}
+
+    def of(self, vid: str | None) -> dict:
+        """A volume's counters as they stand; zeros for one never asked for."""
+        with self._lock:
+            return dict(self._row(vid))
 
 
 def _error_response(e: S3Error, resource: str = "") -> Response:
@@ -321,6 +444,12 @@ class _MultipartUploads:
             for uid in [u for u, r in self._uploads.items() if r["vid"] == vid]:
                 del self._uploads[uid]
 
+    def totals(self) -> tuple[int, int]:
+        """(uploads, bytes) staged in memory right now."""
+        with self._lock:
+            held = [r["bytes"] for r in self._uploads.values()]
+        return len(held), sum(held)
+
 
 def create_s3_blueprint(
     store: VolumeStore,
@@ -330,6 +459,7 @@ def create_s3_blueprint(
     region: str = "us-east-1",
     virtual_host_suffix: str | None = None,
     max_body_bytes: int = MAX_BODY_BYTES,
+    activity: S3Activity | None = None,
 ) -> Blueprint:
     """A Flask blueprint serving volumes in `store` over an S3 subset.
 
@@ -340,9 +470,13 @@ def create_s3_blueprint(
     volume PIN is NOT the S3 secret: an S3 key is a separate credential with
     its own scope, because a backup job holding the PIN could also unlock the
     volume through every other frontend.
+
+    `activity` is where what is done here is counted (S3Frontend reads it).
     """
     bp = Blueprint("s3", __name__)
-    uploads = _MultipartUploads(max_body_bytes * 16)
+    uploads = _MultipartUploads(max_body_bytes * MULTIPART_STAGING_BODIES)
+    activity = activity if activity is not None else S3Activity()
+    activity.staged = uploads.totals
 
     # -- auth ---------------------------------------------------------------
     def _authenticate(body: bytes | None) -> Credentials:
@@ -381,17 +515,23 @@ def create_s3_blueprint(
                 "as a bucket" % bucket,
                 400,
             )
-        for rec in store.list():
-            if rec.name == bucket:
-                return rec
-        raise S3Error("NoSuchBucket", "no volume is named %r" % bucket, 404)
+        rec = bucket_volume(store.list(), bucket)
+        if rec is None:
+            raise S3Error("NoSuchBucket", "no volume is named %r" % bucket, 404)
+        return rec
 
     def _mark_mounted(rec: VolumeRecord) -> None:
-        if not rec.mounted or rec.frontend != FRONTEND_DIRECT:
-            rec.mounted = True
-            rec.mountpoint = None
-            rec.frontend = FRONTEND_DIRECT
-            store.put(rec)
+        """The store's view, so that the page agrees the volume is in use.
+        Asked of the store as it is now: a record that says the volume was
+        mounted on the host meanwhile is left as it is (manager/dav.py)."""
+        now = store.get(rec.id) or rec
+        if _host_mounted(now):
+            return
+        if not now.mounted or now.frontend != FRONTEND_DIRECT:
+            now.mounted = True
+            now.mountpoint = None
+            now.frontend = FRONTEND_DIRECT
+            store.put(now)
 
     def _session(rec: VolumeRecord, creds: Credentials):
         """Open the volume. An encrypted volume needs a PIN this frontend does
@@ -401,6 +541,15 @@ def create_s3_blueprint(
         if not creds.may_access(rec.name):
             raise S3Error(
                 "AccessDenied", "this access key may not address %r" % rec.name, 403
+            )
+        if _host_mounted(rec):
+            # A volume has one frontend. No session is opened beside the host
+            # mount, and the record that says where it is mounted is kept.
+            raise S3Error(
+                "InvalidBucketState",
+                "volume %r is mounted on the host and is not served here "
+                "while it is; unmount it to replicate to it" % rec.name,
+                409,
             )
         if not registry.is_unlocked(rec.id):
             if rec.encrypted:
@@ -559,6 +708,7 @@ def create_s3_blueprint(
             resp.headers["Content-Length"] = str(info.size)
             return resp
         data = m.read_all(path)
+        activity.read(rec.id, len(data))
         return Response(data, status=200, headers=headers, mimetype=ctype)
 
     def _do_put(rec, m, key: str, data: bytes) -> Response:
@@ -569,6 +719,7 @@ def create_s3_blueprint(
             # created on demand.
             m.mkdir(parent, parents=True, exist_ok=True)
         _write(m, path, data, _request_metadata())
+        activity.wrote(rec.id, len(data))
         return Response(b"", status=200, headers={"ETag": _etag(m.stat(path))})
 
     def _request_metadata() -> dict[str, str]:
@@ -703,6 +854,7 @@ def create_s3_blueprint(
         if parent != "/":
             m.mkdir(parent, parents=True, exist_ok=True)
         _write(m, path, body, metadata)
+        activity.wrote(rec.id, len(body))
         info = m.stat(path)
         out = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -730,14 +882,35 @@ def create_s3_blueprint(
             raise S3Error("InvalidBucketName", "no bucket in the request", 400)
         return bucket_in_path, unquote(rest).strip("/")
 
+    def _named(bucket_in_path: str | None, rest: str) -> str | None:
+        """The id of the volume a request names, for one refused before its
+        bucket was resolved (a signature that does not match, say): its
+        failure is then the volume's. None when it names no volume."""
+        try:
+            bucket, _ = _split_target(bucket_in_path, rest)
+        except S3Error:
+            return None
+        rec = bucket_volume(store.list(), bucket)
+        return rec.id if rec is not None else None
+
     def _dispatch(bucket_in_path: str | None = None, rest: str = "") -> Response:
         stack = ExitStack()
+        rec = None
+
+        def failed(e: S3Error) -> Response:
+            vid = rec.id if rec is not None else _named(bucket_in_path, rest)
+            if rec is None:
+                activity.request(vid)  # counted below once a bucket resolves
+            activity.failed(vid, e.code)
+            return _error_response(e, request.path)
+
         try:
             needs_body = request.method in ("PUT", "POST")
             data = _body() if needs_body else b""
             creds = _authenticate(data if needs_body else b"")
             bucket, key = _split_target(bucket_in_path, rest)
             rec = _resolve_bucket(bucket)
+            activity.request(rec.id)
             m = stack.enter_context(_session(rec, creds))
 
             args = request.args
@@ -774,13 +947,13 @@ def create_s3_blueprint(
                 return Response(b"", status=204)
             raise S3Error("MethodNotAllowed", "unsupported method", 405)
         except S3Error as e:
-            return _error_response(e, request.path)
+            return failed(e)
         except BaseException as exc:
             if limits.is_full(exc):
                 # leave the session first: the reclaim takes its lock itself
                 stack.close()
                 registry.reclaim(rec.id)
-            return _error_response(_translate(exc), request.path)
+            return failed(_translate(exc))
         finally:
             stack.close()
 
@@ -802,7 +975,75 @@ def create_s3_blueprint(
     return bp
 
 
-__all__ = ["create_s3_blueprint", "S3Error", "RESERVED_BUCKETS"]
+class S3Frontend:
+    """One drive manager's S3 frontend: its routes (`blueprint`), and what it
+    says about itself (`status`). Takes what create_s3_blueprint takes."""
+
+    def __init__(
+        self,
+        store: VolumeStore,
+        registry: DirectSessionRegistry,
+        *,
+        credentials: dict[str, Credentials],
+        virtual_host_suffix: str | None = None,
+        max_body_bytes: int = MAX_BODY_BYTES,
+    ) -> None:
+        self._store = store
+        self._registry = registry
+        self._credentials = credentials
+        self._virtual_host_suffix = (virtual_host_suffix or "").lstrip(".") or None
+        self._max_body_bytes = max_body_bytes
+        self.activity = S3Activity()
+        self.blueprint = create_s3_blueprint(
+            store,
+            registry,
+            credentials=credentials,
+            virtual_host_suffix=virtual_host_suffix,
+            max_body_bytes=max_body_bytes,
+            activity=self.activity,
+        )
+
+    def status(self) -> dict:
+        """GET /s3: how the frontend is addressed and what it holds in
+        memory, and for each volume its bucket, whether it is served
+        (`reason` is one of NOT_SERVED while it is not) and what was done
+        for it since `since`. No secret and no access key id is in it."""
+        records = self._store.list()
+        uploads, staged = self.activity.staged()
+        volumes = {}
+        for rec in records:
+            reason = bucket_state(rec, records, self._registry, self._credentials)
+            volumes[rec.id] = {
+                "bucket": rec.name,
+                "served": reason is None,
+                "reason": reason,
+                **self.activity.of(rec.id),
+            }
+        return {
+            "enabled": True,
+            # None: path-style only, which a client has to be told to use
+            "virtual_host_suffix": self._virtual_host_suffix,
+            "max_body_bytes": self._max_body_bytes,
+            "multipart": {
+                "limit_bytes": self._max_body_bytes * MULTIPART_STAGING_BODIES,
+                "uploads": uploads,
+                "staged_bytes": staged,
+            },
+            "since": self.activity.since,
+            "unresolved": self.activity.of(None),
+            "volumes": volumes,
+        }
+
+
+__all__ = [
+    "NOT_SERVED",
+    "RESERVED_BUCKETS",
+    "S3Activity",
+    "S3Error",
+    "S3Frontend",
+    "bucket_state",
+    "create_s3_blueprint",
+]
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");

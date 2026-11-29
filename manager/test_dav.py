@@ -39,6 +39,7 @@ def _record(vid="v1", name="vol", encrypted=False) -> VolumeRecord:
         mounted=True,
         mountpoint=None,
         frontend=FRONTEND_DIRECT,
+        webdav=True,  # turned on for the volume: unset is off
     )
 
 
@@ -95,6 +96,71 @@ def enc_client(tmp_path):
         except Exception:
             pass
         store.close()
+
+
+@pytest.fixture
+def signed_in_client(tmp_path, monkeypatch):
+    """A plain volume on a drive manager with sign-in on."""
+    from manager import users as musers
+    from manager.config import Config
+
+    monkeypatch.setattr(musers, "SCRYPT_LOG2_N", 4)
+    store = JsonVolumeStore(str(tmp_path / "store.json"))
+    registry = DirectSessionRegistry()
+    rec = _record()
+    registry.unlock(rec, None, str(tmp_path / "vol.sqlite"))
+    store.put(rec)
+    config = Config(
+        {
+            "admin.username": "root",
+            "admin.password_hash": musers.hash_password("correct horse battery"),
+            "signin.lockout_attempts": 3,
+        }
+    )
+    app = create_app(
+        store, supervisor=None, registry=registry, config=config, webdav=True
+    )
+    app.testing = True
+    try:
+        yield app
+    finally:
+        registry.lock(rec)
+        store.close()
+
+
+def _user(name: str, password: str) -> dict:
+    raw = base64.b64encode(f"{name}:{password}".encode()).decode()
+    return {"Authorization": f"Basic {raw}"}
+
+
+def test_sign_in_on_a_plain_volume_needs_a_user(signed_in_client):
+    c = signed_in_client.test_client()
+    r = _propfind(c, "/")
+    assert r.status_code == 401
+    assert r.headers["WWW-Authenticate"].startswith("Basic")
+    assert _propfind(c, "/", headers=_user("root", "wrong")).status_code == 401
+    good = _user("root", "correct horse battery")
+    assert _put(c, "/a.txt", b"hi", headers=good).status_code == 201
+    assert _propfind(c, "/", headers=good).status_code == 207
+    # OPTIONS still answers before auth, so a client learns to send one
+    assert c.open("/dav/v1/", method="OPTIONS").status_code == 200
+
+
+def test_dav_failures_pause_dav_only_and_are_recorded(signed_in_client):
+    c = signed_in_client.test_client()
+    for _ in range(3):
+        assert _propfind(c, "/", headers=_user("root", "wrong")).status_code == 401
+    r = _propfind(c, "/", headers=_user("root", "correct horse battery"))
+    assert r.status_code == 429
+    assert int(r.headers["Retry-After"]) > 0
+    page = c.post(
+        "/session",
+        json={"username": "root", "password": "correct horse battery"},
+        headers={"X-Aloelite": "1"},
+    )
+    assert page.status_code == 200
+    kinds = [e["kind"] for e in c.get("/events").json["events"]]
+    assert "user.sign_in_paused" in kinds
 
 
 def _basic(pin: str) -> dict:

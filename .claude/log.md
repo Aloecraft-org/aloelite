@@ -1430,3 +1430,310 @@ technoproj ci check (on technoproj main, not v0.4.1) reports.
 Next: the owner merges technoproj #28 and cuts a technoproj release; then
 one pull request here bumps the pin, places the new shared rules, turns
 on `fragments` and starts `.claude/log/`.
+
+## 2026-11-29 WebDAV sign-in and lockout settings
+
+Plan: thread "Plan access control and OIDC". Investigation first (issues
+#46 engine key slots, #47 drive manager access control, both titled
+"[Draft until 0.5.0]" at the owner's ask). It found that `/dav` served an
+unencrypted volume with no credential while sign-in was on. The owner
+said yes to the fix, with the lockout as two settings (attempts, delay;
+-1 infinite). One branch from `dev`, one PR into `dev`; keep the
+`manager/dav.py` edit small, since the UI thread's WebDAV-in-the-page
+work edits it too.
+
+Done: `signin.lockout_attempts` and `signin.lockout_seconds` (runtime
+settings, -1 = never pause / no end; a new password or a restart ends an
+endless pause). `Users.check_basic` checks a WebDAV Basic pair, counts
+failures apart from the page's, and remembers a correct pair for
+`BASIC_CACHE_SECONDS` (a changed password or a removed user ends that).
+`/dav` on an unencrypted volume needs a user while sign-in is on; the
+encrypted path (PIN) is unchanged. Changelog: 0.5.0 `security`.
+
+Read as: -1 attempts means never pause; -1 seconds means a pause with no
+end. Said in the PR.
+
+Next: a draft issue for the page to show and set the two settings and to
+say what WebDAV asks for.
+
+## 2026-11-29 a mount without FUSE answers 503 (issue #20)
+
+Plan: the owner agreed in the project thread to fix #20 for 0.5.0. One
+pull request into `dev` on claude/project-thread-hn84j6. Leaves
+manager/dav.py alone (another thread is on it).
+1. preflight: `fuse_missing()` names what is missing (/dev/fuse,
+   fusermount3, pyfuse3), and `_lazy_unmount` tolerates a missing
+   fusermount3 so a rollback cannot hide the first error.
+2. errors: `FuseUnavailable` (-> 503). The supervisor raises it from
+   `mount` and `mount_drive` before it makes a directory, unless a custom
+   runner is injected (tests bring their own FUSE).
+3. api: both mount routes answer it with the spec's 503 and a JSON
+   error; api-spec.yaml adds the 503 to the drive's mount.
+4. Tests, a 0.5.0 `fixed` bullet, ruff, pytest.
+
+Done: all four. `MountSupervisor(fuse_check=)` is the new injection
+point; a custom `fuse_runner` turns the default check off. The drive's
+mount route checks before it makes the directory, so a host without FUSE
+no longer makes and removes one. pytest 882 passed, 5 skipped (the FUSE
+modules); ruff 0.15.8; the four technoproj checks.
+
+Next: the owner merges the pull request into `dev` with the batch.
+
+## 2026-11-29 drive manager, step 6: WebDAV settings in the page
+
+Plan: the owner's go for the next run of step 6 ("Check those out and then
+continue with step 6", after the dev flow landed). Outside the roadmap, like
+the runs before it: roadmap.md is still at I0 Seed. This is this thread's
+first run under .claude/rules/integration.md: the branch starts from `dev`
+(6b818e6, equal to main) and the pull request targets `dev`.
+
+His words for it (2026-11-28): "since WebDAV is already an HTTP protocol,
+this should be fully configurable (if enabled) through the web UI. Like I'd
+want to do it per volume, per drive, etc."
+
+Today WebDAV is one switch at start-up (`--webdav`, ALOELITE_WEBDAV,
+`create_app(webdav=)`), and then `/dav/<volume>` serves every volume.
+
+The reading for this run, to put to him:
+- The start-up switch stays the host's gate ("if enabled"). No page for the
+  host's switch: there is no settings page yet.
+- A drive has a setting and a volume has one. A volume's own setting wins,
+  else its drive's, else on. So a host that serves WebDAV today serves the
+  same volumes after this change, until someone turns one off.
+- A volume WebDAV does not serve does not exist over WebDAV: 404, and its
+  name no longer makes another volume's name ambiguous.
+
+Steps:
+1. Store: `webdav` on FilesystemRecord and VolumeRecord (true, false, or
+   null for "not set"), and one function for what is in force.
+2. dav.py: serve only what is in force. Also mend what #43 left in dav.py:
+   a request for a FUSE-mounted volume opens a direct session and rewrites
+   the record as direct, so the store forgets the host mount. A volume has
+   one frontend, so such a request is refused (409), the record untouched.
+3. API: PUT /filesystems/<fid>/webdav and PUT /volumes/<vid>/webdav, the
+   setting and what is in force on GET /filesystems and GET /volumes,
+   `policy.webdav` for who may change it, two event kinds.
+4. Page: "Turn on WebDAV" and "Turn off WebDAV" in a drive's menu; a WebDAV
+   section on a volume's Info card with the setting and the address.
+5. Tests first for 1 to 3, the page spec and its test, the browser check
+   (CI starts its server with WebDAV on), docs, changelog.
+
+Not in this run: S3 and replication status (the next run of step 6), a
+host-wide switch in the page, WebDAV and a host mount on one volume at the
+same time.
+
+Done by 17:56 UTC, steps 1 to 5 as planned:
+- Store: `webdav` on both records, and `webdav_on(volume, drive)` in
+  manager/engine/store.py for what is in force.
+- dav.py: `_require_volume` answers 404 for a volume not in force, by id
+  and by name, and resolves a name among served volumes only. `_dispatch`
+  answers 409 "mounted on the host" before any session is opened, and
+  `_mark_mounted` does not write over a host mount's record.
+  `_session_token` is untouched: pull request #49 (another thread, sign-in
+  for a plain volume on /dav) edits it.
+- API: the two PUT routes ({"enabled": true | false | null}), `webdav` on
+  GET /filesystems for each drive and volume (null on a host that does not
+  serve WebDAV), `policy.webdav`, the kinds `drive.webdav_changed` and
+  `volume.webdav_changed`. A volume's route is gated like its other
+  settings: 401 for an encrypted volume the caller has not attached.
+- Page: "Turn off WebDAV" and "Turn on WebDAV" in a drive's menu; on a
+  volume's Info card a WebDAV section with "Same as the drive (On|Off)",
+  "On", "Off", the address with Copy, "Not served while mounted on the
+  host", and "Password: The volume's PIN" for an encrypted volume.
+- script/webdav_check.py, and CI's browser job starts its manager with
+  ALOELITE_WEBDAV=1 and runs it after browser_check.py. doc/WEBDAV.md
+  ("Which volumes"), doc/volume_manager.md (the two routes), CHANGELOG.yaml.
+
+Beyond the plan, found by the page against real FUSE: #43 (my own work)
+mounted a drive's volume first and ended its browser sessions after. The
+engine refuses a mount under an attached volume (`MountConflict: an rw
+mount already covers this subtree`), so on a real host "Mount the drive"
+answered 500 for a drive with an attached volume, and #43's test passed
+only because the faked runner did not refuse. Now `_fuse_mount` in api.py
+checks the PIN and the name, ends the sessions, then mounts, for a drive's
+mount and a volume's own. A mount that then fails leaves the volume
+detached. The faked runner in test_drive_mount.py now refuses what the
+engine refuses: with it, #43's own test fails on dev and passes here.
+
+Checked:
+- pytest: 935 passed (115 s), after the last code change except one line
+  ruff format rejoined in api.py; the four manager modules that cover it
+  passed again after that (99). manager/test_webdav_settings.py is new (15
+  tests, one through real FUSE, all failing before the change).
+- ruff 0.15.8 check and format --check, technoproj check,
+  technoproj-changelog check and consistency, technoproj release
+  check-workflow: all pass.
+- script/browser_check.py, then script/webdav_check.py, against one stock
+  manager started as CI starts it: both pass (26 checks in the new one, a
+  WebDAV client that is not the browser, 1280 px and 390 px).
+- The same page against a manager with real FUSE mounts under a scratch
+  directory (a scratch script, 32 checks): the card says "Not served while
+  mounted on the host", the client gets 409, the mount stays the volume's,
+  and it is served again after "Unmount the drive".
+
+Not built, to say so plainly:
+- No switch in the page for the host. Whether a host serves WebDAV is
+  still decided at start-up.
+- A volume cannot be served over WebDAV and mounted on the host at once.
+- The drive's setting shows only as its menu action and on each volume's
+  card. The rail has no WebDAV mark.
+- The address on the card is by id. The by-name address is not shown.
+- CI's browser job has no FUSE, so the 409 is covered by pytest only.
+- S3 and replication status: the next run of step 6.
+
+Found, not changed:
+- A plain volume is served on /dav without a credential, sign-in on or
+  off. #49 changes that, and issue #50 asks for the Info card to name the
+  sign-in as the WebDAV password. This run's card names no password for a
+  plain volume.
+- `policy.webdav` defaults to everyone, like `policy.volume_settings`.
+- Turning WebDAV off for a volume does not end the sessions WebDAV
+  clients opened on it. The 404 comes before any session is used (checked
+  in the browser run). That such a session then stays in the registry
+  until the manager stops is read from the code, not tested.
+- doc/WEBDAV.md says a volume is addressed by id only. dav.py also takes a
+  unique name.
+
+After the pull request opened (#51, 17:56 UTC):
+- CI's browser job failed once. Its Playwright launches the headless
+  shell, which refuses navigator.clipboard.writeText ("Write permission
+  denied") unless the context is granted it, so the page said "Copy failed"
+  and the check waited for "Address copied". Reproduced here with the
+  headless shell binary. The full Chromium the check had run in allows the
+  write. The check now grants the clipboard and compares it with the
+  address on the card. The page is unchanged: a person's browser lets a
+  click write to the clipboard.
+- #49 (sign-in for a plain volume on /dav) landed in dev first, 17:59 UTC.
+  Merged dev into the branch: manager/api.py (the blueprint call keeps
+  url_prefix and takes #49's users and on_paused), this log, and
+  changelog.json (regenerated).
+- With #49 in the tree, a host-mounted plain volume asks for the sign-in
+  before it answers 409 while sign-in is on (one test, failing before the
+  change). An encrypted one answers 409 without its PIN, because checking
+  a PIN opens a session beside the mount.
+- Not built, with #49 in the tree: the Info card does not say that a plain
+  volume's WebDAV asks for the drive manager sign-in while sign-in is on.
+  Issue #50 has it.
+- Checked on the merged tree: pytest 945 passed (125 s); ruff check and
+  format --check; the four technoproj checks; browser_check.py then
+  webdav_check.py (26 checks) in the headless shell against one stock
+  manager with ALOELITE_WEBDAV=1.
+
+After the owner's lean on the default (18:14 UTC). This part came after
+the run's first hour, as follow-up on his and the coordinator's words on
+#51, not as new work:
+- He wrote of "with no setting, WebDAV is on": "I think the answer is no,
+  but I don't know the context to say for sure". The last word is now
+  off: a volume's own setting wins, then its drive's, else it is not
+  served. `drive_webdav_on` in manager/engine/store.py states it once,
+  for dav.py and for the API's answer. A decision card in the thread asks
+  him to settle it: off, on, or off with a host setting that makes unset
+  mean on.
+- What off costs: a host started with --webdav served every volume and
+  now serves none until WebDAV is turned on for a drive or a volume, once.
+  CHANGELOG.yaml says so under `changed`. doc/WEBDAV.md, the README's
+  WebDAV section, doc/WINDOWS.md and the comment in
+  script/windows/Install-AloeliteTasks.ps1 gain the step. The Windows
+  script's commands are unchanged, and neither it nor the guide was run
+  on Windows.
+- manager/test_webdav_settings.py rewritten for the default (19 tests).
+  manager/test_dav.py's volumes are turned on, since unset is off.
+  script/webdav_check.py starts from Off and turns WebDAV on from a
+  volume's Info card and from the drive's menu (28 checks).
+- #48 (a mount on a host without FUSE answers 503) landed in dev. Merged
+  dev into the branch: this log (dev's entry first), CHANGELOG.yaml (both
+  first `fixed` bullets kept), the generated files regenerated. Having
+  both made a gap: this branch's `_fuse_mount` ends a volume's sessions
+  before it mounts, so a host without FUSE would have ended them and then
+  answered 503. `MountSupervisor.require_fuse` (public now, it was
+  `_require_fuse`) is asked before the sessions end (one test in
+  test_drive_mount.py, failing without the change).
+- Found, not changed: doc/WINDOWS.md says an unencrypted volume needs no
+  credentials at all. Since #49 that holds only while sign-in is off.
+- Checked on the merged tree: pytest 952 passed (128 s); ruff 0.15.8
+  check and format --check; technoproj check, technoproj-changelog check
+  and consistency, technoproj release check-workflow; browser_check.py
+  then webdav_check.py (28 checks) in the headless shell against one
+  stock manager started as CI starts it. One docstring in store.py
+  changed after the full run, and the two WebDAV test modules passed
+  again after it (107).
+
+## 2026-11-29 drive manager: the last page items for 0.5.0
+
+Plan, set at 19:45 UTC on the owner's word of 19:42 UTC: "Let's leave the
+install script as rust only. Open an issue to reconcile rust with manager in
+0.5.1, then knock out the remaining UI tasks in one go if you can." Outside
+the roadmap, like the runs before it (roadmap.md is at I0 Seed). One pull
+request into `dev`, one commit per item, pushed as each is done. No agents.
+
+1. Issue #52, "[Draft until 0.5.0] Reconcile the Rust build with the drive
+   manager", holds the gap and today's measurements.
+2. The page offers a host mount only where the host can make one.
+3. The Info card names the sign-in a plain volume's WebDAV takes (one part
+   of #50; the rest of #50 is not in this run).
+4. S3 and replication status, display only. His words (2026-11-28): "the UI
+   should at least be able to display some info from these things, and the
+   manager should not get in the way of being able to set up S3 or
+   replication."
+5. A mount the drive manager did not start shows in the page.
+
+Done by 20:20 UTC:
+- 2: `GET /policy` gains `host_mount {allowed, missing}`, asked of the
+  supervisor on each request (`MountSupervisor.fuse_missing`). The page
+  hides "Mount the drive" and "FUSE mount…" where it is false. CI's host has
+  no pyfuse3, so script/browser_check.py now checks the entries against the
+  answer there; here it was run against a host with FUSE and one without,
+  and against the page as it was, where it fails.
+- 3: "Sign-in: Drive manager user" on the card's WebDAV section, for a plain
+  volume while sign-in is on. script/users_check.py now wants a host that
+  serves WebDAV and walks it with a WebDAV client (401, then 207 with the
+  user's pair).
+- 4: `GET /s3` and an S3 section on the Info card. manager/s3.py gained
+  `S3Frontend`, `S3Activity`, `bucket_state` and `NOT_SERVED`. Replication
+  status is the frontend's own counters for the volume since the process
+  started (last write, writes, reads, errors with the last code); nothing
+  is read from a replica. script/s3_check.py is new and local, like the
+  other page checks that need their own host.
+- 5: `other_mounts` on each volume in the lists, and the "in use" badge with
+  "In use by another program". Tried in a browser beside a real Rust
+  `aloelite-fuse` (0.5.0-dev.24) on a scratch mountpoint; no committed
+  browser check does that, manager/test_other_mounts.py uses a second
+  Python process.
+
+Narrowed against what I told the owner at 19:30 UTC: I said the page would
+"not attach over" such a mount. It still attaches. The engine lets mounts
+overlap on purpose (operations.mount, D-4: "authorization, not
+correctness"), the page's own sessions all pass allow_overlap, and a
+refusal built on mount rows would lock people out through a stale row.
+
+Found on the way, fixed in the same pull request, each in the commit of the
+item that found it:
+- The S3 frontend served a volume mounted on the host: it opened a session
+  beside the mount and rewrote the record as attached, the bug #51 fixed
+  for WebDAV. Now 409 InvalidBucketState, record untouched.
+- A killed drive manager held its volumes for ever: its mounts have no
+  lease and named no holder, so a FUSE daemon was refused the volume. The
+  registry now passes `holder=identity()` and retires dead holders' mounts
+  at unlock. Tried both ways with the dev.24 builds (refused before,
+  mounted after).
+- "Locked" is a retired word (ui-spec.yaml vocabulary). My first wording of
+  one S3 reason used it and test_ui_spec.py did not see it, because it only
+  reads literals with a space in them. The reason now reads "Encrypted, not
+  attached". The test's blind spot is still there.
+
+Not done, and why:
+- A mount left by a drive manager older than this change names no holder.
+  Nothing retires it, and no command does either: `aloelite mounts` lists
+  mounts and there is no verb to end one.
+- The "Who is attached" list does not mark which rows are another
+  program's.
+- S3 holds each body (64 MiB) and a multipart upload (1 GiB) in memory.
+  doc/S3.md says so already; the nano measurements of this morning did not
+  cover S3. `GET /s3` reports what is staged.
+- The rest of #50, the page mounting through the Rust daemon, and the
+  install script: #52, 0.5.1.
+
+Checks: pytest, ruff 0.15.8, technoproj check, technoproj-changelog check
+and consistency, technoproj release check-workflow, script/browser_check.py
+and script/webdav_check.py as CI runs them, script/users_check.py and
+script/s3_check.py against their own hosts. No Rust file changed.

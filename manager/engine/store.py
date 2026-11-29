@@ -68,6 +68,9 @@ class FilesystemRecord:
     # subdirectory. Both None while the drive is not mounted.
     mount_name: str | None = None  # the directory's name under the mount dir
     mountpoint: str | None = None  # manager-internal path, e.g. /mnt/<name>
+    # whether WebDAV serves the drive's volumes, where the host serves WebDAV
+    # at all: True, False, or None for not set (see webdav_on)
+    webdav: bool | None = None
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -98,6 +101,9 @@ class VolumeRecord:
     mount_name: str | None = None
     pin_env: str | None = None
     pin_file: str | None = None
+    # whether WebDAV serves the volume: True, False, or None for "as its
+    # drive" (see webdav_on)
+    webdav: bool | None = None
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -107,6 +113,22 @@ class VolumeRecord:
         # Tolerate unknown keys defensively (forward-compat with later fields).
         fields = {f.name for f in dataclasses.fields(cls)}
         return cls(**{k: v for k, v in d.items() if k in fields})
+
+
+def drive_webdav_on(drive: FilesystemRecord | None) -> bool:
+    """What a drive gives the volumes that have no WebDAV setting of their
+    own: its setting, else off. Off is the last word, so that the host's
+    switch alone serves nothing: a volume is reachable over WebDAV only once
+    someone turned it on, for the volume or for its drive."""
+    return drive is not None and drive.webdav is True
+
+
+def webdav_on(volume: VolumeRecord, drive: FilesystemRecord | None) -> bool:
+    """Whether WebDAV serves `volume` on a host that serves WebDAV: the
+    volume's own setting, else what its drive gives it (drive_webdav_on)."""
+    if volume.webdav is not None:
+        return volume.webdav
+    return drive_webdav_on(drive)
 
 
 @runtime_checkable
@@ -310,7 +332,14 @@ class JsonVolumeStore:
             self._flush_locked()
 
 
-__all__ = ["FilesystemRecord", "VolumeRecord", "VolumeStore", "JsonVolumeStore"]
+__all__ = [
+    "FilesystemRecord",
+    "VolumeRecord",
+    "VolumeStore",
+    "JsonVolumeStore",
+    "drive_webdav_on",
+    "webdav_on",
+]
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");

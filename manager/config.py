@@ -46,6 +46,9 @@ The file is YAML. Dotted names are nested keys:
       max_drive_size: 50G
       volume_settings: admins
       chunk_size_max: 4M
+    signin:
+      lockout_attempts: 5       # -1: never pause
+      lockout_seconds: 60       # -1: until restart or a new password
 """
 
 from __future__ import annotations
@@ -54,6 +57,8 @@ import os
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Mapping
+
+from .users import FOREVER, THROTTLE_AFTER, THROTTLE_SECONDS
 
 CONFIG_ENV = "ALOELITE_CONFIG"
 CONFIG_NAME = "drive-manager.yaml"
@@ -160,6 +165,24 @@ SETTINGS: tuple[Setting, ...] = (
         runtime=True,
     ),
     Setting(
+        "signin.lockout_attempts",
+        int,
+        THROTTLE_AFTER,
+        "ALOELITE_SIGNIN_LOCKOUT_ATTEMPTS",
+        "Failed sign-ins in a row that pause a username. The page and "
+        "WebDAV count separately. -1: never pause.",
+        runtime=True,
+    ),
+    Setting(
+        "signin.lockout_seconds",
+        int,
+        THROTTLE_SECONDS,
+        "ALOELITE_SIGNIN_LOCKOUT_SECONDS",
+        "How long a paused username stays paused. -1: until the drive "
+        "manager restarts or an admin sets the user a new password.",
+        runtime=True,
+    ),
+    Setting(
         "events.keep",
         int,
         100_000,
@@ -226,6 +249,16 @@ SETTINGS: tuple[Setting, ...] = (
         "everyone",
         "ALOELITE_POLICY_VOLUME_SETTINGS",
         "Who may change a volume's settings: its retention and its PIN.",
+        runtime=True,
+        choices=WHO,
+    ),
+    Setting(
+        "policy.webdav",
+        str,
+        "everyone",
+        "ALOELITE_POLICY_WEBDAV",
+        "Who may turn WebDAV on or off for a drive or a volume, where the "
+        "host serves WebDAV.",
         runtime=True,
         choices=WHO,
     ),
@@ -368,6 +401,18 @@ def check(config: Config) -> None:
                     f"{setting.name} is 'admins', which needs sign-in: set "
                     "admin.username, or use 'everyone' or 'nobody'"
                 )
+    attempts = config.get("signin.lockout_attempts")
+    if attempts != FOREVER and attempts < 1:
+        raise ConfigError(
+            f"signin.lockout_attempts is {attempts}: use 1 or more, or "
+            f"{FOREVER} to never pause"
+        )
+    seconds = config.get("signin.lockout_seconds")
+    if seconds != FOREVER and seconds < 0:
+        raise ConfigError(
+            f"signin.lockout_seconds is {seconds}: use 0 or more, or "
+            f"{FOREVER} for a pause with no end"
+        )
     limit = config.get("policy.max_drive_size")
     if 0 < limit < MIN_DRIVE_SIZE:
         raise ConfigError(

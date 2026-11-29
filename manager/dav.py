@@ -15,6 +15,19 @@ mount, no fuse3, and no root -- it works anywhere the manager runs.
 URL space is /dav/<volume-id>/<path>, one DAV collection per volume. The
 volume id (not its name) addresses it, matching every other manager route.
 
+WHICH VOLUMES
+-------------
+The host's switch (--webdav) is the gate, and by itself it serves nothing.
+Under it a drive has a setting and a volume has one (PUT
+/filesystems/<id>/webdav, PUT /volumes/<id>/webdav in manager/api.py): a
+volume's own wins, else its drive's, else off (store.webdav_on). A volume
+WebDAV does not serve is not there: 404, by id and by name, and its name is
+free for another volume.
+
+A volume mounted on the host (FUSE) is not served while it is: 409. A volume
+has one frontend, the host mount is it, and a session opened beside it used
+to rewrite the record so that the store forgot the mount.
+
 LOCKING (CLASS 2)
 -----------------
 OPTIONS answers `DAV: 1, 2`, which is the header the desktop clients gate on:
@@ -63,10 +76,13 @@ presented PIN to the engine mount token that proving it produced, so the KDF
 runs once per credential per manager lifetime and every later request is a
 dict lookup plus an hmac compare. The PIN itself is never stored.
 
-An UNENCRYPTED volume needs no credential, mirroring the JSON API (where a
-plain volume's content routes are open once unlocked). WebDAV is exactly the
-feature that tempts people to bind past loopback, so the mitigation is that
-the whole frontend is opt-in and the bind address still defaults to 127.0.0.1.
+An UNENCRYPTED volume needs no credential while sign-in is off, mirroring
+the JSON API. Once sign-in is on (manager/users.py) it needs a drive manager
+username and password, the same pair the page's sign-in form takes:
+`Users.check_basic` remembers a correct pair for a few minutes so one
+listing is not dozens of scrypt checks, and counts failures apart from the
+page's, so a client retrying a stale saved password pauses only WebDAV for
+that name. An encrypted volume is unchanged: the PIN is its credential.
 
 XML
 ---
@@ -101,6 +117,7 @@ import threading
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import formatdate
+from typing import Callable
 from urllib.parse import quote, unquote, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
@@ -110,12 +127,18 @@ from flask import Blueprint, Response, request
 from . import errors as merr
 from .davlock import MAX_TIMEOUT, LockConflict, LockRegistry, parse_if
 from .engine import limits
-from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
-from .engine.store import VolumeRecord, VolumeStore
+from .engine.direct import (
+    FRONTEND_DIRECT,
+    FRONTEND_FUSE,
+    DirectSessionRegistry,
+    drop_unwritten,
+)
+from .engine.store import VolumeRecord, VolumeStore, webdav_on
 from .httprange import Unsatisfiable, byte_range, if_range_holds
 from .httprange import etag as _etag
 from .httprange import etag_matches as _etag_matches
 from .httprange import parse_etag_list as _parse_etag_list
+from .users import BadCredentials, Throttled, Users
 
 DAV_NS = "DAV:"
 
@@ -465,11 +488,17 @@ def create_dav_blueprint(
     *,
     url_prefix: str = "/dav",
     realm: str = "aloelite",
+    users: Users | None = None,
+    on_paused: Callable[[str], None] | None = None,
 ) -> Blueprint:
-    """A Flask blueprint serving every volume in `store` over WebDAV.
+    """A Flask blueprint serving the volumes in `store` over WebDAV: each
+    one whose own setting, or else its drive's, turns WebDAV on
+    (store.webdav_on). A volume it does not serve is not there: 404.
 
     Registered by manager.api.create_app only when WebDAV is enabled, so an
-    unconfigured manager has no DAV surface at all.
+    unconfigured manager has no DAV surface at all. `users`, when sign-in is
+    on, is who may reach an unencrypted volume; `on_paused(name)` is told
+    when failed WebDAV sign-ins pause a username.
     """
     bp = Blueprint("dav", __name__)
     pins = _PinCache()
@@ -494,6 +523,7 @@ def create_dav_blueprint(
         Windows at the URL, type the PIN, and the volume comes up.
         """
         if not rec.encrypted:
+            _signed_in()
             if not registry.is_unlocked(rec.id):
                 try:
                     registry.unlock(rec, None, store.sqlite_path_of(rec))
@@ -529,14 +559,47 @@ def create_dav_blueprint(
         _mark_mounted(rec)
         return token
 
+    def _signed_in() -> None:
+        """While sign-in is on, the request's Basic pair must be a drive
+        manager user's."""
+        if users is None or not users.enabled:
+            return
+        auth = request.authorization
+        if auth is None or auth.password is None:
+            raise DavFault(401, "sign in required")
+        try:
+            users.check_basic(auth.username, auth.password)
+        except Throttled as e:
+            headers = (
+                {} if e.retry_after is None else {"Retry-After": str(e.retry_after)}
+            )
+            raise DavFault(429, str(e), headers=headers) from e
+        except BadCredentials as e:
+            if e.paused and on_paused is not None:
+                on_paused(e.paused)
+            raise DavFault(401, str(e)) from e
+
     def _mark_mounted(rec: VolumeRecord) -> None:
         """Keep the store's view honest so the web UI and GET /volumes agree
-        that this volume is up, exactly as the mount endpoint does."""
-        if not rec.mounted or rec.frontend != FRONTEND_DIRECT:
-            rec.mounted = True
-            rec.mountpoint = None
-            rec.frontend = FRONTEND_DIRECT
-            store.put(rec)
+        that this volume is up, exactly as the mount endpoint does. Asked
+        of the store as it is now, not as this request found it: a record
+        that says the volume was mounted on the host meanwhile is left as
+        it is, because the host mount is then the volume's frontend."""
+        now = store.get(rec.id) or rec
+        if _host_mounted(now):
+            return
+        if not now.mounted or now.frontend != FRONTEND_DIRECT:
+            now.mounted = True
+            now.mountpoint = None
+            now.frontend = FRONTEND_DIRECT
+            store.put(now)
+
+    def _served(rec: VolumeRecord) -> bool:
+        """The settings: the volume's own, else its drive's, else off."""
+        return webdav_on(rec, store.get_fs(rec.fs_id))
+
+    def _host_mounted(rec: VolumeRecord) -> bool:
+        return bool(rec.mounted and rec.frontend == FRONTEND_FUSE)
 
     def _require_volume(vid: str) -> VolumeRecord:
         """Resolve a volume by ID, or failing that by NAME.
@@ -557,11 +620,16 @@ def create_dav_blueprint(
         An ambiguous name is refused by name rather than resolved to whichever
         record happens to sort first: silently mounting the wrong volume is a
         far worse outcome than a 409 that says which ids to choose between.
+
+        Only a volume WebDAV serves is found, by id or by name. One it does
+        not serve is not there (404), and its name is free for another.
         """
         rec = store.get(vid)
         if rec is not None:
+            if not _served(rec):
+                raise DavFault(404, "no such volume")
             return rec
-        matches = [r for r in store.list() if r.name == vid]
+        matches = [r for r in store.list() if r.name == vid and _served(r)]
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
@@ -1326,6 +1394,16 @@ def create_dav_blueprint(
         stack = ExitStack()
         try:
             rec = _require_volume(vid)
+            # A volume has one frontend. Mounted on the host it is read
+            # through that mount, so no session is opened beside it and its
+            # record, which says where it is mounted, is not rewritten. While
+            # sign-in is on a plain volume says so to a user only (401
+            # first). An encrypted one's PIN cannot be checked without a
+            # session, so it answers without one.
+            if _host_mounted(rec):
+                if not rec.encrypted:
+                    _signed_in()
+                raise DavFault(409, "mounted on the host")
             path = _norm_path(rest)
             handler = _HANDLERS.get(request.method)
             if handler is None:

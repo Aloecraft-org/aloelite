@@ -130,7 +130,7 @@ def test_the_page_asks_for_every_policy_answer_the_spec_says_it_hides():
 
     hides = set(_SPEC["host_policy"]["hides"])
     assert hides == {name.split(".", 1)[1] for name in _POLICY_WHO}
-    for key in hides:
+    for key in hides | set(_SPEC["host_policy"]["cannot"]):
         assert f"can('{key}')" in _TEMPLATE, f"admin.html never asks can('{key}')"
     assert "'/policy'" in _SCRIPT
     for limit in _SPEC["host_policy"]["limits"]:
@@ -143,6 +143,11 @@ def test_every_badge_is_on_the_page():
     for state, entry in _SPEC["volume_states"].items():
         if entry["badge"]:
             assert entry["badge"] in shown, f"{state}: badge text not on the page"
+    # the same badge for a volume another program holds, with its own tooltip
+    other = _SPEC["volume_states"]["in_use"]["other_program"]["tooltip"]
+    shown_when = re.escape('x-show="!v.mounted && v.other_mounts > 0"')
+    badge = re.search(rf"<span {shown_when}[^>]*>", _TEMPLATE)
+    assert badge and f'title="{other}"' in badge.group(0)
 
 
 def test_a_drive_is_mounted_and_unmounted_from_its_menu():
@@ -162,6 +167,84 @@ def test_a_drive_is_mounted_and_unmounted_from_its_menu():
     assert "f.mount.host_path" in _TEMPLATE, "the rail does not say where"
     # a volume of a mounted drive takes no mount name of its own
     assert 'x-show="!driveMount(mountTarget)"' in _TEMPLATE
+
+
+def test_the_info_card_shows_s3_and_sets_nothing():
+    """s3: the Info card's section has the rows the spec lists and nothing to
+    set, the page words every reason the server gives for a volume that is
+    not served, and it asks GET /s3 for all of it."""
+    from manager.s3 import NOT_SERVED
+
+    vol = _SPEC["s3"]["volume"]
+    section = re.search(
+        rf'<div x-show="infoS3" id="{vol["id"]}">(.*?)\n            </div>',
+        _TEMPLATE,
+        re.S,
+    )
+    assert section, "the Info card has no S3 section"
+    card = section.group(1)
+    assert f'<h6 class="info-head">{vol["heading"]}</h6>' in card
+    assert re.findall(r"<dt>([^<]*)</dt>", card) == vol["rows"]
+    assert re.findall(r"<button[^>]*>([^<]*)</button>", card) == [vol["copy"]]
+    assert not re.search(r"<(select|input|form)\b", card), "the section sets something"
+    assert f"'{vol['no_write']}'" in card
+
+    table = re.search(r"_S3_NOT_SERVED: \{(.*?)\n    \},", _SCRIPT, re.S)
+    assert table, "admin.js no longer declares _S3_NOT_SERVED"
+    reasons = vol["status"]["reasons"]
+    assert re.findall(r"^\s*(\w+):", table.group(1), re.M) == list(NOT_SERVED)
+    assert list(reasons) == list(NOT_SERVED)
+    for words in reasons.values():
+        assert words in table.group(1), words
+    status = vol["status"]
+    assert f"'{status['served']}'" in _SCRIPT
+    assert status["not_served"].split("<")[0] in _SCRIPT
+    for words in vol["addressing"]:
+        assert words.split("(")[0] in _SCRIPT, words
+    assert "'GET', '/s3'" in _SCRIPT
+
+
+def test_webdav_is_set_from_a_drive_s_menu_and_a_volume_s_info_card():
+    """webdav: a drive's two actions are in its menu, each bound to the call
+    that sets it; the Info card has the section with its options, the
+    address and its Copy button; and none of it shows unless the host serves
+    WebDAV."""
+    dav = _SPEC["webdav"]
+    for call, label in (
+        ("setDriveDav(f, true)", dav["drive"]["actions"]["on"]),
+        ("setDriveDav(f, false)", dav["drive"]["actions"]["off"]),
+    ):
+        item = re.search(rf'@click\.prevent="{re.escape(call)}">([^<]*)</a>', _TEMPLATE)
+        assert item and item.group(1) == label, f"{label!r} is not in a drive's menu"
+    assert "'PUT', `/filesystems/${f.id}/webdav`" in _SCRIPT
+    assert "'PUT', `/volumes/${this.infoVol.id}/webdav`" in _SCRIPT
+
+    volume = dav["volume"]
+    section = re.search(
+        rf'<div x-show="infoDav" id="{volume["id"]}">(.*?)\n            </div>',
+        _TEMPLATE,
+        re.S,
+    )
+    assert section, "the Info card has no WebDAV section"
+    card = section.group(1)
+    assert f'<h6 class="info-head">{volume["heading"]}</h6>' in card
+    same, on, off = volume["options"]
+    assert f">{on}</option>" in card and f">{off}</option>" in card
+    assert f"`{same} (" in _SCRIPT, "the unset option does not say what the drive gives"
+    labels = (volume["status"], volume["address"])
+    for label in (*labels, volume["password"][0], volume["sign_in"][0]):
+        assert f">{label}</dt>" in card, label
+    for value in (volume["paused"], volume["password"][1], volume["sign_in"][1]):
+        assert f">{value}</" in card, value
+    # which of the two a volume has: the PIN if it is encrypted, else a
+    # user while sign-in is on
+    assert "this.infoDav?.on && this.infoVol?.encrypted" in _SCRIPT
+    assert "!this.infoVol.encrypted && this.usersOn" in _SCRIPT
+    assert f">{volume['copy']}</button>" in card
+    # offered only where the host serves it: a drive or a volume then has
+    # `webdav`, and the card's section hangs on the volume's
+    assert """x-show="f.webdav && can('webdav') && !f.webdav.on""" in _TEMPLATE
+    assert """x-show="f.webdav && can('webdav') && f.webdav.on""" in _TEMPLATE
 
 
 def test_the_page_calls_itself_what_the_spec_says():

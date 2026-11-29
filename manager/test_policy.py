@@ -31,6 +31,7 @@ _WHO_SETTINGS = (
     "policy.import_drive",
     "policy.download_drive",
     "policy.volume_settings",
+    "policy.webdav",
 )
 _SIZE_SETTINGS = (
     "policy.max_upload_size",
@@ -190,10 +191,16 @@ def test_the_default_policy_allows_what_was_always_allowed(host):
         "import_drive": {"who": "everyone", "allowed": True},
         "download_drive": {"who": "everyone", "allowed": True},
         "volume_settings": {"who": "everyone", "allowed": True},
+        "webdav": {"who": "everyone", "allowed": True},
         "max_upload_size": None,
         "max_drive_size": None,
         # a volume made without choosing gets 1 MiB, as it always did
         "chunk_size": {"min": 4 << 10, "max": 16 << 20, "default": 1 << 20},
+        # not a setting: this app was built without a mount supervisor
+        "host_mount": {
+            "allowed": False,
+            "missing": "this drive manager makes no host mounts",
+        },
     }
     fid = _drive(c)
     assert c.get(f"/filesystems/{fid}/export").status_code == 200

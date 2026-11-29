@@ -26,8 +26,11 @@ Endpoints:
   POST   /volumes/<id>/checkpoint wal_checkpoint(TRUNCATE)
   POST   /filesystems/<id>/mount  mount a drive: one directory, a volume each
   DELETE /filesystems/<id>/mount  unmount a drive and the volumes under it
+  PUT    /filesystems/<id>/webdav whether WebDAV serves a drive's volumes
+  PUT    /volumes/<id>/webdav     whether WebDAV serves a volume
   GET    /events                  what was done here, and by whom (events.py)
   GET    /policy                  what the host lets the caller do (config.py)
+  GET    /s3                      what the S3 frontend serves and did (s3.py)
   GET    /                        the Drive Manager web UI (manager/ui)
   GET    /admin                   where the UI used to live; redirects to /
 
@@ -64,8 +67,20 @@ from .config import Config, chunk_size_range, human_size
 from .config import check as check_config
 from .config import load as load_config
 from .engine import limits
-from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
-from .engine.store import FilesystemRecord, VolumeRecord, VolumeStore
+from .engine.direct import (
+    FRONTEND_DIRECT,
+    FRONTEND_FUSE,
+    DirectSessionRegistry,
+    drop_unwritten,
+    mounts_of_others,
+)
+from .engine.store import (
+    FilesystemRecord,
+    VolumeRecord,
+    VolumeStore,
+    drive_webdav_on,
+    webdav_on,
+)
 from .engine.supervisor import MOUNT_NAME_RE
 from .events import KINDS as EVENT_KINDS
 from .events import PAGE_DEFAULT as EVENTS_PAGE
@@ -93,6 +108,12 @@ _DIR_NAME_FILL = "-"
 # wrong: it can be mounted to the drive afterwards. Any other reason is a
 # mount that failed.
 _NOT_MOUNTED_YET = ("PIN required", "wrong PIN", "mounted elsewhere")
+# Where the WebDAV frontend (manager/dav.py) is served, when the host serves
+# it: a volume's address is this, its id and a slash.
+DAV_PREFIX = "/dav"
+# A WebDAV setting in the words of the history: a drive's, then a volume's.
+_WEBDAV_SET_DRIVE = {True: "on", False: "off", None: "to the default"}
+_WEBDAV_SET_VOLUME = {True: "on", False: "off", None: "to its drive's setting"}
 _STREAM_CHUNK = 1 << 20
 
 # The host's "who may do this" settings (manager/config.py), each with the
@@ -102,6 +123,7 @@ _STREAM_CHUNK = 1 << 20
 #   policy.import_drive    POST /filesystems/import
 #   policy.download_drive  GET /filesystems/<fid>/export, GET /volumes/<vid>/export
 #   policy.volume_settings PATCH /volumes/<vid>/info, POST /volumes/<vid>/pin
+#   policy.webdav          PUT /filesystems/<fid>/webdav, PUT /volumes/<vid>/webdav
 # policy.max_upload_size guards POST /volumes/<vid>/files/upload and the import.
 # policy.max_drive_size is held by SQLite on every connection opened here and
 # by the session registry (manager/engine/limits.py); a write it stops is a 507.
@@ -112,7 +134,11 @@ _POLICY_WHO = {
     "policy.import_drive": "import a drive",
     "policy.download_drive": "download a drive",
     "policy.volume_settings": "change a volume's settings",
+    "policy.webdav": "change WebDAV settings",
 }
+# GET /policy's `host_mount` when the app was built without a mount supervisor
+# (create_app(store, None)): the mount routes have nothing to mount with.
+_NO_SUPERVISOR = "this drive manager makes no host mounts"
 
 # Text-ish extensions that an inline (preview) download must serve as
 # text/plain. mimetypes.guess_type is actively wrong for a preview here: it
@@ -230,6 +256,11 @@ def create_app(
     )
     registry = registry or DirectSessionRegistry()
     app.config["DIRECT_REGISTRY"] = registry  # reachable for shutdown/tests
+    # The host's switch for the WebDAV frontend, which is registered at the
+    # end of this function. The WebDAV settings below ask for it.
+    if webdav is None:
+        webdav = os.environ.get("ALOELITE_WEBDAV", "") not in ("", "0")
+    app.config["WEBDAV"] = bool(webdav)
     # "cookie" (default): the auth gate IS encryption. An unencrypted volume
     # is open to every client exactly as before -- no cookie, no CSRF header,
     # existing scripts and workflows unchanged. An ENCRYPTED volume is
@@ -257,7 +288,15 @@ def create_app(
     config = config or load_config()
     check_config(config)  # ConfigError: a setting this start cannot honour
     state = state or open_state(":memory:")
-    users = Users(state, admin=config.admin, session_days=config.get("session.days"))
+    users = Users(
+        state,
+        admin=config.admin,
+        session_days=config.get("session.days"),
+        lockout=lambda: (
+            config.get("signin.lockout_attempts"),
+            config.get("signin.lockout_seconds"),
+        ),
+    )
     app.config["USERS"] = users
     app.config["STATE"] = state
     app.config["CONFIG"] = config
@@ -487,15 +526,76 @@ def create_app(
             "host_path": _host_path(fsr.mount_name),
         }
 
+    # -- WebDAV settings -----------------------------------------------------
+    # The host's switch is the gate: without it a drive and a volume report
+    # null and nothing can be set. Under it, store.webdav_on is the rule.
+    def _drive_webdav(fsr: FilesystemRecord) -> dict | None:
+        if not app.config["WEBDAV"]:
+            return None
+        return {"setting": fsr.webdav, "on": drive_webdav_on(fsr)}
+
+    def _volume_webdav(rec: VolumeRecord) -> dict | None:
+        """A volume's setting, what is in force for it (`on`), whether a
+        client gets it right now (`served`: a volume mounted on the host is
+        not, while it is), and the path of its address."""
+        if not app.config["WEBDAV"]:
+            return None
+        on = webdav_on(rec, store.get_fs(rec.fs_id))
+        return {
+            "setting": rec.webdav,
+            "on": on,
+            "served": on and _volume_host_path(rec) is None,
+            "path": f"{DAV_PREFIX}/{rec.id}/",
+        }
+
+    def _webdav_refused():
+        """Why nobody, or not this caller, sets WebDAV here; None to proceed."""
+        if not app.config["WEBDAV"]:
+            return jsonify(error="this host does not serve WebDAV"), 409
+        return _refused("policy.webdav")
+
+    def _webdav_wanted():
+        """The request's `enabled` as (value, None), or (None, the 400)."""
+        body = request.get_json(silent=True)
+        enabled = body.get("enabled", "") if isinstance(body, dict) else ""
+        if enabled is not None and not isinstance(enabled, bool):
+            return None, (jsonify(error="enabled must be true, false or null"), 400)
+        return enabled, None
+
     def _end_attachments(rec: VolumeRecord) -> None:
-        """A volume has one frontend. Once it is mounted on the host, every
-        client reads it through that mount, so the sessions browsers held
-        are closed rather than left holding engine mounts nobody uses."""
+        """A volume has one frontend. Mounted on the host, every client
+        reads it through that mount, so the sessions browsers and WebDAV
+        hold are closed."""
         try:
             registry.lock(rec)
         except merr.NotMounted:
             return
         _note("volume.detached", rec=rec)
+
+    def _fuse_mount(rec: VolumeRecord, pin: bytes | None, directory, **where) -> str:
+        """Mount a volume on the host: supervisor.mount, its result and its
+        errors, after the sessions the volume has are ended. They are ended
+        first because the engine refuses a host mount of a volume a session
+        still holds (MountConflict: the mount takes no overlap). What can be
+        known to fail is asked before that, so that it costs nobody a
+        session: the directory's name, whether the host has FUSE, and an
+        encrypted volume's PIN. A mount that fails after it leaves the
+        volume detached, and the record says so."""
+        attached = rec.mounted and rec.frontend == FRONTEND_DIRECT
+        if attached and MOUNT_NAME_RE.fullmatch(directory or ""):
+            supervisor.require_fuse()  # FuseUnavailable, as the mount would raise
+            if rec.encrypted and registry.is_unlocked(rec.id):
+                try:
+                    # BadPin or EncryptionMismatch, as the mount would raise
+                    registry.detach(rec, registry.attach(rec, pin))
+                except merr.NotMounted:
+                    pass  # its last session ended meanwhile
+            _end_attachments(rec)
+            rec.mounted = False
+            rec.mountpoint = None
+            rec.frontend = None
+            store.put(rec)
+        return supervisor.mount(rec, pin, mp_path=directory, **where)
 
     def _mount_to_drive(rec: VolumeRecord, fsr: FilesystemRecord, pin) -> dict:
         """Mount one volume under its drive's directory, and say how it went.
@@ -510,11 +610,8 @@ def create_app(
             return out
         directory = _volume_dir(rec)
         try:
-            mountpoint = supervisor.mount(
-                rec,
-                pin.encode() if pin else None,
-                mp_path=directory,
-                under=fsr.mount_name,
+            mountpoint = _fuse_mount(
+                rec, pin.encode() if pin else None, directory, under=fsr.mount_name
             )
         except (merr.BadPin, merr.EncryptionMismatch):
             out["reason"] = "wrong PIN"
@@ -522,11 +619,14 @@ def create_app(
         except merr.MountTimeout:
             out["reason"] = "not ready in time"
             return out
-        except (merr.AlreadyMounted, merr.BadMountName, merr.MountFailed) as e:
+        except (
+            merr.AlreadyMounted,
+            merr.BadMountName,
+            merr.FuseUnavailable,
+            merr.MountFailed,
+        ) as e:
             out["reason"] = str(e) or "mount failed"
             return out
-        if rec.mounted:
-            _end_attachments(rec)
         rec.mounted = True
         rec.mountpoint = mountpoint
         rec.frontend = "fuse"
@@ -736,7 +836,19 @@ def create_app(
         except (merr.NotMounted, merr.NotAuthorized):
             return False
 
-    def _volume_item(rec: VolumeRecord) -> dict:
+    def _others(fsr: FilesystemRecord | None) -> dict[str, int]:
+        """volume name -> the valid engine mounts in a drive that this drive
+        manager's sessions do not hold (direct.mounts_of_others): a FUSE
+        daemon it did not start, another program. One look per drive."""
+        if fsr is None:
+            return {}
+        return mounts_of_others(fsr.sqlite_path, registry.mount_ids())
+
+    def _volume_item(rec: VolumeRecord, others: dict[str, int] | None = None) -> dict:
+        """A volume as the lists give it. `others` is its drive's _others,
+        for a caller that lists several volumes of one drive."""
+        if others is None:
+            others = _others(store.get_fs(rec.fs_id))
         item = {
             "id": rec.id,
             "name": rec.name,
@@ -745,6 +857,11 @@ def create_app(
             "mounted": rec.mounted,
             "frontend": rec.frontend,
             "attached": _attached(rec),
+            # mounts somebody else holds. A volume this drive manager mounted
+            # on the host has its own mount child's, which is not one.
+            "other_mounts": 0
+            if rec.mounted and rec.frontend == FRONTEND_FUSE
+            else others.get(rec.name, 0),
         }
         if rec.mounted:
             item["mountpoint"] = rec.mountpoint
@@ -752,11 +869,16 @@ def create_app(
             if host_path is not None:
                 item["host_path"] = host_path
         item["auto_mount"] = rec.auto_mount
+        # {setting, on, served, path}, or null: the host does not serve WebDAV
+        item["webdav"] = _volume_webdav(rec)
         return item
 
     @app.get("/volumes")
     def list_volumes():
-        return jsonify([_volume_item(rec) for rec in store.list()]), 200
+        others = {fsr.id: _others(fsr) for fsr in store.list_fs()}
+        return jsonify(
+            [_volume_item(rec, others.get(rec.fs_id, {})) for rec in store.list()]
+        ), 200
 
     # -- POST /volumes/<id>/mount ------------------------------------------
     @app.post("/volumes/<vid>/mount")
@@ -838,11 +960,13 @@ def create_app(
             host_path = _host_path(mount_name)
             where = {}
         try:
-            mountpoint = supervisor.mount(rec, pin_bytes, mp_path=mount_name, **where)
+            mountpoint = _fuse_mount(rec, pin_bytes, mount_name, **where)
         except merr.AlreadyMounted:
             return jsonify(error="already mounted"), 409
         except merr.BadMountName as e:
             return jsonify(error=str(e)), 400
+        except merr.FuseUnavailable as e:
+            return jsonify(error=str(e)), 503
         except merr.MountTimeout:
             return jsonify(error="mount readiness check timed out"), 503
         except (merr.BadPin, merr.EncryptionMismatch) as e:
@@ -850,8 +974,6 @@ def create_app(
         except merr.MountFailed as e:
             return jsonify(error=str(e) or "mount failed"), 500
 
-        if rec.mounted:
-            _end_attachments(rec)
         rec.mounted = True
         rec.mountpoint = mountpoint
         rec.frontend = "fuse"
@@ -1202,6 +1324,28 @@ def create_app(
             return out
         _note("volume.settings_changed", rec=rec, detail=dict(body))
         return jsonify(out), 200
+
+    @app.put("/volumes/<vid>/webdav")
+    def set_volume_webdav(vid):
+        """Whether WebDAV serves the volume: true, false, or null for "as
+        its drive". Like the volume's other settings, a gated volume's is
+        changed by a client that has attached it."""
+        rec = _require(vid)
+        if rec is None:
+            return jsonify(error="no such volume"), 404
+        if (err := _webdav_refused()) is not None:
+            return err
+        if (err := _change_guard(rec)) is not None:
+            return err
+        enabled, err = _webdav_wanted()
+        if err is not None:
+            return err
+        was = rec.webdav
+        rec.webdav = enabled
+        store.put(rec)
+        if enabled is not was:
+            _note("volume.webdav_changed", rec=rec, subject=_WEBDAV_SET_VOLUME[enabled])
+        return jsonify(id=vid, webdav=_volume_webdav(rec)), 200
 
     @app.post("/volumes/<vid>/prune")
     def prune_volume(vid):
@@ -1672,6 +1816,7 @@ def create_app(
     def list_filesystems():
         out = []
         for fsr in store.list_fs():
+            others = _others(fsr)
             out.append(
                 {
                     "id": fsr.id,
@@ -1682,7 +1827,11 @@ def create_app(
                     "size_bytes": limits.size_of(fsr.sqlite_path),
                     # {name, mountpoint, host_path}, or null: not mounted
                     "mount": _drive_mount(fsr),
-                    "volumes": [_volume_item(v) for v in store.volumes_of(fsr.id)],
+                    # {setting, on}, or null: the host does not serve WebDAV
+                    "webdav": _drive_webdav(fsr),
+                    "volumes": [
+                        _volume_item(v, others) for v in store.volumes_of(fsr.id)
+                    ],
                 }
             )
         return jsonify(out), 200
@@ -1724,6 +1873,8 @@ def create_app(
             mountpoint = supervisor.mount_drive(name)
         except merr.BadMountName as e:
             return jsonify(error=str(e)), 400
+        except merr.FuseUnavailable as e:
+            return jsonify(error=str(e)), 503
         except merr.AlreadyMounted:
             return jsonify(error="mount name is taken"), 409
         except merr.MountFailed as e:
@@ -1764,6 +1915,25 @@ def create_app(
         _unmount_drive(fsr)
         _note("drive.unmounted", fsr=fsr)
         return "", 204
+
+    @app.put("/filesystems/<fid>/webdav")
+    def set_drive_webdav(fid):
+        """Whether WebDAV serves the drive's volumes: true, false, or null
+        for not set, which is on. A volume's own setting wins over it."""
+        fsr = store.get_fs(fid)
+        if fsr is None:
+            return jsonify(error="no such filesystem"), 404
+        if (err := _webdav_refused()) is not None:
+            return err
+        enabled, err = _webdav_wanted()
+        if err is not None:
+            return err
+        was = fsr.webdav
+        fsr.webdav = enabled
+        store.put_fs(fsr)
+        if enabled is not was:
+            _note("drive.webdav_changed", fsr=fsr, subject=_WEBDAV_SET_DRIVE[enabled])
+        return jsonify(id=fid, webdav=_drive_webdav(fsr)), 200
 
     @app.get("/filesystems/<fid>/export")
     def export_filesystem(fid):
@@ -1882,7 +2052,8 @@ def create_app(
             token, user = users.sign_in(body.get("username"), body.get("password"))
         except Throttled as e:
             resp = jsonify(error=str(e))
-            resp.headers["Retry-After"] = str(e.retry_after)
+            if e.retry_after is not None:
+                resp.headers["Retry-After"] = str(e.retry_after)
             return resp, 429
         except BadCredentials as e:
             if e.paused:
@@ -2023,7 +2194,8 @@ def create_app(
         would be refused. `allowed` is the answer for whoever is asking;
         `who` is the host's setting. A limit that is not set is null.
         `chunk_size` is what a new volume may be given, and what it gets
-        when nothing is chosen."""
+        when nothing is chosen. `host_mount` is whether this host can make
+        a FUSE mount at all, and what it lacks when it cannot."""
         out: dict = {
             name.split(".", 1)[1]: {"who": config.get(name), "allowed": _may(name)}
             for name in _POLICY_WHO
@@ -2032,6 +2204,11 @@ def create_app(
         out["max_drive_size"] = config.get("policy.max_drive_size") or None
         low, high, default = chunk_size_range(config)
         out["chunk_size"] = {"min": low, "max": high, "default": default}
+        # Not a setting: what the host can do, asked each time. A mount it
+        # cannot make is refused with 503 and the same reason (the mount
+        # routes), so a client need not offer one.
+        missing = _NO_SUPERVISOR if supervisor is None else supervisor.fuse_missing()
+        out["host_mount"] = {"allowed": missing is None, "missing": missing}
         return jsonify(out), 200
 
     @app.get("/health")
@@ -2077,25 +2254,33 @@ def create_app(
         return render_template("admin.html")
 
     # -- WebDAV (opt-in) ----------------------------------------------------
-    # Off unless asked for. It is a second, write-capable surface on every
-    # volume, and unlike the JSON API it is the feature that tempts people to
-    # bind past loopback -- so it does not appear by accident.
-    if webdav is None:
-        webdav = os.environ.get("ALOELITE_WEBDAV", "") not in ("", "0")
+    # Off unless asked for, twice: by the host at start-up, and then for a
+    # drive or a volume (PUT .../webdav above). It is a second, write-capable
+    # surface on each volume it is turned on for, and unlike the JSON API it
+    # is the feature that tempts people to bind past loopback -- so it does
+    # not appear by accident.
     if webdav:
         from .dav import create_dav_blueprint
 
-        app.register_blueprint(create_dav_blueprint(store, registry))
-    app.config["WEBDAV"] = bool(webdav)
+        app.register_blueprint(
+            create_dav_blueprint(
+                store,
+                registry,
+                url_prefix=DAV_PREFIX,
+                users=users,
+                on_paused=lambda name: _note("user.sign_in_paused", subject=name),
+            )
+        )
 
     # -- S3 (opt-in) --------------------------------------------------------
     # Same posture as WebDAV, and one step stricter: it needs credentials to
     # mean anything, so an enabled-but-unconfigured S3 surface is a startup
     # error rather than an endpoint that authenticates nobody.
+    s3_frontend = None
     if s3 is None:
         s3 = os.environ.get("ALOELITE_S3", "") not in ("", "0")
     if s3:
-        from .s3 import create_s3_blueprint
+        from .s3 import S3Frontend
         from .sigv4 import Credentials
 
         creds = s3_credentials
@@ -2112,15 +2297,24 @@ def create_app(
             k: (v if isinstance(v, Credentials) else Credentials(**v))
             for k, v in creds.items()
         }
-        app.register_blueprint(
-            create_s3_blueprint(
-                store,
-                registry,
-                credentials=creds,
-                virtual_host_suffix=os.environ.get("ALOELITE_S3_VHOST_SUFFIX") or None,
-            )
+        s3_frontend = S3Frontend(
+            store,
+            registry,
+            credentials=creds,
+            virtual_host_suffix=os.environ.get("ALOELITE_S3_VHOST_SUFFIX") or None,
         )
+        app.register_blueprint(s3_frontend.blueprint)
     app.config["S3"] = bool(s3)
+
+    @app.get("/s3")
+    def s3_status():
+        """What the S3 frontend serves and what it did since this process
+        started, for the page to show: nothing about it is set here. A host
+        that does not serve S3 says only that. The path is this app's, not
+        a bucket's: `s3` is a name the frontend reserves."""
+        if s3_frontend is None:
+            return jsonify(enabled=False), 200
+        return jsonify(s3_frontend.status()), 200
 
     @app.get("/admin")
     def admin():

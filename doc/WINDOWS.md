@@ -175,6 +175,9 @@ with no TLS, no certificate, and no registry changes:
 
 ### The short version
 
+Turn WebDAV on for the volume: in the web UI, its Info card, or its drive's
+menu for every volume of the drive. The setting is kept across restarts.
+
 **File Explorer → This PC → Map network drive**, tick *Reconnect at sign-in*,
 and paste:
 

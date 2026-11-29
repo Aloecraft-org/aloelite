@@ -19,6 +19,7 @@ discussed beforehand:
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -189,8 +190,28 @@ def _is_fuse_active(mountpoint: str) -> bool:
         return False
 
 
+def fuse_missing() -> str | None:
+    """What this host lacks to mount a volume with FUSE, or None. Asked
+    before each mount, so a host without FUSE is told so (503) instead of
+    failing half way through a mount."""
+    if not os.path.exists("/dev/fuse"):
+        return "FUSE is unavailable on this host: no /dev/fuse"
+    if shutil.which("fusermount3") is None:
+        return "FUSE is unavailable on this host: fusermount3 is not installed"
+    if importlib.util.find_spec("pyfuse3") is None:
+        return "FUSE is unavailable on this host: pyfuse3 is not installed"
+    return None
+
+
 def _lazy_unmount(mountpoint: str) -> None:
-    subprocess.run(["fusermount3", "-uz", mountpoint], check=False, capture_output=True)
+    try:
+        subprocess.run(
+            ["fusermount3", "-uz", mountpoint], check=False, capture_output=True
+        )
+    except FileNotFoundError:
+        # no fusermount3, so nothing can have been mounted with it; a
+        # rollback must not replace the error that started it with this one
+        pass
 
 
 def recover_stale_mounts(store: VolumeStore) -> list[CheckResult]:

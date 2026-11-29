@@ -195,6 +195,9 @@ Response `200`:
 
 `host_path` is the path consumers use for bind mounts.
 
+A volume that browsers or WebDAV clients have attached is detached from them
+first: a volume has one frontend at a time.
+
 Response `409` if already mounted. Response `503` if mount readiness check times out.
 
 ### `DELETE /volumes/<id>/mount`
@@ -238,12 +241,38 @@ Response `200`:
 ```
 
 Response `409` if the drive is already mounted or the name is taken. The mount
-ends with the manager and is not restored at the next start.
+ends with the manager and is not restored at the next start. Each volume is
+detached from browsers and WebDAV clients before it is mounted.
 
 ### `DELETE /filesystems/<id>/mount`
 Unmount every volume under the drive's directory, then remove the directory.
 
 Response `204` on success. Response `404` if the drive is not mounted.
+
+### `PUT /filesystems/<id>/webdav` and `PUT /volumes/<id>/webdav`
+Set whether WebDAV serves a drive's volumes, or one volume. Which setting
+wins, and what a WebDAV client then gets, is in [WEBDAV.md](/doc/WEBDAV.md).
+
+Request:
+```json
+{ "enabled": false }
+```
+`enabled` is `true`, `false`, or `null` to clear the setting.
+
+Response `200`, for a volume:
+```json
+{ "id": "...",
+  "webdav": { "setting": false, "on": false, "served": false,
+              "path": "/dav/<id>/" } }
+```
+`setting` is what was stored, `on` is the setting in effect, and `served` is
+`on` unless the volume is mounted on the host. A drive's answer has `setting`
+and `on`. `GET /filesystems` carries the same `webdav` object for each drive
+and volume, and `null` on a manager that does not serve WebDAV.
+
+Response `409` if the manager does not serve WebDAV. Response `403` if
+`policy.webdav` does not allow the caller. Response `401` for an encrypted
+volume the caller has not attached.
 
 ### `GET /volumes/<id>/stat`
 Returns lightweight metadata about the backing SQLite file. Intended as a

@@ -436,8 +436,9 @@ kernel module. The WebDAV frontend is a **peer of FUSE**, not a layer on it: it
 consumes the same ops API the browser UI does, so it runs anywhere the manager
 runs, including Windows and macOS hosts where FUSE was never an option.
 
-It is off by default — a second write-capable surface on every volume does not
-appear by accident:
+It is off by default — a second write-capable surface on a volume does not
+appear by accident. The host asks for it at start-up, and it is then turned on
+for a drive (the drive's menu in the web UI) or for one volume (its Info card):
 
 ```bash
 aloelite-web --webdav                  # or ALOELITE_WEBDAV=1
@@ -557,7 +558,8 @@ docker run -d --privileged \
 | `PATCH` | `/users/<name>` | Change a password or the admin role |
 | `DELETE` | `/users/<name>` | Remove a user (admins) |
 | `GET` | `/events` | What was done through the manager and by whom, newest first (`?before=`, `?kind=`, `?volume=`) |
-| `GET` | `/policy` | What the host lets the caller do |
+| `GET` | `/policy` | What the host lets the caller do, and whether it can make a FUSE mount (`host_mount`) |
+| `GET` | `/s3` | What the S3 frontend serves, and what it did for each volume since the manager started |
 | `GET` | `/health` | Preflight results and warnings |
 | `GET` | `/` | The Drive Manager web UI |
 | `GET` | `/admin` | Redirects to `/` (where the UI used to live) |

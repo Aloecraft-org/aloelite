@@ -46,6 +46,8 @@ param(
 
     # The volume to map as a drive. Find it with:
     #   Invoke-RestMethod http://127.0.0.1:<port>/volumes | Format-Table id, name
+    # WebDAV must be on for it, or for its drive (the volume's Info card or the
+    # drive's menu in the web UI): until then the mapping finds no such volume.
     [Parameter(Mandatory = $true)][string]$VolumeId,
 
     [int]$Port = 7081,
