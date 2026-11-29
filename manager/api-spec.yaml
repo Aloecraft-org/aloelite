@@ -234,6 +234,13 @@ policy:
     in an imported drive, which keeps the chunk size it was made with.
     policy.volume_settings: POST /volumes/<vid>/prune, which removes only
     what the retention in force gave up.
+  host_mount: >
+    Not a setting: whether this host can make a FUSE mount, which GET /policy
+    reports beside the settings. A host without /dev/fuse, fusermount3 or
+    pyfuse3 cannot, and the routes that mount (POST /volumes/<vid>/mount
+    without `mode: direct`, POST /filesystems/<fid>/mount) answer 503 with
+    the same reason. It is asked on each request, so FUSE that arrives on a
+    running host is reported without a restart. Unmounting is not covered.
 
 # ----------------------------------------------------------------------------
 # Routes
@@ -245,12 +252,14 @@ routes:
     method: GET
     summary: what the host lets the caller do
     responses:
-      200: "{create_drive: Who, import_drive: Who, download_drive: Who, volume_settings: Who, max_upload_size: bytes | null, max_drive_size: bytes | null, chunk_size: {min, max, default}}"
+      200: "{create_drive: Who, import_drive: Who, download_drive: Who, volume_settings: Who, webdav: Who, max_upload_size: bytes | null, max_drive_size: bytes | null, chunk_size: {min, max, default}, host_mount: {allowed: bool, missing: str | null}}"
     note: >
       Who is {who: 'everyone' | 'admins' | 'nobody', allowed: bool}. `who`
       is the host's setting and `allowed` the answer for whoever is asking,
-      so the same route answers differently for an admin and a user. A key
-      a client does not know is a setting newer than it.
+      so the same route answers differently for an admin and a user.
+      `host_mount` has no `who`: it is the same for everyone, and `missing`
+      is what the host lacks while `allowed` is false. A key a client does
+      not know is newer than it.
 
   # --- sessions and users ---------------------------------------------------
   - path: /session
@@ -350,6 +359,16 @@ routes:
     method: GET
     summary: every volume this manager knows, with per-client attach state
     responses: {200: "[VolumeItem]"}
+    note: >
+      `mounted`, `frontend` and `attached` are what this drive manager did.
+      `other_mounts` counts the valid engine mounts on the volume that
+      somebody else holds: a FUSE daemon this drive manager did not start,
+      another program. A mount counts while its lease has not run out and
+      its holder is not provably gone; it is 0 for a volume this drive
+      manager mounted on the host, and for a drive no process has open,
+      which is not opened to ask. Such a volume can still be attached (the
+      engine lets mounts overlap); a host mount of it is refused by the
+      engine. GET /filesystems gives the same items under each drive.
 
   - path: /volumes
     method: POST
@@ -711,6 +730,29 @@ routes:
       403: "policy.import_drive does not let the caller"
       411: "policy.max_upload_size is set and the request has no Content-Length"
       413: "larger than policy.max_upload_size, or than policy.max_drive_size"
+
+  # --- the S3 frontend's status ----------------------------------------------
+  - path: /s3
+    method: GET
+    summary: what the S3 frontend serves, and what it did since the drive manager started
+    responses:
+      200: "{enabled: false} | {enabled: true, virtual_host_suffix: str | null, max_body_bytes, multipart: {limit_bytes, uploads, staged_bytes}, since: seconds, unresolved: Activity, volumes: {<vid>: {bucket, served: bool, reason: str | null} + Activity}}"
+    note: >
+      Display only: the S3 frontend is set up where the drive manager is
+      started (manager/s3.py), and nothing here changes it. A host that does
+      not serve S3 answers {enabled: false}. `bucket` is the volume's name.
+      `reason` is why a volume is not served: `reserved` (its name is one
+      this API uses), `shadowed` (an earlier volume has its name),
+      `scope` (no access key may address it), `host_mount` (mounted on the
+      host; a request is answered 409 InvalidBucketState) or `locked`
+      (encrypted and not unlocked). Activity is {requests, writes, bytes_in,
+      reads, bytes_out, errors, last_write, last_read, last_error: {code,
+      at} | null}, counted in memory since `since`, so a restart begins
+      again; a time is seconds since the epoch, or null. `unresolved` counts
+      the requests that named no volume. `multipart` is what multipart
+      uploads hold in memory right now, and the most one may. No secret and
+      no access key id is reported. `virtual_host_suffix` null means the
+      frontend is addressed path-style only.
 
   # --- service --------------------------------------------------------------
   - path: /health

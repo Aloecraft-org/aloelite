@@ -24,6 +24,8 @@ Scenario (requires ALOELITE_AUTH=cookie):
       works; badge is green 'attached' (NOT 'in use').
   A2. Leave the volume, open it again -> NO PIN prompt (session held).
   A3. Create a file through the editor and save -> appears in the listing.
+  A4. "Mount the drive" and "FUSE mount…" are in the menus only where the
+      host can make a FUSE mount (GET /policy's host_mount); CI's host cannot.
   B1. Browser B (separate profile): badge shows 'in use'; opening
       it -> PIN prompt directly.
   B2. After PIN: the listing is NOT empty (shows A's file).
@@ -182,6 +184,27 @@ with sync_playwright() as pw:
     err = new_file(a, "from-a.txt", "written by browser A")
     check("A3: editor save in A succeeds", err == "")
     close_explorer(a)
+
+    can_mount = a.evaluate(
+        "fetch('/policy').then(r => r.json()).then(p => p.host_mount.allowed)")
+    try:  # the page has the same answer once the entry's state says so
+        a.wait_for_function(
+            "(can) => [...document.querySelectorAll('.rail-fs .dropdown-item')]"
+            ".some(x => x.textContent === 'Mount the drive'"
+            " && (x.parentElement.style.display !== 'none') === can)",
+            arg=can_mount, timeout=OUTCOME_MS)
+    except PlaywrightTimeoutError:
+        pass
+    a.locator(".rail-fs .rail-menu").first.click()
+    a.locator(".rail-fs .dropdown-menu.show").wait_for(state="visible", timeout=5000)
+    check("A4: 'Mount the drive' is offered only where the host can mount",
+          a.get_by_role("link", name="Mount the drive").is_visible() == can_mount)
+    a.keyboard.press("Escape")
+    a.get_by_role("button", name="More actions for vault").click()
+    a.locator(".rail-vol .dropdown-menu.show").wait_for(state="visible", timeout=5000)
+    check("A4: 'FUSE mount…' is offered only where the host can mount",
+          a.get_by_role("link", name="FUSE mount…").is_visible() == can_mount)
+    a.keyboard.press("Escape")
 
     # ---- browser B (fresh profile: no cookies, no localStorage) -----------
     B = browser.new_context()

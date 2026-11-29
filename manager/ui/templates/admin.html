@@ -374,7 +374,8 @@
           <ul class="dropdown-menu dropdown-menu-end" style="font-size:.85rem;">
             <li><a class="dropdown-item" href="#" @click.prevent="addVolume(f)">Add a volume</a></li>
             <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename the drive</a></li>
-            <li x-show="!f.mount">
+            <!-- only where the host can make a mount; one that is there can still be undone -->
+            <li x-show="!f.mount && can('host_mount')">
               <a class="dropdown-item" href="#" @click.prevent="mountFs(f)">Mount the drive</a></li>
             <li x-show="f.mount">
               <a class="dropdown-item" href="#" @click.prevent="unmountFs(f)">Unmount the drive</a></li>
@@ -414,6 +415,13 @@
                   tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom"
                   x-init="new bootstrap.Tooltip($el)"
                   title="Attached by another browser or device">in use <span aria-hidden="true">&#9432;</span></span>
+            <!-- Nobody attached it through this drive manager, and another
+                 program holds a mount on it: a FUSE daemon run beside the
+                 drive manager, say. The lists count those (other_mounts). -->
+            <span x-show="!v.mounted && v.other_mounts > 0" class="badge bg-secondary rail-inuse rail-other"
+                  tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom"
+                  x-init="new bootstrap.Tooltip($el)"
+                  title="In use by another program">in use <span aria-hidden="true">&#9432;</span></span>
             <span x-show="v.auto_mount" class="badge bg-info text-dark">auto</span>
             <div class="dropdown">
               <button class="rail-menu" data-bs-toggle="dropdown"
@@ -423,7 +431,8 @@
                   <a class="dropdown-item" href="#" @click.prevent="openVol(v)">Attach</a></li>
                 <li x-show="v.mounted && v.frontend === 'direct' && attachedFor(v)">
                   <a class="dropdown-item" href="#" @click.prevent="detachVol(v)">Detach</a></li>
-                <li><a class="dropdown-item" href="#" @click.prevent="mountVol(v)">FUSE mount…</a></li>
+                <li x-show="can('host_mount')">
+                  <a class="dropdown-item" href="#" @click.prevent="mountVol(v)">FUSE mount…</a></li>
                 <li x-show="v.mounted && v.frontend === 'fuse'">
                   <a class="dropdown-item" href="#" @click.prevent="detachVol(v)">Unmount</a></li>
                 <li><hr class="dropdown-divider"></li>
@@ -1424,6 +1433,40 @@
                 </dd>
                 <dt x-show="infoDavPin">Password</dt>
                 <dd x-show="infoDavPin">The volume's PIN</dd>
+                <dt x-show="infoDavUser">Sign-in</dt>
+                <dd x-show="infoDavUser" id="infoDavUser">Drive manager user</dd>
+              </dl>
+            </div>
+
+            <!-- S3: only where the host serves it, and display only. What a
+                 client is told, whether the volume is served as a bucket,
+                 and what the frontend did for it since it started. -->
+            <div x-show="infoS3" id="infoS3">
+              <h6 class="info-head">S3</h6>
+              <dl class="info-props" id="infoS3Props">
+                <dt>Bucket</dt>
+                <dd class="mono" id="infoS3Bucket" x-text="infoS3 ? infoS3.bucket : ''"></dd>
+                <dt>Endpoint</dt>
+                <dd>
+                  <span class="mono" id="infoS3Url" x-text="location.origin"></span>
+                  <button type="button" class="btn btn-sm btn-outline-secondary py-0 ms-1"
+                          id="infoS3Copy" @click="infoS3Copy()">Copy</button>
+                </dd>
+                <dt>Addressing</dt>
+                <dd id="infoS3Addressing" x-text="infoS3Addressing"></dd>
+                <dt>Status</dt>
+                <dd id="infoS3Status" x-text="infoS3Status"></dd>
+                <dt>Last write</dt>
+                <dd id="infoS3LastWrite"
+                    x-text="infoS3 && infoS3.last_write ? fmtWhen(infoS3.last_write) : 'None'"></dd>
+                <dt>Writes</dt>
+                <dd id="infoS3Writes" x-text="infoS3 ? infoS3Moved(infoS3.writes, infoS3.bytes_in) : ''"></dd>
+                <dt>Reads</dt>
+                <dd id="infoS3Reads" x-text="infoS3 ? infoS3Moved(infoS3.reads, infoS3.bytes_out) : ''"></dd>
+                <dt>Errors</dt>
+                <dd id="infoS3Errors" x-text="infoS3Errors"></dd>
+                <dt>Counted since</dt>
+                <dd id="infoS3Since" x-text="s3 && s3.since ? fmtWhen(s3.since) : ''"></dd>
               </dl>
             </div>
 

@@ -430,6 +430,237 @@ def test_enabled_without_credentials_refuses_to_start(tmp_path):
         store.close()
 
 
+# -- status (GET /s3) ---------------------------------------------------------
+
+
+def _status(client) -> dict:
+    import json
+    import urllib.request
+
+    with urllib.request.urlopen(client.meta.endpoint_url + "/s3") as r:
+        return json.load(r)
+
+
+def test_status_counts_what_was_done_for_a_volume(s3):
+    """What the page shows as replication status: the last write, and how
+    much went each way, since the drive manager started."""
+    before = _status(s3)
+    assert before["enabled"] is True
+    assert before["virtual_host_suffix"] is None  # path-style only
+    assert before["multipart"] == {
+        "limit_bytes": 16 * before["max_body_bytes"],
+        "uploads": 0,
+        "staged_bytes": 0,
+    }
+    assert before["volumes"]["v1"] == {
+        "bucket": BUCKET,
+        "served": True,
+        "reason": None,
+        "requests": 0,
+        "writes": 0,
+        "bytes_in": 0,
+        "reads": 0,
+        "bytes_out": 0,
+        "errors": 0,
+        "last_write": None,
+        "last_read": None,
+        "last_error": None,
+    }
+
+    s3.put_object(Bucket=BUCKET, Key="gen/0001.wal", Body=b"x" * 1000)
+    s3.get_object(Bucket=BUCKET, Key="gen/0001.wal")["Body"].read()
+    with pytest.raises(ClientError):
+        s3.get_object(Bucket=BUCKET, Key="gen/absent")
+
+    after = _status(s3)["volumes"]["v1"]
+    assert (after["requests"], after["writes"], after["bytes_in"]) == (3, 1, 1000)
+    assert (after["reads"], after["bytes_out"], after["errors"]) == (1, 1000, 1)
+    assert before["since"] <= after["last_write"] <= after["last_read"]
+    assert after["last_error"]["code"] == "NoSuchKey"
+    assert after["last_error"]["at"] >= after["last_read"]
+
+
+def test_status_counts_a_multipart_upload_once_it_is_complete(s3):
+    up = s3.create_multipart_upload(Bucket=BUCKET, Key="snap")["UploadId"]
+    part = s3.upload_part(
+        Bucket=BUCKET, Key="snap", UploadId=up, PartNumber=1, Body=b"p" * 4096
+    )
+
+    held = _status(s3)
+    assert held["multipart"]["uploads"] == 1
+    assert held["multipart"]["staged_bytes"] == 4096
+    assert held["volumes"]["v1"]["writes"] == 0
+
+    s3.complete_multipart_upload(
+        Bucket=BUCKET,
+        Key="snap",
+        UploadId=up,
+        MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]},
+    )
+
+    done = _status(s3)
+    assert done["multipart"]["uploads"] == 0
+    assert done["volumes"]["v1"]["writes"] == 1
+    assert done["volumes"]["v1"]["bytes_in"] == 4096
+
+
+def test_a_refused_signature_is_counted_against_the_volume_it_named(s3):
+    """Setting replication up with the wrong secret shows on the volume."""
+    bad = get_session().create_client(
+        "s3",
+        endpoint_url=s3.meta.endpoint_url,
+        aws_access_key_id=KEY,
+        aws_secret_access_key="wrong-secret",
+        region_name="us-east-1",
+        config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 1}),
+    )
+    with pytest.raises(ClientError):
+        bad.list_objects(Bucket=BUCKET)
+    with pytest.raises(ClientError):
+        bad.list_objects(Bucket="no-such-volume")
+
+    status = _status(s3)
+    row = status["volumes"]["v1"]
+    assert (row["requests"], row["errors"]) == (1, 1)
+    assert row["last_error"]["code"] == "SignatureDoesNotMatch"
+    # a request that named no volume is counted, and makes no row of its own
+    assert status["unresolved"]["errors"] == 1
+    assert set(status["volumes"]) == {"v1"}
+
+
+def _host(tmp_path, records, credentials, unlock=()):
+    """An app that serves S3 over `records`; `unlock` names the ones with a
+    session. Returns (test client, store, registry)."""
+    store = JsonVolumeStore(str(tmp_path / "s.json"))
+    registry = DirectSessionRegistry()
+    for rec in records:
+        if rec.id in unlock:
+            registry.unlock(rec, None, str(tmp_path / f"{rec.id}.sqlite"))
+        store.put(rec)
+    app = create_app(
+        store,
+        supervisor=None,
+        registry=registry,
+        auth_mode="off",
+        s3=True,
+        s3_credentials=credentials,
+    )
+    return app.test_client(), store, registry
+
+
+def test_status_says_why_a_volume_is_not_served(tmp_path):
+    """Each reason a request would meet, asked without making one."""
+    from manager.engine.direct import FRONTEND_FUSE
+
+    mounted = _record("v-host", "on-the-host")
+    mounted.frontend, mounted.mountpoint = FRONTEND_FUSE, "/mnt/aloelite/x"
+    locked = _record("v-locked", "sealed", encrypted=True)
+    locked.mounted, locked.frontend = False, None
+    records = [
+        _record("v-first", "backups"),
+        _record("v-second", "backups"),  # the same name, in another drive
+        _record("v-reserved", "volumes"),
+        _record("v-other", "elsewhere"),
+        mounted,
+        locked,
+    ]
+    scope = {"backups", "volumes", "on-the-host", "sealed"}
+    c, store, registry = _host(
+        tmp_path, records, {KEY: Credentials(SECRET, buckets=scope)}
+    )
+    try:
+        volumes = c.get("/s3").json["volumes"]
+        assert {vid: v["reason"] for vid, v in volumes.items()} == {
+            "v-first": None,
+            "v-second": "shadowed",
+            "v-reserved": "reserved",
+            "v-other": "scope",
+            "v-host": "host_mount",
+            "v-locked": "locked",
+        }
+        assert [vid for vid, v in volumes.items() if v["served"]] == ["v-first"]
+        assert volumes["v-second"]["bucket"] == "backups"
+    finally:
+        store.close()
+
+
+def test_a_host_that_does_not_serve_s3_says_only_that(tmp_path):
+    store = JsonVolumeStore(str(tmp_path / "s.json"))
+    app = create_app(store, supervisor=None, auth_mode="off")
+    try:
+        r = app.test_client().get("/s3")
+        assert (r.status_code, r.json) == (200, {"enabled": False})
+    finally:
+        store.close()
+
+
+def test_status_needs_a_sign_in_where_sign_in_is_on(tmp_path):
+    """It is the drive manager's own route, not a bucket: the session rules
+    of the API hold, not the frontend's own credentials."""
+    from manager.config import Config as HostConfig
+    from manager.users import hash_password
+
+    store = JsonVolumeStore(str(tmp_path / "s.json"))
+    app = create_app(
+        store,
+        supervisor=None,
+        aloelite_root=str(tmp_path),
+        s3=True,
+        s3_credentials={KEY: Credentials(SECRET)},
+        config=HostConfig(
+            {"admin.username": "root", "admin.password_hash": hash_password("pw pw pw")}
+        ),
+    )
+    try:
+        r = app.test_client().get("/s3")
+        assert (r.status_code, r.json) == (401, {"error": "sign in required"})
+    finally:
+        store.close()
+
+
+# -- a volume mounted on the host -------------------------------------------------
+
+
+def test_a_volume_mounted_on_the_host_is_not_served_and_keeps_its_record(tmp_path):
+    """A volume has one frontend. A request for one that is mounted on the
+    host opens no session beside the mount and leaves the record that says
+    where it is mounted, which an unmount needs."""
+    from werkzeug.serving import make_server
+
+    from manager.engine.direct import FRONTEND_FUSE
+
+    rec = _record()
+    rec.frontend, rec.mountpoint = FRONTEND_FUSE, "/mnt/aloelite/backups"
+    c, store, registry = _host(tmp_path, [rec], {KEY: Credentials(SECRET)})
+    server = make_server("127.0.0.1", 0, c.application, threaded=True)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        client = get_session().create_client(
+            "s3",
+            endpoint_url=f"http://127.0.0.1:{server.server_port}",
+            aws_access_key_id=KEY,
+            aws_secret_access_key=SECRET,
+            region_name="us-east-1",
+            config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 1}),
+        )
+        with pytest.raises(ClientError) as e:
+            client.put_object(Bucket=BUCKET, Key="a", Body=b"x")
+
+        assert e.value.response["Error"]["Code"] == "InvalidBucketState"
+        assert e.value.response["ResponseMetadata"]["HTTPStatusCode"] == 409
+        kept = store.get(rec.id)
+        assert (kept.frontend, kept.mountpoint) == (FRONTEND_FUSE, rec.mountpoint)
+        assert not registry.is_unlocked(rec.id)
+        row = c.get("/s3").json["volumes"][rec.id]
+        assert (row["served"], row["reason"]) == (False, "host_mount")
+        assert row["last_error"]["code"] == "InvalidBucketState"
+    finally:
+        server.shutdown()
+        t.join(timeout=5)
+        store.close()
+
+
 # -- reserved names ---------------------------------------------------------
 
 

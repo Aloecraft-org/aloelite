@@ -35,13 +35,23 @@ write: it removes the entry such a write made and then could not fill.
 `registry.handle(volume_id)` is for work on a volume itself (its settings,
 a prune) instead of on a path in it: the session's engine handle under the
 session's lock, or None when the volume is not attached.
+
+Each mount made here names this process as its holder (aloelite.holder), as
+a FUSE daemon's does. A drive manager that is killed never unmounts and its
+mounts have no lease to run out, so the next unlock of the volume, here or
+by a FUSE daemon, retires the ones whose holder is provably gone.
+`mounts_of_others(sqlite_path, mine)` counts, for each volume of a drive,
+the valid mounts that somebody else holds: a FUSE daemon this drive manager
+did not start, another program. `registry.mount_ids()` is `mine`.
 """
 
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterator
@@ -59,6 +69,8 @@ from .store import VolumeRecord
 
 FRONTEND_DIRECT = "direct"
 FRONTEND_FUSE = "fuse"
+
+_LOG = logging.getLogger("manager.engine.direct")
 
 # Sentinel distinguishing "caller does no client auth" (session() without a
 # token: AUTH off) from "client presented no token" (None: refuse). A missing
@@ -116,6 +128,66 @@ def _named(principal: str | None) -> dict:
     return {"principal": principal} if principal else {}
 
 
+def _held() -> dict:
+    """The mount keyword that names this process as the mount's holder,
+    omitted where there is no /proc to say who that is."""
+    from aloelite.holder import identity  # lazy (mirrors api.py)
+
+    holder = identity()
+    return {"holder": holder} if holder else {}
+
+
+def _retire_dead(fs: Any, name: str) -> None:
+    """Retire the mounts on the volume `name` whose holder is provably gone,
+    before this process becomes one of its holders. A drive that does not
+    hold the volume yet has none. Never raises: what it could not retire
+    stays as it was, and the attach goes on."""
+    from aloelite.holder import retire_dead  # lazy
+
+    try:
+        volume = fs.resolve_volume_name(name)
+        if volume is not None:
+            retire_dead(fs, volume)
+    except Exception as e:
+        _LOG.warning("could not retire dead mounts on %r: %s", name, e)
+
+
+def mounts_of_others(sqlite_path: str, mine) -> dict[str, int]:
+    """volume name -> how many valid engine mounts on it somebody else
+    holds, for the drive at `sqlite_path`. A mount counts when its id is not
+    in `mine`, its lease has not run out, and its holder is not provably
+    gone; a volume with none is absent. These are the mounts the engine
+    refuses a host mount over.
+
+    Asked with a connection of its own, so it never waits for a session's
+    lock. A drive no process has open (no -shm beside it) is not opened and
+    has none: nobody is using it, and opening it would leave a log there
+    (limits.size_of). What cannot be read counts as none."""
+    if not os.path.exists(sqlite_path + "-shm"):
+        return {}
+    from aloelite.aloelite import Aloelite  # lazy
+    from aloelite.holder import is_gone
+
+    try:
+        with Aloelite(sqlite_path, ensure_schema=False) as fs:
+            names = {v.id: v.name for v in fs.list_volumes()}
+            mounts = fs.list_mounts()
+    except Exception as e:
+        _LOG.debug("could not list the mounts of %s: %s", sqlite_path, e)
+        return {}
+    now = time.time_ns()
+    out: dict[str, int] = {}
+    for m in mounts:
+        if m.id in mine or is_gone(m.holder):
+            continue
+        if m.expires_at is not None and m.expires_at <= now:
+            continue
+        name = names.get(m.volume)
+        if name is not None:
+            out[name] = out.get(name, 0) + 1
+    return out
+
+
 class DirectSessionRegistry:
     """volume_id -> DirectSession. All access serialized per session."""
 
@@ -156,12 +228,14 @@ class DirectSessionRegistry:
         fs = self._fs_factory(sqlite_path)
         try:
             limits.cap(fs, self.drive_limit())
+            _retire_dead(fs, record.name)
             mount = fs.mount(
                 record.name,
                 pin=pin,
                 create=True,
                 allow_overlap=True,
                 **_named(principal),
+                **_held(),
             )
         except BaseException as e:
             fs.close()
@@ -207,7 +281,11 @@ class DirectSessionRegistry:
                     raise NotMounted(f"volume {record.id} is not unlocked")
             try:
                 mount = entry.fs.mount(
-                    record.name, pin=pin, allow_overlap=True, **_named(principal)
+                    record.name,
+                    pin=pin,
+                    allow_overlap=True,
+                    **_named(principal),
+                    **_held(),
                 )
             except BaseException as e:
                 name = type(e).__name__
@@ -226,6 +304,11 @@ class DirectSessionRegistry:
         with self._lock:
             entry = self._sessions.get(volume_id)
             return dict(entry.principals) if entry else {}
+
+    def mount_ids(self) -> set[str]:
+        """Every engine mount this registry holds, whatever its volume."""
+        with self._lock:
+            return {m for e in self._sessions.values() for m in e.principals}
 
     def detach(self, record: VolumeRecord, token: str) -> bool:
         """Unmount ONE client's engine mount. Returns True when it was the
@@ -383,6 +466,7 @@ __all__ = [
     "FRONTEND_DIRECT",
     "FRONTEND_FUSE",
     "drop_unwritten",
+    "mounts_of_others",
 ]
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #

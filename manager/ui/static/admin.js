@@ -33,6 +33,18 @@ function app() {
     infoPinOpen: false, infoPinCur: '', infoPinNew: '', infoPinNew2: '', infoPinErr: '',
     // the Info card's WebDAV setting as its control spells it: drive, on, off
     infoDavMode: 'drive',
+    // What the S3 frontend says of itself (GET /s3), asked each time an Info
+    // card opens; null until then, and {enabled: false} on a host without it.
+    s3: null,
+    // Why a volume is not served as a bucket, as the card words the server's
+    // `reason` (manager/s3.py: NOT_SERVED).
+    _S3_NOT_SERVED: {
+      reserved: 'Name reserved by the drive manager',
+      shadowed: 'Name taken by an earlier volume',
+      scope: 'Outside the access key scope',
+      host_mount: 'Mounted on the host',
+      locked: 'Encrypted, not attached',
+    },
 
     mountTarget: null,
     mountPin: '', mountPath: '', mountErr: '', mounting: false,
@@ -238,8 +250,9 @@ function app() {
       } catch { this.policy = null; }
     },
     // `what` is a key of GET /policy: create_drive, import_drive,
-    // download_drive, volume_settings. Unknown (no answer yet, or an older
-    // server) counts as allowed: the server still has the last word.
+    // download_drive, volume_settings, webdav, and host_mount (not a
+    // setting: whether the host has FUSE). Unknown (no answer yet, or an
+    // older server) counts as allowed: the server still has the last word.
     can(what) { return this.policy?.[what]?.allowed !== false; },
     // A volume can be made when a drive may be created, or one exists to
     // add it to.
@@ -600,6 +613,7 @@ function app() {
       this.infoPinCur = ''; this.infoPinNew = ''; this.infoPinNew2 = '';
       this._infoDavSync();
       this._modal('infoModal').show();
+      this.loadS3();  // beside the card's own request, not before it
       try {
         const r = await this.api('GET', `/volumes/${v.id}/info`);
         if (r.ok) this._infoSet(r.data);
@@ -726,6 +740,45 @@ function app() {
     // volume, which is there for as long as the card is: `info` is not
     // while the card loads.
     get infoDavPin() { return !!(this.infoDav?.on && this.infoVol?.encrypted); },
+    // A plain volume's WebDAV takes a drive manager user's name and password
+    // while sign-in is on, and no credential while it is off.
+    get infoDavUser() {
+      return !!(this.infoDav?.on && this.infoVol && !this.infoVol.encrypted && this.usersOn);
+    },
+    // -- S3 on the Info card: display only. The frontend is set up where
+    // the drive manager is started, and counts what it did since then.
+    async loadS3() {
+      try {
+        const r = await this.api('GET', '/s3');
+        this.s3 = r.ok ? r.data : null;
+      } catch { this.s3 = null; }
+    },
+    get infoS3() {
+      return (this.s3?.enabled && this.s3.volumes?.[this.infoVol?.id]) || null;
+    },
+    get infoS3Status() {
+      const v = this.infoS3;
+      if (!v) return '';
+      return v.served ? 'Served' : `Not served: ${this._S3_NOT_SERVED[v.reason] || v.reason}`;
+    },
+    // A client is told the endpoint and, unless the host set a suffix for
+    // virtual hosts, to use path-style addresses.
+    get infoS3Addressing() {
+      const suffix = this.s3?.virtual_host_suffix;
+      return suffix ? `Virtual host (${this.infoS3?.bucket}.${suffix})` : 'Path-style';
+    },
+    infoS3Moved(count, bytes) { return count ? `${count} · ${this.fmtBytes(bytes)}` : '0'; },
+    get infoS3Errors() {
+      const v = this.infoS3;
+      if (!v?.errors) return '0';
+      return `${v.errors} · last ${v.last_error.code}, ${this.fmtWhen(v.last_error.at)}`;
+    },
+    async infoS3Copy() {
+      try {
+        await this.copyText(location.origin);
+        this.toast('Endpoint copied');
+      } catch { this.toast('Copy failed', false); }
+    },
     _infoDavSync() {
       const set = this.infoDav?.setting;
       this.infoDavMode = set == null ? 'drive' : (set ? 'on' : 'off');

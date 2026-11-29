@@ -30,6 +30,7 @@ Endpoints:
   PUT    /volumes/<id>/webdav     whether WebDAV serves a volume
   GET    /events                  what was done here, and by whom (events.py)
   GET    /policy                  what the host lets the caller do (config.py)
+  GET    /s3                      what the S3 frontend serves and did (s3.py)
   GET    /                        the Drive Manager web UI (manager/ui)
   GET    /admin                   where the UI used to live; redirects to /
 
@@ -66,7 +67,13 @@ from .config import Config, chunk_size_range, human_size
 from .config import check as check_config
 from .config import load as load_config
 from .engine import limits
-from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
+from .engine.direct import (
+    FRONTEND_DIRECT,
+    FRONTEND_FUSE,
+    DirectSessionRegistry,
+    drop_unwritten,
+    mounts_of_others,
+)
 from .engine.store import (
     FilesystemRecord,
     VolumeRecord,
@@ -129,6 +136,9 @@ _POLICY_WHO = {
     "policy.volume_settings": "change a volume's settings",
     "policy.webdav": "change WebDAV settings",
 }
+# GET /policy's `host_mount` when the app was built without a mount supervisor
+# (create_app(store, None)): the mount routes have nothing to mount with.
+_NO_SUPERVISOR = "this drive manager makes no host mounts"
 
 # Text-ish extensions that an inline (preview) download must serve as
 # text/plain. mimetypes.guess_type is actively wrong for a preview here: it
@@ -826,7 +836,19 @@ def create_app(
         except (merr.NotMounted, merr.NotAuthorized):
             return False
 
-    def _volume_item(rec: VolumeRecord) -> dict:
+    def _others(fsr: FilesystemRecord | None) -> dict[str, int]:
+        """volume name -> the valid engine mounts in a drive that this drive
+        manager's sessions do not hold (direct.mounts_of_others): a FUSE
+        daemon it did not start, another program. One look per drive."""
+        if fsr is None:
+            return {}
+        return mounts_of_others(fsr.sqlite_path, registry.mount_ids())
+
+    def _volume_item(rec: VolumeRecord, others: dict[str, int] | None = None) -> dict:
+        """A volume as the lists give it. `others` is its drive's _others,
+        for a caller that lists several volumes of one drive."""
+        if others is None:
+            others = _others(store.get_fs(rec.fs_id))
         item = {
             "id": rec.id,
             "name": rec.name,
@@ -835,6 +857,11 @@ def create_app(
             "mounted": rec.mounted,
             "frontend": rec.frontend,
             "attached": _attached(rec),
+            # mounts somebody else holds. A volume this drive manager mounted
+            # on the host has its own mount child's, which is not one.
+            "other_mounts": 0
+            if rec.mounted and rec.frontend == FRONTEND_FUSE
+            else others.get(rec.name, 0),
         }
         if rec.mounted:
             item["mountpoint"] = rec.mountpoint
@@ -848,7 +875,10 @@ def create_app(
 
     @app.get("/volumes")
     def list_volumes():
-        return jsonify([_volume_item(rec) for rec in store.list()]), 200
+        others = {fsr.id: _others(fsr) for fsr in store.list_fs()}
+        return jsonify(
+            [_volume_item(rec, others.get(rec.fs_id, {})) for rec in store.list()]
+        ), 200
 
     # -- POST /volumes/<id>/mount ------------------------------------------
     @app.post("/volumes/<vid>/mount")
@@ -1786,6 +1816,7 @@ def create_app(
     def list_filesystems():
         out = []
         for fsr in store.list_fs():
+            others = _others(fsr)
             out.append(
                 {
                     "id": fsr.id,
@@ -1798,7 +1829,9 @@ def create_app(
                     "mount": _drive_mount(fsr),
                     # {setting, on}, or null: the host does not serve WebDAV
                     "webdav": _drive_webdav(fsr),
-                    "volumes": [_volume_item(v) for v in store.volumes_of(fsr.id)],
+                    "volumes": [
+                        _volume_item(v, others) for v in store.volumes_of(fsr.id)
+                    ],
                 }
             )
         return jsonify(out), 200
@@ -2161,7 +2194,8 @@ def create_app(
         would be refused. `allowed` is the answer for whoever is asking;
         `who` is the host's setting. A limit that is not set is null.
         `chunk_size` is what a new volume may be given, and what it gets
-        when nothing is chosen."""
+        when nothing is chosen. `host_mount` is whether this host can make
+        a FUSE mount at all, and what it lacks when it cannot."""
         out: dict = {
             name.split(".", 1)[1]: {"who": config.get(name), "allowed": _may(name)}
             for name in _POLICY_WHO
@@ -2170,6 +2204,11 @@ def create_app(
         out["max_drive_size"] = config.get("policy.max_drive_size") or None
         low, high, default = chunk_size_range(config)
         out["chunk_size"] = {"min": low, "max": high, "default": default}
+        # Not a setting: what the host can do, asked each time. A mount it
+        # cannot make is refused with 503 and the same reason (the mount
+        # routes), so a client need not offer one.
+        missing = _NO_SUPERVISOR if supervisor is None else supervisor.fuse_missing()
+        out["host_mount"] = {"allowed": missing is None, "missing": missing}
         return jsonify(out), 200
 
     @app.get("/health")
@@ -2237,10 +2276,11 @@ def create_app(
     # Same posture as WebDAV, and one step stricter: it needs credentials to
     # mean anything, so an enabled-but-unconfigured S3 surface is a startup
     # error rather than an endpoint that authenticates nobody.
+    s3_frontend = None
     if s3 is None:
         s3 = os.environ.get("ALOELITE_S3", "") not in ("", "0")
     if s3:
-        from .s3 import create_s3_blueprint
+        from .s3 import S3Frontend
         from .sigv4 import Credentials
 
         creds = s3_credentials
@@ -2257,15 +2297,24 @@ def create_app(
             k: (v if isinstance(v, Credentials) else Credentials(**v))
             for k, v in creds.items()
         }
-        app.register_blueprint(
-            create_s3_blueprint(
-                store,
-                registry,
-                credentials=creds,
-                virtual_host_suffix=os.environ.get("ALOELITE_S3_VHOST_SUFFIX") or None,
-            )
+        s3_frontend = S3Frontend(
+            store,
+            registry,
+            credentials=creds,
+            virtual_host_suffix=os.environ.get("ALOELITE_S3_VHOST_SUFFIX") or None,
         )
+        app.register_blueprint(s3_frontend.blueprint)
     app.config["S3"] = bool(s3)
+
+    @app.get("/s3")
+    def s3_status():
+        """What the S3 frontend serves and what it did since this process
+        started, for the page to show: nothing about it is set here. A host
+        that does not serve S3 says only that. The path is this app's, not
+        a bucket's: `s3` is a name the frontend reserves."""
+        if s3_frontend is None:
+            return jsonify(enabled=False), 200
+        return jsonify(s3_frontend.status()), 200
 
     @app.get("/admin")
     def admin():

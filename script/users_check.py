@@ -4,17 +4,24 @@
 off, which is the default. This one needs it on:
 
     ALOELITE_ADMIN_USER=root ALOELITE_ADMIN_PASSWORD='correct horse battery' \\
-        ALOELITE_ROOT=/tmp/checkroot ALOELITE_API_PORT=8437 aloelite-web &
+        ALOELITE_WEBDAV=1 ALOELITE_ROOT=/tmp/checkroot ALOELITE_API_PORT=8437 \\
+        aloelite-web &
     python script/users_check.py        # CHROMIUM=/path/to/chrome to override
 
 It walks what a person does: is refused, signs in, adds a user, signs out,
-signs in as that user, and finds the session still there after a reload. On a
-phone it checks that the sign-in pane and the user menu fit the screen.
+signs in as that user, and finds the session still there after a reload. As
+that user it turns WebDAV on for a plain volume: the Info card names the
+sign-in, and a WebDAV client that is not the browser is asked for one and is
+served with the user's name and password. On a phone it checks that the
+sign-in pane and the user menu fit the screen.
 Exit status is 0 only if every check passes.
 """
 
+import base64
+import http.client
 import os
 import sys
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -23,6 +30,10 @@ ADMIN = os.environ.get("ALOELITE_ADMIN_USER", "root")
 ADMIN_PW = os.environ.get("ALOELITE_ADMIN_PASSWORD", "correct horse battery")
 CHROMIUM = os.environ.get("CHROMIUM")
 SHOTS = os.environ.get("ALOELITE_SHOTS")  # a directory: also save screenshots
+H = {"X-Aloelite": "1"}
+# A plain volume in a drive of its own, named for this run so that a rerun
+# against the same data root finds one volume of the name.
+DAV_VOLUME = f"shared {os.getpid()}"
 failures = []
 page_errors = []
 
@@ -36,6 +47,21 @@ def check(name, cond):
 def shot(page, name):
     if SHOTS:
         page.screenshot(path=os.path.join(SHOTS, name))
+
+
+def propfind(url, pair=None):
+    """The status a WebDAV client that is not this browser gets, with a
+    (name, password) pair as Basic credentials or with none."""
+    u = urlsplit(url)
+    headers = {"Depth": "0"}
+    if pair:
+        token = base64.b64encode(":".join(pair).encode()).decode()
+        headers["Authorization"] = f"Basic {token}"
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+    c.request("PROPFIND", u.path, headers=headers)
+    status = c.getresponse().status
+    c.close()
+    return status
 
 
 def sign_in(page, name, password):
@@ -164,6 +190,34 @@ def run_desktop(page):
         "a reload keeps the session",
         "dana" in page.locator("#userMenu").inner_text() and not pane.is_visible(),
     )
+
+    # -- WebDAV for a plain volume, while sign-in is on ----------------------
+    api = page.request
+    vid = api.post(f"{BASE}/volumes", data={"name": DAV_VOLUME}, headers=H).json()["id"]
+    r = api.put(f"{BASE}/volumes/{vid}/webdav", data={"enabled": True}, headers=H)
+    check("the host serves WebDAV (ALOELITE_WEBDAV=1)", r.status == 200)
+    page.reload()
+    page.get_by_role("button", name=f"More actions for {DAV_VOLUME}").click()
+    page.get_by_role("link", name="Info", exact=True).locator("visible=true").click()
+    card = page.locator("#infoModal")
+    card.locator("#infoDavUrl").wait_for(state="visible", timeout=5000)
+    dav = card.locator("#infoDav")
+    check(
+        "WebDAV on a plain volume: the card names the sign-in, and no password",
+        dav.get_by_text("Sign-in").is_visible()
+        and card.locator("#infoDavUser").inner_text() == "Drive manager user"
+        and not dav.get_by_text("Password").is_visible(),
+    )
+    url = card.locator("#infoDavUrl").inner_text()
+    check("a WebDAV client without a sign-in is asked for one (401)", propfind(url) == 401)
+    check(
+        "and is served with the user's name and password (207)",
+        propfind(url, ("dana", "dana's second password")) == 207,
+    )
+    shot(page, "webdav-sign-in-row.png")
+    card.locator(".btn-close").click()
+    card.wait_for(state="hidden", timeout=5000)
+
     user_menu(page)
     page.get_by_role("link", name="Sign out").click()
     pane.wait_for(state="visible", timeout=5000)
