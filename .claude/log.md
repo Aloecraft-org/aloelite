@@ -1430,3 +1430,26 @@ technoproj ci check (on technoproj main, not v0.4.1) reports.
 Next: the owner merges technoproj #28 and cuts a technoproj release; then
 one pull request here bumps the pin, places the new shared rules, turns
 on `fragments` and starts `.claude/log/`.
+
+## 2026-11-29 a mount without FUSE answers 503 (issue #20)
+
+Plan: the owner agreed in the project thread to fix #20 for 0.5.0. One
+pull request into `dev` on claude/project-thread-hn84j6. Leaves
+manager/dav.py alone (another thread is on it).
+1. preflight: `fuse_missing()` names what is missing (/dev/fuse,
+   fusermount3, pyfuse3), and `_lazy_unmount` tolerates a missing
+   fusermount3 so a rollback cannot hide the first error.
+2. errors: `FuseUnavailable` (-> 503). The supervisor raises it from
+   `mount` and `mount_drive` before it makes a directory, unless a custom
+   runner is injected (tests bring their own FUSE).
+3. api: both mount routes answer it with the spec's 503 and a JSON
+   error; api-spec.yaml adds the 503 to the drive's mount.
+4. Tests, a 0.5.0 `fixed` bullet, ruff, pytest.
+
+Done: all four. `MountSupervisor(fuse_check=)` is the new injection
+point; a custom `fuse_runner` turns the default check off. The drive's
+mount route checks before it makes the directory, so a host without FUSE
+no longer makes and removes one. pytest 882 passed, 5 skipped (the FUSE
+modules); ruff 0.15.8; the four technoproj checks.
+
+Next: the owner merges the pull request into `dev` with the batch.

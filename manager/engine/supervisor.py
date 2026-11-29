@@ -26,8 +26,13 @@ unmount_drive). It holds no session of its own: each volume mounted to the
 drive is a mount like any other, at <mnt_dir>/<drive>/<volume> (mount(...,
 under=<drive>)), so the volumes of one drive stay in separate processes.
 
-The FUSE runner, readiness probe, and unmount command are injectable (with real
-defaults) so the whole lifecycle is testable without root, FUSE, or aloelite.
+A host without FUSE (no /dev/fuse, fusermount3 or pyfuse3) is refused before
+anything is made: mount and mount_drive raise FuseUnavailable.
+
+The FUSE runner, readiness probe, unmount command and FUSE check are
+injectable (with real defaults) so the whole lifecycle is testable without
+root, FUSE, or aloelite. A custom runner brings its own FUSE, so with one the
+default check passes.
 """
 
 from __future__ import annotations
@@ -46,11 +51,12 @@ from ..errors import (
     BadMountName,
     BadPin,
     EncryptionMismatch,
+    FuseUnavailable,
     MountFailed,
     MountTimeout,
     NotMounted,
 )
-from .preflight import _is_fuse_active, _lazy_unmount
+from .preflight import _is_fuse_active, _lazy_unmount, fuse_missing
 from .store import VolumeRecord, VolumeStore
 
 _LOG = logging.getLogger("manager.engine.supervisor")
@@ -158,6 +164,7 @@ class MountSupervisor:
         fuse_runner=None,
         ready_probe=None,
         unmount_cmd=None,
+        fuse_check=None,
     ) -> None:
         self.store = store
         self.aloelite_root = aloelite_root
@@ -168,6 +175,13 @@ class MountSupervisor:
         self.poll_interval = poll_interval
         self._ready_probe = ready_probe or _is_fuse_active
         self._unmount_cmd = unmount_cmd or _lazy_unmount
+        # () -> what the host lacks for a FUSE mount, or None
+        if fuse_check is not None:
+            self._fuse_check = fuse_check
+        elif fuse_runner is not None:
+            self._fuse_check = lambda: None
+        else:
+            self._fuse_check = fuse_missing
         # Default runner binds allow_other; a custom runner takes the 4 core args.
         # Runner contract: (record, pin, mountpoint, stop_event, sqlite_path).
         if fuse_runner is not None:
@@ -183,6 +197,11 @@ class MountSupervisor:
     # -- helpers ------------------------------------------------------------
     def mountpoint_for(self, record: VolumeRecord) -> str:
         return f"{str(self.mnt_dir).rstrip('/')}/{record.id}"
+
+    def _require_fuse(self) -> None:
+        missing = self._fuse_check()
+        if missing:
+            raise FuseUnavailable(missing)
 
     @staticmethod
     def _check_name(name: str) -> None:
@@ -269,6 +288,7 @@ class MountSupervisor:
         sqlite_path = self.store.sqlite_path_of(record)
         name = mp_path or record.id
         self._check_name(name)
+        self._require_fuse()
         if under is None:
             mountpoint = f"{str(self.mnt_dir).rstrip('/')}/{name}"
         else:
@@ -323,6 +343,7 @@ class MountSupervisor:
         """Make the directory a drive's volumes are mounted under and return
         it. No FUSE session: the directory is the drive's mount."""
         path = self.drive_dir(name)
+        self._require_fuse()
         with self._lock:
             if path in self._threads:
                 raise AlreadyMounted(f"a volume is mounted at {path}")
