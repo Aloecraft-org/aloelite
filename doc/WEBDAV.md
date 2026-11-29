@@ -49,6 +49,19 @@ The URL space is `/dav/<volume-id>/<path>`, one DAV collection per volume,
 addressed by volume id like every other manager route. `GET /volumes` lists the
 ids.
 
+```bash
+# Linux
+sudo mount -t davfs http://127.0.0.1:8080/dav/<vid> /mnt/vault
+
+# rclone, anywhere (ignores locking entirely; fine either way)
+rclone mount :webdav:/ /mnt/vault --webdav-url http://127.0.0.1:8080/dav/<vid>
+
+# Windows (TLS required off loopback; the cert must be machine-trusted)
+net use Z: https://host.example.org:8080/dav/<vid>
+
+# macOS: Finder -> Go -> Connect to Server
+```
+
 ### Which volumes
 
 A drive and a volume each have a WebDAV setting: on, off, or unset. A volume's
@@ -62,20 +75,7 @@ who may change them.
 | Volume | Answer on `/dav` |
 |---|---|
 | Off, by its own setting or its drive's | `404`, as for a volume that does not exist |
-| Mounted on the host (FUSE) | `409` until it is unmounted: a volume has one frontend at a time |
-
-```bash
-# Linux
-sudo mount -t davfs http://127.0.0.1:8080/dav/<vid> /mnt/vault
-
-# rclone, anywhere (ignores locking entirely; fine either way)
-rclone mount :webdav:/ /mnt/vault --webdav-url http://127.0.0.1:8080/dav/<vid>
-
-# Windows (TLS required off loopback; the cert must be machine-trusted)
-net use Z: https://host.example.org:8080/dav/<vid>
-
-# macOS: Finder -> Go -> Connect to Server
-```
+| Mounted on the host (FUSE) | `409` until it is unmounted: a volume has one frontend at a time. A plain volume asks for the sign-in first while sign-in is on. |
 
 ### Authentication
 

@@ -1570,3 +1570,28 @@ Found, not changed:
   until the manager stops is read from the code, not tested.
 - doc/WEBDAV.md says a volume is addressed by id only. dav.py also takes a
   unique name.
+
+After the pull request opened (#51, 17:56 UTC):
+- CI's browser job failed once. Its Playwright launches the headless
+  shell, which refuses navigator.clipboard.writeText ("Write permission
+  denied") unless the context is granted it, so the page said "Copy failed"
+  and the check waited for "Address copied". Reproduced here with the
+  headless shell binary. The full Chromium the check had run in allows the
+  write. The check now grants the clipboard and compares it with the
+  address on the card. The page is unchanged: a person's browser lets a
+  click write to the clipboard.
+- #49 (sign-in for a plain volume on /dav) landed in dev first, 17:59 UTC.
+  Merged dev into the branch: manager/api.py (the blueprint call keeps
+  url_prefix and takes #49's users and on_paused), this log, and
+  changelog.json (regenerated).
+- With #49 in the tree, a host-mounted plain volume asks for the sign-in
+  before it answers 409 while sign-in is on (one test, failing before the
+  change). An encrypted one answers 409 without its PIN, because checking
+  a PIN opens a session beside the mount.
+- Not built, with #49 in the tree: the Info card does not say that a plain
+  volume's WebDAV asks for the drive manager sign-in while sign-in is on.
+  Issue #50 has it.
+- Checked on the merged tree: pytest 945 passed (125 s); ruff check and
+  format --check; the four technoproj checks; browser_check.py then
+  webdav_check.py (26 checks) in the headless shell against one stock
+  manager with ALOELITE_WEBDAV=1.

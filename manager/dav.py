@@ -1395,8 +1395,13 @@ def create_dav_blueprint(
             rec = _require_volume(vid)
             # A volume has one frontend. Mounted on the host it is read
             # through that mount, so no session is opened beside it and its
-            # record, which says where it is mounted, is not rewritten.
+            # record, which says where it is mounted, is not rewritten. While
+            # sign-in is on a plain volume says so to a user only (401
+            # first). An encrypted one's PIN cannot be checked without a
+            # session, so it answers without one.
             if _host_mounted(rec):
+                if not rec.encrypted:
+                    _signed_in()
                 raise DavFault(409, "mounted on the host")
             path = _norm_path(rest)
             handler = _HANDLERS.get(request.method)

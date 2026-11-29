@@ -9,6 +9,7 @@ faked one of test_drive_mount.
 
 from __future__ import annotations
 
+import base64
 import subprocess
 
 import pytest
@@ -27,6 +28,11 @@ _PIN = "s3cret"
 _ADMIN = ("root", "correct horse battery")
 _USER = ("sam", "a long enough password")
 _NO_HOST = "this host does not serve WebDAV"
+
+
+def _basic(name: str, password: str) -> dict:
+    raw = base64.b64encode(f"{name}:{password}".encode()).decode()
+    return {"Authorization": f"Basic {raw}"}
 
 
 @pytest.fixture(autouse=True)
@@ -401,6 +407,22 @@ def test_a_volume_mounted_on_the_host_is_not_served_and_stays_mounted(host):
     assert h.c.delete(f"/filesystems/{fid}/mount", headers=_H).status_code == 204
     assert h.dav(a) == 207
     assert h.listed_volume(a)["webdav"]["served"] is True
+
+
+def test_with_sign_in_on_a_host_mounted_volume_says_so_to_a_user_only(host):
+    """While sign-in is on, WebDAV says nothing about a plain volume to a
+    client that is not a drive manager user: 401 comes before the 409."""
+    h = host(sign_in=True, fuse=True)
+    admin = h.signed_in()
+    fid, (a,) = h.drive("Family photos", "2024", client=admin)
+    r = admin.post(f"/filesystems/{fid}/mount", json={}, headers=_H)
+    assert r.status_code == 200 and r.json["volumes"][0]["mounted"], r.json
+
+    for method in ("OPTIONS", "PROPFIND", "GET"):
+        assert h.dav(a, method=method) == 401, method
+        assert h.dav(a, method=method, headers=_basic(_ADMIN[0], "wrong")) == 401
+        assert h.dav(a, method=method, headers=_basic(*_ADMIN)) == 409, method
+    assert not h.registry.is_unlocked(a)
 
 
 @pytest.mark.fuse
