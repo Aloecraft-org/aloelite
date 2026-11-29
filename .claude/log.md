@@ -759,6 +759,71 @@ holds) reports "No space freed.", and one that finds nothing reports
 "Nothing to free." For a minute both said "Nothing to free.", which was
 not true of the first: what it removed is gone for good.
 
+## 2026-11-29 AdminLTE port, run 1: the shell
+
+Plan (thread "Port drive manager to AdminLTE", started 00:15 UTC on the
+owner's request to run it alongside step 6's back-end work): vendor
+AdminLTE 4, verify its stylesheet replaces bootstrap.min.css and its
+sidebar script copes with Alpine's menu, swap the top bar and rail for its
+header and sidebar with every browser check green, then open one pull
+request. Only manager/ui/, the UI spec and script/*_check.py are touched
+(plus the shared changelog, README is unchanged).
+
+Done:
+- AdminLTE 4.10.0 (2026-10-01, MIT) vendored: adminlte.min.css (Bootstrap
+  5.3.8 compiled with the layout, its peer dependency matches our bundle)
+  replaces bootstrap.min.css; adminlte.min.js loads after bootstrap's.
+  Its push menu, treeview and colour toggles are delegated click handlers
+  on document, so markup Alpine renders later works.
+- Shell: .app-wrapper / .app-header / .app-sidebar (#rail) / .app-main.
+  The wrapper is pinned to the viewport so the rail, the explorer and the
+  details column scroll on their own as before (our old .app-main is now
+  .mgr-content; .app-main is AdminLTE's). Phone: sidebar-expand-md, the
+  drawer is open while body has .sidebar-open; a closed drawer is also
+  visibility:hidden so Tab skips it; Escape closes it as offcanvas did.
+- Gotchas found: AdminLTE's colour mode would follow a dark OS setting
+  over light-only colours, so data-lte-color-mode="off". Its
+  accessibility script reads out every added .alert-success/.alert-danger
+  element through its own live region, so toasts were announced twice;
+  each toast now sits inside a plain role=status wrapper.
+- The owner said yes (00:25 UTC, decision card) to shortening the older
+  text: "No drives", "New volume", "Import a drive: + New",
+  "Drive creation: admins only", "Drive limit: 1.0 MB", "No volume open",
+  "Empty folder", "No matches for ...", the users and events intros, the
+  PIN and password hints, the confirm bodies. The delete-volume dialog is
+  left as it is: the parallel thread is building the delete verb.
+
+Checked: all six browser checks, pytest manager (375 passed), pinned ruff,
+technoproj check, changelog check and consistency.
+
+Next (run 2): tables and panels as AdminLTE cards, a phone pass, and the
+header and sidebar-brand heights (they differ by a few pixels).
+
+## 2026-11-29 AdminLTE port, run 2: cards and the phone
+
+Plan: stacked on #33 (branch claude/project-thread-8f29eq-2); the
+coordinator passed on the go and the owner wrote "start" (00:34 UTC).
+Listings and panes as AdminLTE cards, header height equal to the
+sidebar brand, a phone pass, checks green.
+
+Done: the file list (list and grid), the users table, the Add user form,
+the events table, and the sign-in and PIN panes are cards; a table in a
+card gets the card's padding on its outer columns. The header is 3.5rem,
+AdminLTE's sidebar-brand height, so the two bottom borders are one line.
+The Events link's active colour was AdminLTE's grey (its selector won);
+it is the rail's blue again. Phone pass by screenshot (390px): header,
+drawer, PIN card, list with sizes folded under names, grid, users and
+events pages; nothing overflowed and nothing needed changing.
+
+Checked: all six browser checks after the card change, test_ui_spec and
+test_web_files, technoproj-changelog check.
+
+Added 00:50 UTC, at the owner's comment on phone-explorer.png ("border
+radius is conflicting"): a table's cells painted a square white
+background over the card's rounded corners. Tables in a card now have a
+transparent background, and their corner cells take the card's inner
+radius. Checked: browser_check and ui_check, and a retake.
+
 ## 2026-11-29 engine: delete a volume (issue #32)
 
 Plan, written 00:24 UTC before any change. Started 00:17 UTC at the
@@ -934,47 +999,11 @@ server log for that step. Here a save takes about 60 ms in the browser,
 on main and on the branch alike, and the diff has nothing on the upload
 path.
 
-script/browser_check.py is the AdminLTE thread's while #34 is open; #34
-does not touch it, and that thread was told. Seen on the page and left
-alone, since the page files are that thread's: closing the editor while
-its save is still on the way asks "Discard changes?".
-
-## 2026-11-29 AdminLTE port, run 1: the shell
-
-Plan (thread "Port drive manager to AdminLTE", started 00:15 UTC on the
-owner's request to run it alongside step 6's back-end work): vendor
-AdminLTE 4, verify its stylesheet replaces bootstrap.min.css and its
-sidebar script copes with Alpine's menu, swap the top bar and rail for its
-header and sidebar with every browser check green, then open one pull
-request. Only manager/ui/, the UI spec and script/*_check.py are touched
-(plus the shared changelog, README is unchanged).
-
-Done:
-- AdminLTE 4.10.0 (2026-10-01, MIT) vendored: adminlte.min.css (Bootstrap
-  5.3.8 compiled with the layout, its peer dependency matches our bundle)
-  replaces bootstrap.min.css; adminlte.min.js loads after bootstrap's.
-  Its push menu, treeview and colour toggles are delegated click handlers
-  on document, so markup Alpine renders later works.
-- Shell: .app-wrapper / .app-header / .app-sidebar (#rail) / .app-main.
-  The wrapper is pinned to the viewport so the rail, the explorer and the
-  details column scroll on their own as before (our old .app-main is now
-  .mgr-content; .app-main is AdminLTE's). Phone: sidebar-expand-md, the
-  drawer is open while body has .sidebar-open; a closed drawer is also
-  visibility:hidden so Tab skips it; Escape closes it as offcanvas did.
-- Gotchas found: AdminLTE's colour mode would follow a dark OS setting
-  over light-only colours, so data-lte-color-mode="off". Its
-  accessibility script reads out every added .alert-success/.alert-danger
-  element through its own live region, so toasts were announced twice;
-  each toast now sits inside a plain role=status wrapper.
-- The owner said yes (00:25 UTC, decision card) to shortening the older
-  text: "No drives", "New volume", "Import a drive: + New",
-  "Drive creation: admins only", "Drive limit: 1.0 MB", "No volume open",
-  "Empty folder", "No matches for ...", the users and events intros, the
-  PIN and password hints, the confirm bodies. The delete-volume dialog is
-  left as it is: the parallel thread is building the delete verb.
-
-Checked: all six browser checks, pytest manager (375 passed), pinned ruff,
-technoproj check, changelog check and consistency.
-
-Next (run 2): tables and panels as AdminLTE cards, a phone pass, and the
-header and sidebar-brand heights (they differ by a few pixels).
+script/browser_check.py was the AdminLTE thread's while its pull
+requests were open. #34 does not touch it and merged while this was
+being fixed, so main is merged in a second time (changelog.json again;
+this entry now follows main's two, where an append belongs). The new
+check passes on that page too, and the old one still fails on it with
+the save held back. That thread is told about the check, and about
+what was seen on the page and left alone: closing the editor while its
+save is still on the way asks "Discard changes?".
