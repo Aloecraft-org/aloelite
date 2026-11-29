@@ -169,6 +169,39 @@ webdav:
     sign_in: [Sign-in, Drive manager user]
 
 # ----------------------------------------------------------------------------
+# S3: what the S3 frontend serves and did (GET /s3). Display only: it is set
+# up where the drive manager is started, nothing about it is set from the
+# page, and none of it is on the page unless the host serves S3.
+# ----------------------------------------------------------------------------
+s3:
+  volume:
+    # A section of the Info card, headed with the word itself.
+    id: infoS3
+    heading: S3
+    rows: [Bucket, Endpoint, Addressing, Status, Last write, Writes, Reads, Errors, Counted since]
+    shows: >
+      The volume's bucket, which is its name. The endpoint, which is the
+      page's own origin, with a Copy button. How a client addresses a
+      bucket. Whether the volume is served, and why not. What the frontend
+      did for the volume since the drive manager started: the last write,
+      which is how recently a replica shipped; writes and reads, each as a
+      count and a size; errors, with the last one's code and time. The card
+      shows what was so when it opened.
+    copy: Copy
+    addressing: [Path-style, "Virtual host (<bucket>.<suffix>)"]
+    status:
+      served: Served
+      not_served: "Not served: <reason>"
+      # one for each reason the server gives (manager/s3.py: NOT_SERVED)
+      reasons:
+        reserved: Name reserved by the drive manager
+        shadowed: Name taken by an earlier volume
+        scope: Outside the access key's buckets
+        host_mount: Mounted on the host
+        locked: Locked
+    no_write: "None"
+
+# ----------------------------------------------------------------------------
 # Regions. `id` is the element a test or a script may rely on.
 # ----------------------------------------------------------------------------
 regions:

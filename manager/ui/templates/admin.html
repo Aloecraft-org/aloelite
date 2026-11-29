@@ -1431,6 +1431,38 @@
               </dl>
             </div>
 
+            <!-- S3: only where the host serves it, and display only. What a
+                 client is told, whether the volume is served as a bucket,
+                 and what the frontend did for it since it started. -->
+            <div x-show="infoS3" id="infoS3">
+              <h6 class="info-head">S3</h6>
+              <dl class="info-props" id="infoS3Props">
+                <dt>Bucket</dt>
+                <dd class="mono" id="infoS3Bucket" x-text="infoS3 ? infoS3.bucket : ''"></dd>
+                <dt>Endpoint</dt>
+                <dd>
+                  <span class="mono" id="infoS3Url" x-text="location.origin"></span>
+                  <button type="button" class="btn btn-sm btn-outline-secondary py-0 ms-1"
+                          id="infoS3Copy" @click="infoS3Copy()">Copy</button>
+                </dd>
+                <dt>Addressing</dt>
+                <dd id="infoS3Addressing" x-text="infoS3Addressing"></dd>
+                <dt>Status</dt>
+                <dd id="infoS3Status" x-text="infoS3Status"></dd>
+                <dt>Last write</dt>
+                <dd id="infoS3LastWrite"
+                    x-text="infoS3 && infoS3.last_write ? fmtWhen(infoS3.last_write) : 'None'"></dd>
+                <dt>Writes</dt>
+                <dd id="infoS3Writes" x-text="infoS3 ? infoS3Moved(infoS3.writes, infoS3.bytes_in) : ''"></dd>
+                <dt>Reads</dt>
+                <dd id="infoS3Reads" x-text="infoS3 ? infoS3Moved(infoS3.reads, infoS3.bytes_out) : ''"></dd>
+                <dt>Errors</dt>
+                <dd id="infoS3Errors" x-text="infoS3Errors"></dd>
+                <dt>Counted since</dt>
+                <dd id="infoS3Since" x-text="s3 && s3.since ? fmtWhen(s3.since) : ''"></dd>
+              </dl>
+            </div>
+
             <div x-show="info.encryption !== 'none' && can('volume_settings')">
               <h6 class="info-head">PIN</h6>
               <button x-show="!infoPinOpen" type="button" id="infoPinBtn"

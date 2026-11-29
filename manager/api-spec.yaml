@@ -721,6 +721,29 @@ routes:
       411: "policy.max_upload_size is set and the request has no Content-Length"
       413: "larger than policy.max_upload_size, or than policy.max_drive_size"
 
+  # --- the S3 frontend's status ----------------------------------------------
+  - path: /s3
+    method: GET
+    summary: what the S3 frontend serves, and what it did since the drive manager started
+    responses:
+      200: "{enabled: false} | {enabled: true, virtual_host_suffix: str | null, max_body_bytes, multipart: {limit_bytes, uploads, staged_bytes}, since: seconds, unresolved: Activity, volumes: {<vid>: {bucket, served: bool, reason: str | null} + Activity}}"
+    note: >
+      Display only: the S3 frontend is set up where the drive manager is
+      started (manager/s3.py), and nothing here changes it. A host that does
+      not serve S3 answers {enabled: false}. `bucket` is the volume's name.
+      `reason` is why a volume is not served: `reserved` (its name is one
+      this API uses), `shadowed` (an earlier volume has its name),
+      `scope` (no access key may address it), `host_mount` (mounted on the
+      host; a request is answered 409 InvalidBucketState) or `locked`
+      (encrypted and not unlocked). Activity is {requests, writes, bytes_in,
+      reads, bytes_out, errors, last_write, last_read, last_error: {code,
+      at} | null}, counted in memory since `since`, so a restart begins
+      again; a time is seconds since the epoch, or null. `unresolved` counts
+      the requests that named no volume. `multipart` is what multipart
+      uploads hold in memory right now, and the most one may. No secret and
+      no access key id is reported. `virtual_host_suffix` null means the
+      frontend is addressed path-style only.
+
   # --- service --------------------------------------------------------------
   - path: /health
     method: GET

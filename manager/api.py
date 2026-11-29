@@ -30,6 +30,7 @@ Endpoints:
   PUT    /volumes/<id>/webdav     whether WebDAV serves a volume
   GET    /events                  what was done here, and by whom (events.py)
   GET    /policy                  what the host lets the caller do (config.py)
+  GET    /s3                      what the S3 frontend serves and did (s3.py)
   GET    /                        the Drive Manager web UI (manager/ui)
   GET    /admin                   where the UI used to live; redirects to /
 
@@ -2246,10 +2247,11 @@ def create_app(
     # Same posture as WebDAV, and one step stricter: it needs credentials to
     # mean anything, so an enabled-but-unconfigured S3 surface is a startup
     # error rather than an endpoint that authenticates nobody.
+    s3_frontend = None
     if s3 is None:
         s3 = os.environ.get("ALOELITE_S3", "") not in ("", "0")
     if s3:
-        from .s3 import create_s3_blueprint
+        from .s3 import S3Frontend
         from .sigv4 import Credentials
 
         creds = s3_credentials
@@ -2266,15 +2268,24 @@ def create_app(
             k: (v if isinstance(v, Credentials) else Credentials(**v))
             for k, v in creds.items()
         }
-        app.register_blueprint(
-            create_s3_blueprint(
-                store,
-                registry,
-                credentials=creds,
-                virtual_host_suffix=os.environ.get("ALOELITE_S3_VHOST_SUFFIX") or None,
-            )
+        s3_frontend = S3Frontend(
+            store,
+            registry,
+            credentials=creds,
+            virtual_host_suffix=os.environ.get("ALOELITE_S3_VHOST_SUFFIX") or None,
         )
+        app.register_blueprint(s3_frontend.blueprint)
     app.config["S3"] = bool(s3)
+
+    @app.get("/s3")
+    def s3_status():
+        """What the S3 frontend serves and what it did since this process
+        started, for the page to show: nothing about it is set here. A host
+        that does not serve S3 says only that. The path is this app's, not
+        a bucket's: `s3` is a name the frontend reserves."""
+        if s3_frontend is None:
+            return jsonify(enabled=False), 200
+        return jsonify(s3_frontend.status()), 200
 
     @app.get("/admin")
     def admin():
