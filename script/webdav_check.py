@@ -8,7 +8,9 @@ It needs a drive manager that serves WebDAV, with sign-in off:
     python script/webdav_check.py       # CHROMIUM=/path/to/chrome to override
 
 It makes a drive of its own with three volumes, so the data root need not be
-empty: CI runs it after browser_check.py, against the same manager. It turns
+empty: CI runs it after browser_check.py, against the same manager. It runs
+once per data root, because a second run would find two drives of its name.
+It turns
 WebDAV off and on from a volume's Info card and from the drive's menu, and
 after each change asks for the volume the way a WebDAV client does (a
 PROPFIND with no cookie): 207 when it is served, 404 when it is not, 401 for
@@ -102,6 +104,9 @@ def watch(page):
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=CHROMIUM)
     ctx = browser.new_context(viewport={"width": 1280, "height": 900}, device_scale_factor=2)
+    # A headless browser refuses the clipboard unless it is granted, where a
+    # person's browser allows a click to write to it.
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE)
     page = ctx.new_page()
     watch(page)
     api = page.request
@@ -177,7 +182,7 @@ with sync_playwright() as pw:
     )
     card.locator("#infoDavCopy").click()
     page.get_by_text("Address copied").wait_for(state="visible")
-    check("Copy says so", True)
+    check("Copy puts the address on the clipboard and says so", page.evaluate("navigator.clipboard.readText()") == url)
     card.locator("#infoDavSel").select_option("drive")
     card.locator("#infoDavUrl").wait_for(state="hidden")
     check("back to the drive's setting: not served (404)", propfind(url) == NOT_SERVED)
