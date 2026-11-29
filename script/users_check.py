@@ -88,7 +88,7 @@ def run_desktop(page):
     check("Users: the address says so", page.evaluate("location.hash") == "#/users")
     check(
         "Users: the configured admin is listed, and marked",
-        "set in the config file" in users.inner_text(),
+        "config file" in users.inner_text(),
     )
     for stale in users.locator("td.user-name", has_text="dana").all():
         del stale  # a rerun against the same data root: remove it first
@@ -186,7 +186,7 @@ def run_phone(page):
     pane.wait_for(state="hidden", timeout=8000)
     page.wait_for_timeout(800)
     # the rail opens by itself on a phone while no volume is open
-    if page.locator("#rail.show").count():
+    if page.locator("body.sidebar-open #rail").count():
         page.keyboard.press("Escape")
         page.wait_for_timeout(500)
     user_menu(page)

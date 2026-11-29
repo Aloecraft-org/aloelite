@@ -1,5 +1,7 @@
 <!doctype html>
-<html lang="en">
+<!-- AdminLTE's colour-mode script is off: the page's own colours are light
+     only, so a dark OS setting would leave white columns on a dark body. -->
+<html lang="en" data-bs-theme="light" data-lte-color-mode="off">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,10 +9,16 @@
   <!-- Vendored (manager/static): the manager must be fully self-contained.
        CDN references would leak page loads off a private deployment and
        break the UI where the VPN'd client has no other egress. -->
-  <link href="{{ url_for('static', filename='bootstrap.min.css') }}" rel="stylesheet">
+  <!-- adminlte.min.css is Bootstrap 5.3 compiled with AdminLTE's layout, so
+       it replaces bootstrap.min.css rather than sitting on top of it. -->
+  <link href="{{ url_for('static', filename='adminlte.min.css') }}" rel="stylesheet">
   <link href="{{ url_for('static', filename='prism.css') }}" rel="stylesheet">
   <script defer src="{{ url_for('static', filename='alpine.min.js') }}"></script>
   <script src="{{ url_for('static', filename='bootstrap.bundle.min.js') }}"></script>
+  <!-- AdminLTE: the sidebar's push menu (the drawer on a phone). Its click
+       handlers are delegated from document, so they work on markup Alpine
+       renders after load. -->
+  <script src="{{ url_for('static', filename='adminlte.min.js') }}"></script>
   <!-- marked: markdown -> HTML for the preview pane. prism: editor syntax
        highlighting. signature_pad: the sketch pad's stroke handling. All are
        plain <script> builds -- no bundler. See static/VENDOR.md. -->
@@ -18,38 +26,41 @@
   <script src="{{ url_for('static', filename='prism.js') }}"></script>
   <script src="{{ url_for('static', filename='signature_pad.js') }}"></script>
   <style>
-    /* --- shell: top bar, then rail | explorer | details -------------------
-       The explorer IS the page. Volumes sit in the rail, the open folder
-       fills the middle, and the details column appears for one selected
-       entry. Each column scrolls on its own, so the rail and the top bar
-       stay put under a long listing. */
-    html, body { height: 100%; }
-    body { background: #f8f9fa; display: flex; flex-direction: column; }
-    .app-top { flex: 0 0 auto; display: flex; align-items: center; gap: .75rem;
-               padding: .5rem 1rem; background: #fff; border-bottom: 1px solid #dee2e6; }
-    .app-brand { display: flex; align-items: center; gap: .5rem; flex: 0 0 15rem;
-                 font-weight: 600; }
-    .app-body { flex: 1 1 auto; display: flex; min-height: 0; }
-    .app-rail { flex: 0 0 17rem; overflow-y: auto; padding: .75rem;
-                background: #fff; border-right: 1px solid #dee2e6; }
-    .app-main { flex: 1 1 auto; min-width: 0; overflow-y: auto; padding: 1rem 1.25rem; }
-    .app-main.drop-hover { outline: 2px dashed #0d6efd; outline-offset: -8px; }
+    /* --- shell: AdminLTE's header and sidebar, then explorer | details ---
+       AdminLTE lays out .app-wrapper as a grid: the sidebar (the rail) in
+       the first column, the header above .app-main in the second. The page
+       pins the wrapper to the viewport so each column scrolls on its own:
+       the rail and the header stay put under a long listing. The explorer
+       IS the page, and the details column appears for one selected entry.
+       Below 768px (sidebar-expand-md) the rail is AdminLTE's drawer,
+       opened from the header, and open by itself while no volume is. */
+    .app-wrapper { height: 100vh; height: 100dvh; min-height: 0; }
+    .app-header { gap: .75rem; padding: .5rem 1rem; flex-wrap: nowrap;
+                  justify-content: flex-start; }
+    .app-top-brand { display: flex; align-items: center; gap: .5rem; font-weight: 600; }
+    .app-sidebar { --lte-sidebar-width: 17rem; border-right: 1px solid var(--bs-border-color); }
+    .app-sidebar .sidebar-brand { justify-content: flex-start; padding: 0 1rem; }
+    .app-sidebar .brand-link { display: flex; align-items: center; gap: .5rem;
+                               color: inherit; text-decoration: none; font-weight: 600; }
+    .app-sidebar .sidebar-wrapper { padding: .75rem; }
+    .app-main { min-height: 0; overflow: hidden; padding-bottom: 0; }
+    .mgr-body { flex: 1 1 auto; display: flex; min-height: 0; }
+    .mgr-content { flex: 1 1 auto; min-width: 0; overflow-y: auto; padding: 1rem 1.25rem; }
+    .mgr-content.drop-hover { outline: 2px dashed #0d6efd; outline-offset: -8px; }
     .app-details { flex: 0 0 18rem; overflow-y: auto; padding: 1rem;
                    background: #fff; border-left: 1px solid #dee2e6; }
-    /* bootstrap makes an .offcanvas-md transparent from md up; the rail is
-       a white column there, so say so after it */
-    .app-rail { background: #fff !important; }
     .only-phone { display: none; }
     @media (max-width: 991.98px) { .app-details { display: none; } }
-    /* Phone: the rail is a drawer (bootstrap's responsive offcanvas), opened
-       from the top bar, and open by itself while no volume is. */
     @media (max-width: 767.98px) {
-      .app-brand { flex-basis: auto; }
-      .app-brand-name { display: none; }
       .not-phone { display: none; }
-      .app-rail { --bs-offcanvas-width: min(19rem, 88vw); border-right: 0; }
+      .app-header { padding: .5rem .75rem; gap: .5rem; }
+      .app-sidebar { --lte-sidebar-width: min(19rem, 88vw); }
+      /* a closed drawer is off screen; hidden as well, so Tab skips it */
+      .app-sidebar { transition: margin-left .3s ease-in-out, visibility 0s .3s; }
+      body:not(.sidebar-open) .app-sidebar { visibility: hidden; }
+      body.sidebar-open .app-sidebar { transition: margin-left .3s ease-in-out; }
       .only-phone { display: inline-block; }
-      .app-main { padding: .75rem; }
+      .mgr-content { padding: .75rem; }
     }
 
     /* --- rail ------------------------------------------------------------ */
@@ -58,7 +69,7 @@
     .rail-fs-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis;
                     white-space: nowrap; }
     .rail-vol { border-radius: .5rem; padding: .15rem .25rem; }
-    .rail-vol.active { background: #e7f1ff; }
+    .rail-vol.active { background: var(--bs-primary-bg-subtle); }
     .rail-vol-row { display: flex; align-items: center; gap: .35rem; }
     .rail-vol-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
                      gap: .5rem; border: 0; background: none; text-align: left;
@@ -71,12 +82,9 @@
                  border-radius: .375rem; line-height: 1.6; }
     .rail-menu:hover { background: rgba(0,0,0,.08); color: #212529; }
     .rail-extra { padding: 0 .35rem .25rem 1.9rem; }
-    /* pages that are not a volume: below the drives */
+    /* pages that are not a volume: AdminLTE's sidebar menu, below the drives */
     .rail-nav { margin-top: 1rem; padding-top: .5rem; border-top: 1px solid #dee2e6; }
-    .rail-nav a { display: flex; align-items: center; gap: .5rem; padding: .3rem .6rem;
-                  border-radius: .5rem; color: inherit; text-decoration: none; }
-    .rail-nav a:hover { background: rgba(0,0,0,.05); }
-    .rail-nav a.active { background: #e7f1ff; font-weight: 600; }
+    .rail-nav .nav-link.active { background: var(--bs-primary-bg-subtle); font-weight: 600; }
 
     .mono { font-family: monospace; font-size: .78rem; color: #6c757d; word-break: break-all; }
     .log-box { background: #212529; color: #adb5bd; font-family: monospace; font-size: .72rem;
@@ -209,22 +217,26 @@
 <!-- No x-init: Alpine calls a component's init() itself, and naming it here
      as well ran it twice -- two refreshes on every load, and two listeners on
      everything init() subscribes to. -->
-<body x-data="app()"
+<!-- layout-fixed: the sidebar stays put while the page scrolls.
+     sidebar-expand-md: below 768px the sidebar is a drawer. -->
+<body x-data="app()" class="layout-fixed sidebar-expand-md bg-body-tertiary"
       @keydown.escape.window="selEscape()">
+<div class="app-wrapper">
 
-<header class="app-top">
-  <div class="app-brand">
-    <!-- phone only: the rail is a drawer there -->
-    <button type="button" class="btn btn-sm btn-outline-secondary only-phone"
-            data-bs-toggle="offcanvas" data-bs-target="#rail" aria-controls="rail"
-            aria-label="Drives and volumes" :disabled="needSignIn">&#9776;</button>
+<nav class="app-header navbar bg-body" aria-label="Drive Manager">
+  <!-- phone only: the rail is a drawer there -->
+  <button type="button" class="btn btn-sm btn-outline-secondary only-phone"
+          data-lte-toggle="sidebar" aria-controls="rail"
+          aria-label="Drives and volumes" x-show="!needSignIn">&#9776;</button>
+  <!-- the brand is in the sidebar; signed out there is no sidebar -->
+  <span class="app-top-brand" x-show="needSignIn" x-cloak>
     <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6"
          viewBox="0 0 24 24" aria-hidden="true">
       <ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/>
       <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/>
     </svg>
-    <span class="app-brand-name">Drive Manager</span>
-  </div>
+    <span>Drive Manager</span>
+  </span>
   <!-- Utility bar: one input, and a mode picked from the button on its
        left. Filter is client-side over the folder already loaded, so it
        costs no request (a volume-wide search needs a route that does not
@@ -248,7 +260,7 @@
            autocapitalize="off" autocomplete="off" spellcheck="false"
            aria-label="Filter files in this folder">
     <input id="utilPaste" class="form-control" type="text" x-show="utilMode === 'paste'" x-cloak
-           :placeholder="utilReady ? 'Paste text, then press Enter…' : 'Open a volume to paste into it'"
+           :placeholder="utilReady ? 'Paste text, Enter to save' : 'No volume open'"
            x-model="pbText" :disabled="!utilReady || pbBusy" @keydown.enter="pbSave()"
            autocapitalize="off" autocomplete="off" spellcheck="false"
            aria-label="Text to save in this volume's paste bin">
@@ -277,29 +289,22 @@
       <li><a class="dropdown-item" href="#" @click.prevent="signOut()">Sign out</a></li>
     </ul>
   </div>
-</header>
-
-<!-- signed out: nothing of the drives is shown until someone signs in -->
-<div id="signInPane" class="attach-pane" x-show="needSignIn" x-cloak>
-  <div class="fs-1 mb-2" aria-hidden="true">&#128100;</div>
-  <h6 class="mb-3">Sign in to the Drive Manager</h6>
-  <form @submit.prevent="signIn()">
-    <input class="form-control mb-2" x-model="siName" placeholder="Username" aria-label="Username"
-           autocapitalize="off" autocomplete="username" spellcheck="false">
-    <input type="password" class="form-control mb-2" x-model="siPass" placeholder="Password"
-           aria-label="Password" autocomplete="current-password">
-    <div x-show="siErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="siErr"></div>
-    <button class="btn btn-primary w-100" :disabled="siBusy || !siName || !siPass">
-      <span x-text="siBusy ? 'Signing in…' : 'Sign in'"></span>
-    </button>
-  </form>
-</div>
-
-<div class="app-body" x-show="!needSignIn">
+</nav>
 
 <!-- ======================= rail: create + volumes ======================= -->
-<aside class="app-rail offcanvas-md offcanvas-start" id="rail" tabindex="-1"
-       aria-label="Drives and volumes">
+<aside class="app-sidebar bg-body" id="rail" aria-label="Drives and volumes"
+       x-show="!needSignIn">
+  <div class="sidebar-brand">
+    <a class="brand-link" href="#/">
+      <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6"
+           viewBox="0 0 24 24" aria-hidden="true">
+        <ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/>
+        <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/>
+      </svg>
+      <span class="brand-text">Drive Manager</span>
+    </a>
+  </div>
+  <div class="sidebar-wrapper">
   <!-- One menu for everything that can be created. The file entries act on
        the open folder, so they are disabled until a volume is open. -->
   <div class="dropdown">
@@ -336,13 +341,12 @@
   <!-- empty state -->
   <div x-show="fss.length === 0 && apiOk" x-cloak class="text-center text-muted py-4">
     <div class="fs-4 mb-1">&#128190;</div>
-    <div class="mb-2">Nothing here yet.</div>
+    <div class="mb-2">No drives</div>
     <button class="btn btn-sm btn-primary" x-show="can('create_drive')"
-            @click="newVolume()">Create your first volume</button>
-    <div class="small mt-2" x-show="can('create_drive') && can('import_drive')">…or import a drive (an aloelite file) you already have.</div>
-    <div class="small mt-2" x-show="!can('create_drive') && can('import_drive')">Import a drive (an aloelite file) with <strong>+ New</strong>.</div>
+            @click="newVolume()">New volume</button>
+    <div class="small mt-2" x-show="can('import_drive')">Import a drive: <strong>+ New</strong></div>
     <div class="small mt-2" id="noCreate" x-show="!can('create_drive')"
-         x-text="policy?.create_drive?.who === 'admins' ? 'On this host only an admin can create a drive.' : 'This host does not let anyone create a drive.'"></div>
+         x-text="policy?.create_drive?.who === 'admins' ? 'Drive creation: admins only' : 'Drive creation: off'"></div>
   </div>
 
   <!-- drives (one aloelite file each), each with its volumes -->
@@ -363,7 +367,7 @@
             <li x-show="maxDrive"><hr class="dropdown-divider"></li>
             <li x-show="maxDrive">
               <span class="dropdown-item-text text-body-secondary"
-                    x-text="'This host limits a drive to ' + fmtBytes(maxDrive)"></span></li>
+                    x-text="'Drive limit: ' + fmtBytes(maxDrive)"></span></li>
           </ul>
         </div>
       </div>
@@ -384,7 +388,7 @@
             <span x-show="v.mounted && !attachedFor(v)" class="badge bg-secondary rail-inuse"
                   tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom"
                   x-init="new bootstrap.Tooltip($el)"
-                  title="Another browser or device has this volume attached. Enter the PIN to attach it here too.">in use <span aria-hidden="true">&#9432;</span></span>
+                  title="Attached by another browser or device">in use <span aria-hidden="true">&#9432;</span></span>
             <span x-show="v.auto_mount" class="badge bg-info text-dark">auto</span>
             <div class="dropdown">
               <button class="rail-menu" data-bs-toggle="dropdown"
@@ -428,7 +432,7 @@
                   <span class="mono" x-text="(mt.id || '').slice(0,8) + '…'"></span>
                 </div>
               </template>
-              <div x-show="v._mounts && !v._mounts.length" class="text-muted">Nobody is attached</div>
+              <div x-show="v._mounts && !v._mounts.length" class="text-muted">None attached</div>
             </div>
             <div x-show="v._log" x-cloak class="stat-mini text-muted" x-text="v._log"></div>
           </div>
@@ -439,9 +443,13 @@
 
   <!-- pages that are not a volume -->
   <nav class="rail-nav" aria-label="Pages">
-    <a href="#/events" :class="page === 'events' ? 'active' : ''"
-       :aria-current="page === 'events' ? 'page' : false">
-      <span aria-hidden="true">&#128340;</span> Events</a>
+    <ul class="nav sidebar-menu flex-column">
+      <li class="nav-item">
+        <a href="#/events" class="nav-link" :class="page === 'events' ? 'active' : ''"
+           :aria-current="page === 'events' ? 'page' : false">
+          <span class="nav-icon" aria-hidden="true">&#128340;</span> <p>Events</p></a>
+      </li>
+    </ul>
   </nav>
 
   <!-- activity log -->
@@ -455,13 +463,33 @@
       </div>
     </details>
   </template>
+  </div><!-- /.sidebar-wrapper -->
 </aside>
 
-<!-- ======================= main: the open folder ======================== -->
-<main class="app-main" :class="expDropHover ? 'drop-hover' : ''"
-      @dragover.prevent="expDropHover = expReady"
-      @dragleave.prevent="expDropHover = false"
-      @drop.prevent="expDropHover = false; if (expReady) expDrop($event)">
+<main class="app-main" id="main">
+
+<!-- signed out: nothing of the drives is shown until someone signs in -->
+<div id="signInPane" class="attach-pane" x-show="needSignIn" x-cloak>
+  <div class="fs-1 mb-2" aria-hidden="true">&#128100;</div>
+  <h6 class="mb-3">Sign in to the Drive Manager</h6>
+  <form @submit.prevent="signIn()">
+    <input class="form-control mb-2" x-model="siName" placeholder="Username" aria-label="Username"
+           autocapitalize="off" autocomplete="username" spellcheck="false">
+    <input type="password" class="form-control mb-2" x-model="siPass" placeholder="Password"
+           aria-label="Password" autocomplete="current-password">
+    <div x-show="siErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="siErr"></div>
+    <button class="btn btn-primary w-100" :disabled="siBusy || !siName || !siPass">
+      <span x-text="siBusy ? 'Signing in…' : 'Sign in'"></span>
+    </button>
+  </form>
+</div>
+
+<div class="mgr-body" x-show="!needSignIn">
+<!-- ======================= the open folder ============================== -->
+<div class="mgr-content" :class="expDropHover ? 'drop-hover' : ''"
+     @dragover.prevent="expDropHover = expReady"
+     @dragleave.prevent="expDropHover = false"
+     @drop.prevent="expDropHover = false; if (expReady) expDrop($event)">
 
   <!-- preflight warnings banner -->
   <template x-for="w in preflightWarnings" :key="w.name">
@@ -472,17 +500,16 @@
 
   <!-- api status banner -->
   <div x-show="!apiOk" x-cloak class="alert alert-danger py-2 mb-3" role="alert">
-    Cannot reach API at <strong x-text="apiBase || location.origin"></strong>.
-    Check that the manager is running.
+    API unreachable: <strong x-text="apiBase || location.origin"></strong>
   </div>
 
   <!-- nothing open -->
   <div x-show="page === 'files' && !expVol && apiOk" x-cloak class="text-center text-muted" style="margin-top:18vh;">
     <div class="fs-1 mb-2">&#128193;</div>
-    <div x-show="canNewVolume">Choose a volume, or create one with <strong>+ New</strong>.</div>
-    <div x-show="!canNewVolume">There is no volume to open yet.</div>
+    <div x-show="fss.length">No volume open</div>
+    <div x-show="!fss.length">No volumes</div>
     <button type="button" class="btn btn-sm btn-outline-secondary mt-3 only-phone"
-            data-bs-toggle="offcanvas" data-bs-target="#rail">Show drives and volumes</button>
+            data-lte-toggle="sidebar" aria-controls="rail">Show drives and volumes</button>
   </div>
 
   <!-- an encrypted volume this browser has not attached: the PIN is asked
@@ -498,7 +525,7 @@
             :disabled="attaching || !attachPin">
       <span x-text="attaching ? 'Attaching…' : 'Attach'"></span>
     </button>
-    <div class="form-text mt-2">The volume is encrypted. The PIN is checked and never stored.</div>
+    <div class="form-text mt-2">Encrypted. The PIN is never stored.</div>
   </div>
 
   <!-- the explorer -->
@@ -627,8 +654,7 @@
         </template>
         <tr x-show="!expRows().length && !expBusy">
           <td colspan="5" class="text-muted text-center py-4"
-              x-text="expQuery ? 'Nothing matches “' + expQuery + '”'
-                               : 'Empty folder — drop files anywhere to upload'"></td>
+              x-text="expQuery ? 'No matches for “' + expQuery + '”' : 'Empty folder'"></td>
         </tr>
       </tbody>
     </table>
@@ -658,8 +684,7 @@
         </template>
       </div>
       <div x-show="!expRows().length && !expBusy" class="text-muted text-center py-4"
-           x-text="expQuery ? 'Nothing matches “' + expQuery + '”'
-                            : 'Empty folder — drop files anywhere to upload'"></div>
+           x-text="expQuery ? 'No matches for “' + expQuery + '”' : 'Empty folder'"></div>
     </div>
     </template>
   </section>
@@ -670,8 +695,7 @@
       <h5 class="mb-0">Users</h5>
       <a class="btn btn-sm btn-outline-secondary ms-auto" href="#" @click.prevent="showPage('files')">Back to files</a>
     </div>
-    <p class="text-muted small">Everyone who signs in can use every drive and volume.
-      An encrypted volume still asks each browser for its PIN.</p>
+    <p class="text-muted small">Every user can use every drive. Each browser asks for an encrypted volume's PIN.</p>
     <div x-show="usersErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="usersErr"></div>
     <table class="table table-sm align-middle bg-white">
       <thead><tr><th>Name</th><th>Role</th><th class="d-none d-md-table-cell">Added</th><th></th></tr></thead>
@@ -682,7 +706,7 @@
             <td>
               <span class="badge" :class="u.admin ? 'bg-primary' : 'bg-secondary'"
                     x-text="u.admin ? 'admin' : 'user'"></span>
-              <span x-show="u.builtin" class="text-muted small">set in the config file</span>
+              <span x-show="u.builtin" class="text-muted small">config file</span>
             </td>
             <td class="d-none d-md-table-cell text-muted small"
                 x-text="u.created_at ? fmtTime(u.created_at) + (u.created_by ? ' by ' + u.created_by : '') : ''"></td>
@@ -705,14 +729,14 @@
       </tbody>
     </table>
     <form class="row g-2 align-items-end" style="max-width:38rem;" @submit.prevent="userAdd()">
-      <div class="col-12"><h6 class="mb-0 mt-2">Add a user</h6></div>
+      <div class="col-12"><h6 class="mb-0 mt-2">Add user</h6></div>
       <div class="col-sm">
         <label class="form-label small mb-1" for="nuName">Username</label>
         <input id="nuName" class="form-control form-control-sm" x-model="nuName"
                autocapitalize="off" autocomplete="off" spellcheck="false">
       </div>
       <div class="col-sm">
-        <label class="form-label small mb-1" for="nuPass">Password (8 or more characters)</label>
+        <label class="form-label small mb-1" for="nuPass">Password (min. 8 characters)</label>
         <input id="nuPass" type="password" class="form-control form-control-sm" x-model="nuPass"
                autocomplete="new-password">
       </div>
@@ -740,9 +764,7 @@
       </button>
       <a class="btn btn-sm btn-outline-secondary" href="#" @click.prevent="showPage('files')">Back to files</a>
     </div>
-    <p class="text-muted small">What was done through the Drive Manager, newest first.
-      Changes to single files are not listed, and neither is anything done
-      through a FUSE mount, WebDAV or S3.</p>
+    <p class="text-muted small">Drive Manager actions, newest first. Not listed: file changes, FUSE, WebDAV, S3.</p>
     <div class="ev-filters">
       <select id="evKind" class="form-select form-select-sm" x-model="evKind"
               @change="loadEvents()" aria-label="Kind of event">
@@ -776,7 +798,7 @@
       </tbody>
     </table>
     <div id="evEmpty" x-show="!events.length && !evBusy && !evErr" x-cloak class="text-muted py-3"
-         x-text="evKind || evVolume ? 'No events match.' : 'Nothing has happened yet.'"></div>
+         x-text="evKind || evVolume ? 'No matching events' : 'No events'"></div>
     <div class="ev-pager" x-show="evTrail.length || evNext" x-cloak>
       <button id="evNewer" class="btn btn-sm btn-outline-secondary" @click="loadEvents('newer')"
               :disabled="evBusy || !evTrail.length">&#8592; Newer</button>
@@ -785,7 +807,7 @@
       <span class="text-muted small" x-text="'Page ' + (evTrail.length + 1)"></span>
     </div>
   </section>
-</main>
+</div><!-- /.mgr-content -->
 
 <!-- ======================= details: one selected entry ================== -->
 <!-- Only what the listing already returns. Versions and dedup belong here
@@ -833,7 +855,9 @@
   </template>
 </aside>
 
-</div><!-- /.app-body -->
+</div><!-- /.mgr-body -->
+</main>
+</div><!-- /.app-wrapper -->
 
 <!-- create volume modal -->
 <div class="modal fade" id="createModal" tabindex="-1" aria-labelledby="createModalLabel" aria-hidden="true">
@@ -861,7 +885,7 @@
           <input type="password" class="form-control form-control-sm" x-model="newPin2"
                  placeholder="repeat passphrase" @keydown.enter="doCreate()">
           <div class="form-text text-danger" style="font-size:.72rem;">
-            There is no recovery. If you lose the PIN, the data is gone.
+            No recovery without the PIN.
           </div>
         </div>
         <!-- Offered when the host's range holds more than one size. A
@@ -919,9 +943,9 @@
         <div class="mb-3">
           <label class="form-label small">Mount name <span class="text-muted fw-normal">(optional)</span></label>
           <input type="text" class="form-control form-control-sm" x-model="mountPath"
-                placeholder="leave blank to use volume ID">
+                placeholder="volume ID">
           <div class="form-text" style="font-size:.72rem;">
-            Sets the host path suffix: /mnt/aloelite/<strong>name</strong>
+            /mnt/aloelite/<strong>name</strong>
           </div>
         </div>
         <div x-show="mountTarget?.encrypted" class="mb-2">
@@ -1027,9 +1051,14 @@
       </template>
     </div>
   </template>
+  <!-- The wrapper is load-bearing: AdminLTE reads out any .alert-success or
+       .alert-danger element added to the page, so a toast added as one was
+       announced twice (and its text was on the page twice). -->
   <template x-for="t in toasts" :key="t.id">
-    <div class="alert py-2 px-3 mb-2 shadow-sm" style="font-size:.85rem;" role="status"
-         :class="t.ok ? 'alert-success' : 'alert-danger'" x-text="t.msg"></div>
+    <div role="status">
+      <div class="alert py-2 px-3 mb-2 shadow-sm" style="font-size:.85rem;"
+           :class="t.ok ? 'alert-success' : 'alert-danger'" x-text="t.msg"></div>
+    </div>
   </template>
 </div>
 
@@ -1342,8 +1371,7 @@
                 <input id="infoPinNew2" type="password" class="form-control form-control-sm"
                        x-model="infoPinNew2" autocomplete="new-password">
                 <div class="form-text mb-2" style="font-size:.75rem;">
-                  Does not detach anyone already attached. There is no
-                  recovery. If you lose the PIN, the data is gone.
+                  Attached browsers stay attached. No recovery without the PIN.
                 </div>
                 <div x-show="infoPinErr" class="alert alert-danger py-1 px-2 small" x-text="infoPinErr"></div>
                 <button class="btn btn-sm btn-primary" id="infoPinSave"
@@ -1378,7 +1406,7 @@
           <label class="form-label small" for="pwNew">New password</label>
           <input id="pwNew" type="password" class="form-control form-control-sm" x-model="pwNew"
                  autocomplete="new-password">
-          <div class="form-text">8 or more characters. Other devices signed in with the old one are signed out.</div>
+          <div class="form-text">Min. 8 characters. Signs out other devices.</div>
         </div>
         <div x-show="pwErr" x-cloak class="alert alert-danger py-1 px-2 small mb-0" x-text="pwErr"></div>
       </div>

@@ -93,7 +93,7 @@ function app() {
     evBefore: null, evTrail: [], evNext: null, evBusy: false, evErr: '',
     nuName: '', nuPass: '', nuAdmin: false,
     pwName: '', pwOwn: false, pwCur: '', pwNew: '', pwErr: '', pwBusy: false,
-    // utility bar (top bar): which mode its one input is in. A mode is an
+    // utility bar (header): which mode its one input is in. A mode is an
     // entry here plus a menu item and an input in admin.html.
     utilMode: 'filter',
     utilModes: {
@@ -386,7 +386,7 @@ function app() {
 
     async userRemove(u) {
       if (!await this.confirm(`Remove ${u.name}?`,
-        `${u.name} is signed out everywhere and can no longer sign in.`, 'Remove', true)) return;
+        'Signs out everywhere. Cannot be undone.', 'Remove', true)) return;
       const r = await this.api('DELETE', `/users/${encodeURIComponent(u.name)}`);
       if (!r.ok) this.toast(r.data?.error || 'Could not remove the user', false);
       else this.toast(`Removed ${u.name}`);
@@ -694,11 +694,20 @@ function app() {
     },
 
     // -- the rail as a drawer (phone) ---------------------------------------
-    // From md up the rail is a plain column and these do nothing visible.
-    _rail() { return bootstrap.Offcanvas.getOrCreateInstance(document.getElementById('rail')); },
-    _railHide() { this._rail().hide(); },
+    // The rail is AdminLTE's sidebar. Below 768px (sidebar-expand-md) it is a
+    // drawer, open while <body> has .sidebar-open; AdminLTE's push menu sets
+    // the same two classes from the header's toggle and its overlay. From md
+    // up the rail is a plain column and these do nothing.
+    _railPhone() { return window.matchMedia('(max-width: 767.98px)').matches; },
+    _railHide() {
+      if (!this._railPhone()) return;
+      document.body.classList.remove('sidebar-open');
+      document.body.classList.add('sidebar-collapse');
+    },
     _railShowIfPhone() {
-      if (window.matchMedia('(max-width: 767.98px)').matches) this._rail().show();
+      if (!this._railPhone()) return;
+      document.body.classList.remove('sidebar-collapse');
+      document.body.classList.add('sidebar-open');
     },
 
     async renameFs(f) {
@@ -930,8 +939,15 @@ function app() {
     },
     selToggleAll(on) { this.expSel = on ? this.expRows().map(e => e.name) : []; },
     // Escape clears the selection -- unless a modal is up, whose Escape it is.
+    // Escape closes the phone's drawer first (as bootstrap's offcanvas did
+    // before the rail was AdminLTE's sidebar), then clears the selection.
     selEscape() {
-      if (this.expSel.length && !document.querySelector('.modal.show')) this.expSel = [];
+      if (document.querySelector('.modal.show')) return;
+      if (this._railPhone() && document.body.classList.contains('sidebar-open')) {
+        this._railHide();
+        return;
+      }
+      if (this.expSel.length) this.expSel = [];
     },
     // A click on the row itself (not on a link, button, menu or checkbox)
     // selects just that entry; clicking the only selected entry clears it.
@@ -949,8 +965,8 @@ function app() {
       if (!sel.length) return;
       const what = sel.length === 1 ? sel[0].name : `${sel.length} items`;
       const ok = await this.confirm('Delete?',
-        `${what}${sel.some(e => e.type === 'dir') ? ', and everything inside any folder,' : ''} ` +
-        'will be removed. This cannot be undone.', 'Delete', true);
+        `${what}${sel.some(e => e.type === 'dir') ? ', with folder contents' : ''}. ` +
+        'Cannot be undone.', 'Delete', true);
       if (!ok) return;
       let failed = 0;
       for (const e of sel) {
@@ -974,7 +990,7 @@ function app() {
       if (!sel.length) return;
       const dir = await this.ask(`Move ${sel.length === 1 ? sel[0].name : sel.length + ' items'} to folder`,
         this.expPath, 'Move',
-        'Absolute path of a folder inside this volume, e.g. /reports/2026. It must already exist.');
+        'Existing folder, e.g. /reports/2026');
       if (!dir) return;
       const base = dir === '/' ? '' : dir.replace(/\/+$/, '');
       if ((base || '/') === this.expPath) return;
@@ -1117,8 +1133,8 @@ function app() {
 
     async expDelete(e) {
       const ok = await this.confirm(
-        'Delete?', `${e.name}${e.type === 'dir' ? ' and everything inside it' : ''} ` +
-        'will be removed. This cannot be undone.', 'Delete', true);
+        'Delete?', `${e.name}${e.type === 'dir' ? ', with its contents' : ''}. ` +
+        'Cannot be undone.', 'Delete', true);
       if (!ok) return;
       const r = await this.api('DELETE',
         `/volumes/${this.expVol.id}/files?path=${encodeURIComponent(this.expJoin(e.name))}`);
@@ -1152,8 +1168,7 @@ function app() {
 
     // Destination is an absolute path inside the volume, which the prefilled
     // value demonstrates — the hint says so for anyone who clears the field.
-    _pathHint: 'Absolute path inside this volume, e.g. /reports/2026/name.txt. ' +
-               'The destination folder must already exist.',
+    _pathHint: 'Path in an existing folder, e.g. /reports/2026/name.txt',
 
     async expMove(e) {
       const src = this.expJoin(e.name);
@@ -1266,8 +1281,7 @@ function app() {
       const cap = (kind === 'audio' || kind === 'video') ? 64 * 1024 * 1024 : 16 * 1024 * 1024;
       if ((e.size || 0) <= cap) return true;
       return await this.confirm('Large file',
-        `${e.name} is ${this.fmtBytes(e.size)}. Previewing it loads the whole ` +
-        'file into the browser.', 'Preview anyway');
+        `${e.name}: ${this.fmtBytes(e.size)}, loaded whole into the browser.`, 'Preview anyway');
     },
 
     async pvMediaError() {
@@ -1427,8 +1441,7 @@ function app() {
     async edOpen(e) {
       if (e.size > 2 * 1024 * 1024) {
         const ok = await this.confirm('Large file',
-          `${e.name} is ${this.fmtBytes(e.size)}. Opening it in the editor loads ` +
-          'the whole file into the browser.', 'Open anyway');
+          `${e.name}: ${this.fmtBytes(e.size)}, loaded whole into the browser.`, 'Open anyway');
         if (!ok) return;
       }
       this.edOpenPath(this.expPath, e.name);
