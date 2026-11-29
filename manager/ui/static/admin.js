@@ -749,6 +749,39 @@ function app() {
       await this.refresh();
     },
 
+    // A drive's mount: one directory on the host, its volumes under it.
+    driveMount(v) {
+      const f = v && this.fss.find(f => f.id === v.fs_id);
+      return (f && f.mount) || null;
+    },
+
+    async mountFs(f) {
+      if (f._busy) return;  // a second click while the volumes come up
+      f._busy = true;
+      const r = await this.api('POST', `/filesystems/${f.id}/mount`, {});
+      if (r.ok) {
+        this.addLog(`Mounted "${f.display_name}" → ${r.data.mount.host_path}`);
+        // a volume left out says why: an encrypted one waits for its PIN
+        for (const v of r.data.volumes.filter(v => !v.mounted)) {
+          this.addLog(`Not mounted "${v.name}": ${v.reason}`);
+          this.toast(`${v.name}: ${v.reason}`, false);
+        }
+      } else {
+        this.addLog(`Error mounting "${f.display_name}": ${r.data?.error || r.status}`);
+        this.toast(`Could not mount ${f.display_name}: ${r.data?.error || r.status}`, false);
+      }
+      await this.refresh();
+    },
+
+    async unmountFs(f) {
+      if (f._busy) return;
+      f._busy = true;
+      const r = await this.api('DELETE', `/filesystems/${f.id}/mount`);
+      if (r.ok) this.addLog(`Unmounted "${f.display_name}"`);
+      else this.toast(`Could not unmount ${f.display_name}: ${r.data?.error || r.status}`, false);
+      await this.refresh();
+    },
+
     mountVol(v) {
       this.mountTarget = v; this.mountPin = ''; this.mountPath = ''; this.mountErr = '';
       this._modal('mountModal').show();

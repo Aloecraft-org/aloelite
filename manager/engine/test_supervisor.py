@@ -10,6 +10,8 @@ Or under pytest: the test_* functions create their own temp dirs.
 
 from __future__ import annotations
 
+import os
+import stat
 import tempfile
 import threading
 import time
@@ -235,6 +237,151 @@ def test_shutdown_stops_all(tmp_path):
     assert sup._threads == {}
     assert store.get("v1").mounted is False, "shutdown clears mounted flag"
     print("  ok: shutdown stops mounts and clears flags")
+
+
+# -- a drive's mount: a directory, and the volumes mounted under it ----------
+def _drive_mounted(store, sup, name="drive"):
+    """What the API does: make the directory, and say so on the drive."""
+    path = sup.mount_drive(name)
+    fsr = store.get_fs("fs1")
+    fsr.mount_name, fsr.mountpoint = name, path
+    store.put_fs(fsr)
+    return path
+
+
+def test_drive_mount_is_a_directory_volumes_are_mounted_under(tmp_path):
+    store, fb, sup, rec = _mk(tmp_path, "ok")
+    path = _drive_mounted(store, sup)
+    assert path == f"{tmp_path}/drive"
+    assert os.path.isdir(path) and not fb.ready(path), "a directory, no session"
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o755
+
+    mp = sup.mount(rec, None, mp_path="vol", under="drive")
+
+    assert mp == f"{tmp_path}/drive/vol"
+    assert sup.is_active(mp) is True
+    rec.mounted, rec.mountpoint = True, mp
+    sup.unmount(rec)
+    assert os.listdir(path) == [], "the volume's directory goes with its mount"
+    sup.unmount_drive(path)
+    assert not os.path.exists(path)
+    print("  ok: a volume mounts under its drive's directory")
+
+
+def test_drive_mount_bad_names(tmp_path):
+    store, fb, sup, rec = _mk(tmp_path, "ok")
+    before = sorted(os.listdir(tmp_path))
+    attempts = [
+        (sup.mount_drive, (name,), {})
+        for name in ("../out", "a/b", ".hidden", "", None)
+    ]
+    # under=None is "no drive", so it is not among the bad names here
+    attempts += [
+        (sup.mount, (rec, None), {"mp_path": "vol", "under": name})
+        for name in ("../out", "a/b", ".hidden", "")
+    ]
+    for call, args, kwargs in attempts:
+        try:
+            call(*args, **kwargs)
+        except merr.BadMountName:
+            continue
+        raise AssertionError(f"{args} {kwargs} was taken as a drive's name")
+    assert sorted(os.listdir(tmp_path)) == before, "nothing made, in or out"
+    print("  ok: a drive's name is one directory name")
+
+
+def test_no_volume_is_mounted_over_a_drives_directory(tmp_path):
+    store, fb, sup, rec = _mk(tmp_path, "ok")
+    path = _drive_mounted(store, sup)
+    try:
+        sup.mount(rec, None, mp_path="drive")
+    except merr.AlreadyMounted:
+        pass
+    else:
+        raise AssertionError("mounted a volume over a drive's directory")
+    assert not fb.ready(path)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o755, "left as it was"
+    print("  ok: a drive's directory is never mounted over")
+
+
+def test_drive_mount_does_not_take_a_directory_in_use(tmp_path):
+    store, fb, sup, rec = _mk(tmp_path, "ok")
+    # where a volume is mounted
+    sup.mount(rec, None, mp_path="taken")
+    # and one that holds something nobody here put there
+    os.mkdir(f"{tmp_path}/theirs")
+    open(f"{tmp_path}/theirs/file", "w").close()
+    for name in ("taken", "theirs"):
+        try:
+            sup.mount_drive(name)
+        except merr.AlreadyMounted:
+            continue
+        raise AssertionError(f"took over {name}")
+    assert os.listdir(f"{tmp_path}/theirs") == ["file"]
+    # an empty one, left by a run that did not shut down, is taken over
+    os.mkdir(f"{tmp_path}/left", 0o700)
+    assert sup.mount_drive("left") == f"{tmp_path}/left"
+    assert stat.S_IMODE(os.stat(f"{tmp_path}/left").st_mode) == 0o755
+    sup.shutdown()
+    print("  ok: a directory in use is not a drive's mount")
+
+
+def test_unmount_drive_keeps_a_directory_that_still_holds_a_volume(tmp_path):
+    store, fb, sup, rec = _mk(tmp_path, "ok")
+    path = _drive_mounted(store, sup)
+    mp = sup.mount(rec, None, mp_path="vol", under="drive")
+    sup.unmount_drive(path)
+    assert sup.is_active(mp) is True, "the volume is still served"
+    sup.shutdown()
+    print("  ok: unmount_drive never pulls a directory from under a volume")
+
+
+def test_shutdown_ends_a_drives_mount(tmp_path):
+    store, fb, sup, rec = _mk(tmp_path, "ok")
+    path = _drive_mounted(store, sup)
+    rec.mountpoint = sup.mount(rec, None, mp_path="vol", under="drive")
+    rec.mounted = True
+    store.put(rec)
+    sup.shutdown()
+    fsr = store.get_fs("fs1")
+    assert (fsr.mount_name, fsr.mountpoint) == (None, None)
+    assert store.get("v1").mounted is False
+    assert not os.path.exists(path)
+    print("  ok: shutdown removes a drive's directory and clears its record")
+
+
+def test_recover_stale_drive_mount(tmp_path):
+    """A drive manager that was killed leaves the record and the directories.
+    The next start clears both, and keeps a directory that holds data."""
+    from manager.engine import preflight
+    from manager.engine.preflight import recover_stale_mounts
+
+    store, fb, sup, rec = _mk(tmp_path, "ok")
+    path = _drive_mounted(store, sup)
+    os.mkdir(f"{path}/vol")  # where a volume was mounted
+    rec.mounted, rec.mountpoint, rec.frontend = True, f"{path}/vol", "fuse"
+    store.put(rec)
+
+    real, preflight._lazy_unmount = preflight._lazy_unmount, fb.unmount_cmd
+    try:  # no fusermount3 here: the dead volume's unmount is recorded instead
+        results = recover_stale_mounts(store)
+    finally:
+        preflight._lazy_unmount = real
+
+    assert fb.unmount_calls == [f"{path}/vol"]
+    assert any(r.name == "stale drive mount fs1" for r in results)
+    fsr = store.get_fs("fs1")
+    assert (fsr.mount_name, fsr.mountpoint) == (None, None)
+    assert store.get("v1").mounted is False
+    assert not os.path.exists(path)
+
+    # the same, with a file somebody put in the directory meanwhile
+    path = _drive_mounted(store, sup, "kept")
+    open(f"{path}/theirs", "w").close()
+    recover_stale_mounts(store)
+    assert store.get_fs("fs1").mountpoint is None
+    assert os.listdir(path) == ["theirs"], "data is never removed"
+    print("  ok: a stale drive mount is cleared at startup")
 
 
 def main():

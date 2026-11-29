@@ -24,6 +24,8 @@ Endpoints:
   POST   /volumes/<id>/prune      free up space: remove what it no longer keeps
   POST   /volumes/<id>/pin        change an encrypted volume's PIN
   POST   /volumes/<id>/checkpoint wal_checkpoint(TRUNCATE)
+  POST   /filesystems/<id>/mount  mount a drive: one directory, a volume each
+  DELETE /filesystems/<id>/mount  unmount a drive and the volumes under it
   GET    /events                  what was done here, and by whom (events.py)
   GET    /policy                  what the host lets the caller do (config.py)
   GET    /                        the Drive Manager web UI (manager/ui)
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import re
 import shutil
 import time
 import uuid
@@ -63,6 +66,7 @@ from .config import load as load_config
 from .engine import limits
 from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
 from .engine.store import FilesystemRecord, VolumeRecord, VolumeStore
+from .engine.supervisor import MOUNT_NAME_RE
 from .events import KINDS as EVENT_KINDS
 from .events import PAGE_DEFAULT as EVENTS_PAGE
 from .events import Events
@@ -82,6 +86,13 @@ def _default_root() -> str:
 
 ALOELITE_ROOT = _default_root()
 HOST_MNT_PREFIX = "/mnt/aloelite"  # host-visible path consumers bind-mount
+# A drive's or a volume's name as a directory name (supervisor.MOUNT_NAME_RE):
+# each run of other characters becomes one of these.
+_DIR_NAME_FILL = "-"
+# Why a volume was left out of its drive's mount without anything having gone
+# wrong: it can be mounted to the drive afterwards. Any other reason is a
+# mount that failed.
+_NOT_MOUNTED_YET = ("PIN required", "wrong PIN", "mounted elsewhere")
 _STREAM_CHUNK = 1 << 20
 
 # The host's "who may do this" settings (manager/config.py), each with the
@@ -424,6 +435,131 @@ def create_app(
     def _host_path(volume_id: str) -> str:
         return f"{host_mnt_prefix.rstrip('/')}/{volume_id}"
 
+    # -- a drive's mount -------------------------------------------------------
+    # One directory on the host per mounted drive, and each of its volumes
+    # mounted under it as a subdirectory (supervisor.mount_drive, and
+    # mount(..., under=)). The drive's record says where; a volume's record
+    # says where it is, as for any other FUSE mount.
+    def _dir_name(text: str, fallback: str) -> str:
+        """`text` as one directory name, or `fallback` when nothing of it
+        is left ("My photos" -> "My-photos", "..": the fallback)."""
+        name = re.sub(r"[^A-Za-z0-9._-]+", _DIR_NAME_FILL, text or "")
+        name = name.lstrip(".-")[:128].rstrip(_DIR_NAME_FILL)
+        return name if MOUNT_NAME_RE.fullmatch(name) else fallback
+
+    def _volume_dir(rec: VolumeRecord) -> str:
+        """The subdirectory a volume takes under its drive's mount: its name,
+        or its id when another volume of the drive would take the same one,
+        or holds it already (mounted under the name it had before a rename)."""
+        mine = _dir_name(rec.name, rec.id)
+        for other in store.volumes_of(rec.fs_id):
+            if other.id == rec.id:
+                continue
+            held = os.path.basename((other.mountpoint or "").rstrip("/"))
+            if mine in (_dir_name(other.name, other.id), held):
+                return rec.id
+        return mine
+
+    def _under_drive(rec: VolumeRecord, fsr: FilesystemRecord | None) -> bool:
+        return bool(
+            fsr is not None
+            and fsr.mountpoint
+            and rec.mountpoint
+            and rec.mountpoint.startswith(fsr.mountpoint.rstrip("/") + "/")
+        )
+
+    def _volume_host_path(rec: VolumeRecord) -> str | None:
+        """Where the host sees a FUSE-mounted volume."""
+        if not rec.mounted or rec.frontend == FRONTEND_DIRECT or not rec.mountpoint:
+            return None
+        fsr = store.get_fs(rec.fs_id)
+        leaf = os.path.basename(rec.mountpoint.rstrip("/"))
+        if _under_drive(rec, fsr):
+            return _host_path(f"{fsr.mount_name}/{leaf}")
+        return _host_path(leaf)
+
+    def _drive_mount(fsr: FilesystemRecord) -> dict | None:
+        if not fsr.mountpoint:
+            return None
+        return {
+            "name": fsr.mount_name,
+            "mountpoint": fsr.mountpoint,
+            "host_path": _host_path(fsr.mount_name),
+        }
+
+    def _end_attachments(rec: VolumeRecord) -> None:
+        """A volume has one frontend. Once it is mounted on the host, every
+        client reads it through that mount, so the sessions browsers held
+        are closed rather than left holding engine mounts nobody uses."""
+        try:
+            registry.lock(rec)
+        except merr.NotMounted:
+            return
+        _note("volume.detached", rec=rec)
+
+    def _mount_to_drive(rec: VolumeRecord, fsr: FilesystemRecord, pin) -> dict:
+        """Mount one volume under its drive's directory, and say how it went.
+        One volume's failure is reported, never raised: the others are still
+        mounted."""
+        out = {"id": rec.id, "name": rec.name, "mounted": False}
+        if rec.mounted and rec.frontend != FRONTEND_DIRECT:
+            out["reason"] = "mounted elsewhere"
+            return out
+        if rec.encrypted and not pin:
+            out["reason"] = "PIN required"
+            return out
+        directory = _volume_dir(rec)
+        try:
+            mountpoint = supervisor.mount(
+                rec,
+                pin.encode() if pin else None,
+                mp_path=directory,
+                under=fsr.mount_name,
+            )
+        except (merr.BadPin, merr.EncryptionMismatch):
+            out["reason"] = "wrong PIN"
+            return out
+        except merr.MountTimeout:
+            out["reason"] = "not ready in time"
+            return out
+        except (merr.AlreadyMounted, merr.BadMountName, merr.MountFailed) as e:
+            out["reason"] = str(e) or "mount failed"
+            return out
+        if rec.mounted:
+            _end_attachments(rec)
+        rec.mounted = True
+        rec.mountpoint = mountpoint
+        rec.frontend = "fuse"
+        store.put(rec)
+        host_path = _host_path(f"{fsr.mount_name}/{directory}")
+        _note(
+            "volume.mounted",
+            rec=rec,
+            subject=mountpoint,
+            detail={"host_path": host_path},
+        )
+        out.update(mounted=True, mountpoint=mountpoint, host_path=host_path)
+        return out
+
+    def _unmount_drive(fsr: FilesystemRecord) -> None:
+        """Unmount the volumes under a drive's directory, then remove it."""
+        for rec in store.volumes_of(fsr.id):
+            if not (rec.mounted and _under_drive(rec, fsr)):
+                continue
+            try:
+                supervisor.unmount(rec)
+            except merr.NotMounted:
+                pass  # its process is already gone
+            rec.mounted = False
+            rec.mountpoint = None
+            rec.frontend = None
+            store.put(rec)
+            _note("volume.unmounted", rec=rec)
+        supervisor.unmount_drive(fsr.mountpoint)
+        fsr.mount_name = None
+        fsr.mountpoint = None
+        store.put_fs(fsr)
+
     def _sqlite_path(fs_id: str) -> str:
         return os.path.join(aloelite_root, f"{fs_id}.sqlite")
 
@@ -573,6 +709,8 @@ def create_app(
         _note("volume.deleted", rec=rec, fsr=fsr)
         if not store.volumes_of(rec.fs_id):
             # last volume in the file: retire the filesystem record + file
+            if fsr is not None and fsr.mountpoint:
+                supervisor.unmount_drive(fsr.mountpoint)
             store.delete_fs(rec.fs_id)
             for path in (sqlite_path, sqlite_path + "-wal", sqlite_path + "-shm"):
                 try:
@@ -610,6 +748,9 @@ def create_app(
         }
         if rec.mounted:
             item["mountpoint"] = rec.mountpoint
+            host_path = _volume_host_path(rec)
+            if host_path is not None:
+                item["host_path"] = host_path
         item["auto_mount"] = rec.auto_mount
         return item
 
@@ -633,6 +774,10 @@ def create_app(
                     error="persist is not supported for direct sessions "
                     "(they end with the manager process)"
                 ), 400
+            if rec.mounted and rec.frontend != FRONTEND_DIRECT:
+                # one frontend per volume: attaching would make the record
+                # forget the mount, and nothing could unmount it afterwards
+                return jsonify(error="mounted on the host; unmount it first"), 409
             try:
                 if _gated(rec) and registry.is_unlocked(rec.id):
                     # additional client on an unlocked encrypted volume: its
@@ -669,9 +814,31 @@ def create_app(
                 _set_session_cookie(resp, vid, token)
             return resp, 200
 
-        mount_name = body.get("mount_name") or rec.id
+        if rec.mounted and rec.frontend != FRONTEND_DIRECT:
+            return jsonify(error="already mounted"), 409
+        fsr = store.get_fs(rec.fs_id)
+        if fsr is not None and fsr.mountpoint:
+            # its drive is mounted: the volume goes under the drive's
+            # directory, at its own name, and nowhere else
+            if body.get("mount_name"):
+                return jsonify(
+                    error="the drive is mounted; its volumes are mounted under it"
+                ), 400
+            if body.get("persist"):
+                return jsonify(
+                    error="persist is not supported under a drive's mount"
+                ), 400
+            mount_name = _volume_dir(rec)
+            host_path = _host_path(f"{fsr.mount_name}/{mount_name}")
+            where = {"under": fsr.mount_name}
+        else:
+            mount_name = body.get("mount_name") or rec.id
+            if any(other.mount_name == mount_name for other in store.list_fs()):
+                return jsonify(error="mount name is taken"), 409
+            host_path = _host_path(mount_name)
+            where = {}
         try:
-            mountpoint = supervisor.mount(rec, pin_bytes, mp_path=mount_name)
+            mountpoint = supervisor.mount(rec, pin_bytes, mp_path=mount_name, **where)
         except merr.AlreadyMounted:
             return jsonify(error="already mounted"), 409
         except merr.BadMountName as e:
@@ -683,6 +850,8 @@ def create_app(
         except merr.MountFailed as e:
             return jsonify(error=str(e) or "mount failed"), 500
 
+        if rec.mounted:
+            _end_attachments(rec)
         rec.mounted = True
         rec.mountpoint = mountpoint
         rec.frontend = "fuse"
@@ -690,7 +859,7 @@ def create_app(
             "volume.mounted",
             rec=rec,
             subject=mountpoint,
-            detail={"host_path": _host_path(mount_name)},
+            detail={"host_path": host_path},
         )
         if body.get("persist"):
             if rec.encrypted and not (body.get("pin_env") or body.get("pin_file")):
@@ -704,9 +873,7 @@ def create_app(
             rec.pin_env = body.get("pin_env")
             rec.pin_file = body.get("pin_file")
         store.put(rec)
-        return jsonify(
-            id=vid, mountpoint=mountpoint, host_path=_host_path(mount_name)
-        ), 200
+        return jsonify(id=vid, mountpoint=mountpoint, host_path=host_path), 200
 
     # -- DELETE /volumes/<id>/mount ----------------------------------------
     @app.delete("/volumes/<vid>/mount")
@@ -1513,6 +1680,8 @@ def create_app(
                     # as SQLite counts it, which is what the limit is held
                     # against; the file alone lags while the drive is in use
                     "size_bytes": limits.size_of(fsr.sqlite_path),
+                    # {name, mountpoint, host_path}, or null: not mounted
+                    "mount": _drive_mount(fsr),
                     "volumes": [_volume_item(v) for v in store.volumes_of(fsr.id)],
                 }
             )
@@ -1533,6 +1702,68 @@ def create_app(
         if name != was:
             _note("drive.renamed", fsr=fsr, subject=was)
         return jsonify(id=fid, display_name=name), 200
+
+    @app.post("/filesystems/<fid>/mount")
+    def mount_filesystem(fid):
+        """Mount a drive: one directory on the host, with each of its volumes
+        that needs no PIN mounted under it. An encrypted volume is mounted
+        with a PIN from `pins`, or afterwards by POST /volumes/<vid>/mount."""
+        fsr = store.get_fs(fid)
+        if fsr is None:
+            return jsonify(error="no such filesystem"), 404
+        if fsr.mountpoint:
+            return jsonify(error="already mounted"), 409
+        body = request.get_json(silent=True) or {}
+        pins = body.get("pins") or {}
+        if not isinstance(pins, dict):
+            return jsonify(error="pins maps a volume's id to its PIN"), 400
+        name = body.get("name") or _dir_name(fsr.display_name, fsr.id)
+        if any(other.mount_name == name for other in store.list_fs()):
+            return jsonify(error="mount name is taken"), 409
+        try:
+            mountpoint = supervisor.mount_drive(name)
+        except merr.BadMountName as e:
+            return jsonify(error=str(e)), 400
+        except merr.AlreadyMounted:
+            return jsonify(error="mount name is taken"), 409
+        except merr.MountFailed as e:
+            return jsonify(error=str(e) or "mount failed"), 500
+        fsr.mount_name = name
+        fsr.mountpoint = mountpoint
+        store.put_fs(fsr)
+        _note(
+            "drive.mounted",
+            fsr=fsr,
+            subject=mountpoint,
+            detail={"host_path": _host_path(name)},
+        )
+        volumes = [
+            _mount_to_drive(rec, fsr, pins.get(rec.id)) for rec in store.volumes_of(fid)
+        ]
+        failed = [
+            v["reason"]
+            for v in volumes
+            if not v["mounted"] and v["reason"] not in _NOT_MOUNTED_YET
+        ]
+        if failed and not any(v["mounted"] for v in volumes):
+            # No volume could be mounted (a host without FUSE, say). An empty
+            # directory that reads as a mounted drive would be a lie, so the
+            # directory goes again and the request says what went wrong.
+            _unmount_drive(fsr)
+            _note("drive.unmounted", fsr=fsr)
+            return jsonify(error=failed[0]), 500
+        return jsonify(id=fid, mount=_drive_mount(fsr), volumes=volumes), 200
+
+    @app.delete("/filesystems/<fid>/mount")
+    def unmount_filesystem(fid):
+        fsr = store.get_fs(fid)
+        if fsr is None:
+            return jsonify(error="no such filesystem"), 404
+        if not fsr.mountpoint:
+            return jsonify(error="not mounted"), 404
+        _unmount_drive(fsr)
+        _note("drive.unmounted", fsr=fsr)
+        return "", 204
 
     @app.get("/filesystems/<fid>/export")
     def export_filesystem(fid):

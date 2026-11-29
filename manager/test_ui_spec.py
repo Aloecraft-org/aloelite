@@ -145,6 +145,25 @@ def test_every_badge_is_on_the_page():
             assert entry["badge"] in shown, f"{state}: badge text not on the page"
 
 
+def test_a_drive_is_mounted_and_unmounted_from_its_menu():
+    """drive_mount: both actions are in the template, each bound to the call
+    that does it, and the rail says where a mounted drive is."""
+    actions = _SPEC["drive_mount"]["actions"]
+    for call, label in (
+        ("mountFs(f)", actions["mount"]),
+        ("unmountFs(f)", actions["unmount"]),
+    ):
+        item = re.search(rf'@click\.prevent="{re.escape(call)}">([^<]*)</a>', _TEMPLATE)
+        assert item and item.group(1) == label, f"{label!r} is not in a drive's menu"
+    for call, route in (("mountFs", "'POST'"), ("unmountFs", "'DELETE'")):
+        body = re.search(rf"async {call}\(f\) \{{(.*?)\n    \}},", _SCRIPT, re.S)
+        assert body, f"admin.js has no {call}"
+        assert f"{route}, `/filesystems/${{f.id}}/mount`" in body.group(1)
+    assert "f.mount.host_path" in _TEMPLATE, "the rail does not say where"
+    # a volume of a mounted drive takes no mount name of its own
+    assert 'x-show="!driveMount(mountTarget)"' in _TEMPLATE
+
+
 def test_the_page_calls_itself_what_the_spec_says():
     """rules.naming: the product's name beside the logo (the rail's brand, and
     the header's while signed out), as the header's label and on the sign-in
