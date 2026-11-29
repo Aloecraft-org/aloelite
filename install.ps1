@@ -257,7 +257,10 @@ function Resolve([string]$v) {
     switch -regex ($v) {
         '^latest$' { return ResolveLatest }
         '^dev$' {
-            $d = @(Releases | Where-Object { $_.Channel -eq 'dev' }) | Select-Object -First 1
+            # The highest number, not the first row: an index need not list
+            # dev builds in order.
+            $d = @(Releases | Where-Object { $_.Channel -eq 'dev' }) |
+                Sort-Object -Descending { [int]($_.Tag -replace '^.*-dev\.', '') } | Select-Object -First 1
             if (-not $d) { Die "no dev build is published (see '$Self list-all')" }
             return $d.Tag
         }

@@ -32,6 +32,11 @@ class MountFailed(ManagerError):
     """FUSE thread died before/while becoming ready (-> 500)."""
 
 
+class BadMountName(ManagerError):
+    """A mount name that is not one path component under the mount directory,
+    such as "../x" or "a/b" (-> 400)."""
+
+
 class BadPin(ManagerError):
     """Wrong PIN for an encrypted volume (-> 400)."""
 
@@ -54,6 +59,7 @@ __all__ = [
     "NotMounted",
     "MountTimeout",
     "MountFailed",
+    "BadMountName",
     "BadPin",
     "EncryptionMismatch",
     "NotAuthorized",

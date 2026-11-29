@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -37,6 +38,7 @@ import time
 
 from ..errors import (
     AlreadyMounted,
+    BadMountName,
     BadPin,
     EncryptionMismatch,
     MountFailed,
@@ -53,6 +55,11 @@ CHILD_COMMAND = [sys.executable, "-m", "manager.engine.mount_child"]
 
 # How long a child gets to exit after its stdin closes before SIGKILL.
 CHILD_EXIT_TIMEOUT = 10.0
+
+# A mount name is one directory under mnt_dir. Anything that could name a
+# path outside it ("..", "a/b", "/x") is refused: the manager creates the
+# directory, opens it to everyone and mounts over it, often as root.
+MOUNT_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 
 
 class ChildMountError(Exception):
@@ -235,6 +242,11 @@ class MountSupervisor:
     def mount(self, record: VolumeRecord, pin: bytes | None, mp_path=None) -> str:
         sqlite_path = self.store.sqlite_path_of(record)
         name = mp_path or record.id
+        if not MOUNT_NAME_RE.fullmatch(name):
+            raise BadMountName(
+                f"mount name {name!r} is not one directory name "
+                "(letters, digits, '.', '_', '-'; not starting with '.' or '-')"
+            )
         mountpoint = f"{str(self.mnt_dir).rstrip('/')}/{name}"
         with self._lock:
             if mountpoint in self._threads:

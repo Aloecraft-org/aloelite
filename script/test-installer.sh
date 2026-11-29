@@ -56,6 +56,7 @@ old_release() {  # $1 = tag; the layout before 0.5.0, one tarball per triple
 release v1.0.0 linux_x86_64_musl darwin_x86_64 darwin_arm64
 release v1.1.0 $PLATFORMS
 release v1.2.0-dev.1 $PLATFORMS
+release v1.2.0-dev.10 $PLATFORMS
 release v1.0.1 $PLATFORMS
 old_release v0.4.0
 # v1.0.1's sums name other bytes: the install must refuse it.
@@ -79,6 +80,10 @@ cat > "$M/releases.json" <<'EOF'
     {
       "tag": "v1.1.0",
       "stable": true
+    },
+    {
+      "tag": "v1.2.0-dev.10",
+      "stable": false
     },
     {
       "tag": "v1.1.0rc1",
@@ -151,7 +156,7 @@ $SH "$SCRIPT" --prefix "$P" -r 1.2.0-dev.1 >/dev/null
 same "-r without the v" "$(in_use)" "v1.2.0-dev.1"
 $SH "$SCRIPT" --prefix "$P" use 1.0.0 >/dev/null
 $SH "$SCRIPT" --prefix "$P" install dev >/dev/null
-same "dev resolves through the mirror's index" "$(in_use)" "v1.2.0-dev.1"
+same "dev is the highest number in the mirror's index, not its first row" "$(in_use)" "v1.2.0-dev.10"
 
 $SH "$SCRIPT" --prefix "$P" install 0.4.0 >/dev/null
 same "a release before 0.5.0 installs from its tarball" "$("$P/bin/$NAME" --version)" "$NAME 0.4.0"
