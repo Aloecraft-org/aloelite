@@ -298,7 +298,7 @@ docker run -d --privileged \
   -v /mnt/aloelite:/mnt:rshared \
   --device /dev/fuse \
   -p 8080:8080 \
-  aloecraft/aloelite-manager
+  ghcr.io/aloecraft-org/aloelite
 ```
 
 - `/aloelite-root` holds the backing `.sqlite` files (this is what you

@@ -1185,3 +1185,48 @@ re-rendered. The 0.5.0 changelog bullet says "an open folder". No code
 or markup changed.
 
 Checked: technoproj-changelog generate, check and consistency.
+
+## 2026-11-29 0.5.0 readiness review
+
+Plan: the owner asked (thread "Prepare the 0.5.0 release", 05:31 UTC) for
+a deep look for bugs and doc problems and to get ready for 0.5.0. Outside
+the roadmap (I0 Seed still active), like the last few runs. Branch
+claude/project-thread-r7l2ti, one pull request. No tag, no publish: those
+wait for his word.
+1. Run every check in .claude/CLAUDE.md on main 4a114ca.
+2. Read the release path end to end: installers against the live mirror
+   and GitHub, the dev builds, the Benchmarks runs on main, the image.
+3. Probe the drive manager's routes for what a client can make it do.
+4. Fix what blocks 0.5.0 and is ours to fix; list the rest for him.
+
+Checked on main: pytest 832 passed, 4 skipped; ruff 0.15.8 check and
+format clean; cargo fmt, clippy -D warnings clean; cargo test all green
+but `a_killed_daemons_mount_does_not_block_a_remount` (no fusermount3
+here, as before); technoproj check, changelog check, consistency and
+release check-workflow OK; lockstep check fails as on main.
+
+Found and fixed here:
+- `mount_name` on POST /volumes/<id>/mount was a path. "../outside" made
+  the supervisor makedirs + chmod 0777 a directory outside mnt_dir and
+  mount over it (reproduced with the faked backend). Now one directory
+  name (MOUNT_NAME_RE in supervisor.py), else BadMountName -> 400.
+- install.sh / install.ps1 `dev` took the index's first dev row. The
+  mirror's releases.json lists dev.12, dev.9, dev.8, dev.11, dev.10, so
+  order is not a property of the index. Now the highest number.
+- CHANGELOG 0.5.0 had no `upgrading` for the era 3 -> 5 break (checked:
+  a 0.4.0-written file opens and reads in both engines at 0.5.0 and 0.4.0
+  then refuses it) and no `known_issues`.
+- README and GETTING_STARTED named `aloecraft/aloelite-manager`, which
+  exists on no registry, and `docker pull aloecraft/aloelite` (Docker Hub,
+  last pushed 0.3.5). They now name ghcr.io/aloecraft-org/aloelite, what
+  release.yml pushes.
+
+Found, not fixed (in the reply to the owner): the Benchmarks `measure`
+job has failed on every push to main since #14 because PostgreSQL crashes
+on the Python FUSE daemon during pgbench init (Rust daemon fine); GHCR
+anonymous pull answers "authentication required" (package private?); the
+mirror is stale (generated 00:20 UTC, newest dev.12 while GitHub has
+dev.17) and carries dev builds RELEASING.md says are never mirrored;
+the 0.5.0 summary covers only the aloelite-api crate; README is 718
+lines against the one-screen rule; `aloelite-fuse` without pyfuse3 dies
+with a traceback; issue #20; doc/HANDOFF-* still in doc/.

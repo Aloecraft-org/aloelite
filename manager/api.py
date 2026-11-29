@@ -674,6 +674,8 @@ def create_app(
             mountpoint = supervisor.mount(rec, pin_bytes, mp_path=mount_name)
         except merr.AlreadyMounted:
             return jsonify(error="already mounted"), 409
+        except merr.BadMountName as e:
+            return jsonify(error=str(e)), 400
         except merr.MountTimeout:
             return jsonify(error="mount readiness check timed out"), 503
         except (merr.BadPin, merr.EncryptionMismatch) as e:

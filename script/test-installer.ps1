@@ -53,7 +53,7 @@ function OldRelease([string]$tag) {
     Compress-Archive -Path $stage -DestinationPath (Join-Path $d "$Name-$v-$Triple.zip")
     WriteSums $d 'SHA256SUMS'
 }
-Release 'v1.0.0'; Release 'v1.1.0'; Release 'v1.2.0-dev.1'; Release 'v1.0.1'; OldRelease 'v0.4.0'
+Release 'v1.0.0'; Release 'v1.1.0'; Release 'v1.2.0-dev.1'; Release 'v1.2.0-dev.10'; Release 'v1.0.1'; OldRelease 'v0.4.0'
 # v1.0.1's sums name other bytes: the install must refuse it.
 [IO.File]::AppendAllText((Join-Path $M "v1.0.1\$Asset"), 'tampered')
 
@@ -63,6 +63,7 @@ Release 'v1.0.0'; Release 'v1.1.0'; Release 'v1.2.0-dev.1'; Release 'v1.0.1'; Ol
   "releases": [
     { "tag": "v1.2.0-dev.1", "stable": false },
     { "tag": "v1.1.0", "stable": true },
+    { "tag": "v1.2.0-dev.10", "stable": false },
     { "tag": "v1.1.0rc1", "stable": false },
     { "tag": "v1.0.0", "stable": true },
     { "tag": "v0.4.0", "stable": true }
@@ -137,7 +138,7 @@ try {
     Same '-r without the v' (InUse) 'v1.2.0-dev.1'
     Step $Script --prefix $P use 1.0.0
     Step $Script --prefix $P install dev
-    Same "dev resolves through the mirror's index" (InUse) 'v1.2.0-dev.1'
+    Same "dev is the highest number in the mirror's index, not its first row" (InUse) 'v1.2.0-dev.10'
 
     Step $Script --prefix $P install 0.4.0
     Same 'a release before 0.5.0 installs from its zip' (InUse) 'v0.4.0'
