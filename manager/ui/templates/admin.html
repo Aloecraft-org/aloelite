@@ -243,7 +243,7 @@
       @keydown.escape.window="selEscape()">
 <div class="app-wrapper">
 
-<nav class="app-header navbar bg-body" aria-label="Drive Manager">
+<nav class="app-header navbar bg-body" aria-label="Aloelite">
   <!-- phone only: the rail is a drawer there -->
   <button type="button" class="btn btn-sm btn-outline-secondary only-phone"
           data-lte-toggle="sidebar" aria-controls="rail"
@@ -251,7 +251,7 @@
   <!-- the brand is in the sidebar; signed out there is no sidebar -->
   <span class="app-top-brand" x-show="needSignIn" x-cloak>
     <img src="{{ url_for('static', filename='favicon.svg') }}" width="24" height="24" alt="">
-    <span>Drive Manager</span>
+    <span>Aloelite</span>
   </span>
   <!-- Utility bar: one input, and a mode picked from the button on its
        left. Filter is client-side over the folder already loaded, so it
@@ -313,7 +313,7 @@
   <div class="sidebar-brand">
     <a class="brand-link" href="#/">
       <img src="{{ url_for('static', filename='favicon.svg') }}" width="24" height="24" alt="">
-      <span class="brand-text">Drive Manager</span>
+      <span class="brand-text">Aloelite</span>
     </a>
   </div>
   <div class="sidebar-wrapper">
@@ -484,7 +484,7 @@
 <div id="signInPane" class="attach-pane" x-show="needSignIn" x-cloak>
  <div class="card"><div class="card-body">
   <div class="fs-1 mb-2" aria-hidden="true">&#128100;</div>
-  <h6 class="mb-3">Sign in to the Drive Manager</h6>
+  <h6 class="mb-3">Sign in to Aloelite</h6>
   <form @submit.prevent="signIn()">
     <input class="form-control mb-2" x-model="siName" placeholder="Username" aria-label="Username"
            autocapitalize="off" autocomplete="username" spellcheck="false">

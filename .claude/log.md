@@ -1075,3 +1075,73 @@ clean, format --check flags the same 5 Markdown files as main; cargo fmt,
 clippy -D warnings, cargo test --workspace green; technoproj check,
 changelog check and consistency OK. technoproj lockstep check still fails
 on goal.md and the sources.yaml dispatch block, as on main.
+
+## 2026-11-29 drive manager: the page calls itself Aloelite
+
+Plan, written 04:08 UTC before any change. The owner asked in the thread
+(04:01 UTC, after seeing the new logo beside "Drive Manager"): "Can we
+just have it say aloelite most of the time instead of drive manager?".
+Outside I0 Seed, as the drive manager runs were; his word in the thread
+is the authority. One small run, branch claude/project-thread-wwekkv
+restarted from main ef4c96a (its pull request #35 merged at 04:01 UTC),
+one pull request.
+
+Where the page names itself today (manager/ui/templates/admin.html):
+the tab's title "Aloelite Drive Manager"; "Drive Manager" beside the
+logo, at the top of the rail and in the header while signed out; the
+header's aria-label; the heading "Sign in to the Drive Manager"; and the
+Events page's line "Drive Manager actions, newest first. Not listed:
+file changes, FUSE, WebDAV, S3.". The server sends one event phrase,
+"the Drive Manager started". admin.js names neither.
+
+My reading of "most of the time": what a person looks at all the time
+says the product's name, and "Drive Manager" stays where a text has to
+tell this program from aloelite's other parts.
+1. "Aloelite" beside the logo (both places), as the header's label, and
+   "Sign in to Aloelite". Capital A: the tab's title and the docs write
+   the name so; the command stays `aloelite`. A guess at his taste, said
+   in the pull request.
+2. Unchanged: the tab's title (it already begins with Aloelite, and a
+   title has to tell this tab from the docs), the Events page's line and
+   the event phrase (they tell what was done through this program from
+   FUSE, WebDAV and S3), the start-up line, the documentation, and the
+   component's name everywhere in code and specs.
+3. manager/ui-spec.yaml says it (meta.shown_as, rules.naming) and
+   manager/test_ui_spec.py holds the page to it.
+4. CHANGELOG.yaml, one line under 0.5.0 changed; regenerate.
+5. Before and after screenshots, desktop and phone, to the project's
+   files. Checks: pytest, pinned ruff, technoproj and changelog checks,
+   script/browser_check.py, and users_check.py for the sign-in pane.
+
+Not in this run: the sign-in card's person glyph (he has not answered
+whether the logo goes there), and a title that names the open volume.
+
+Added 04:16 UTC. At 04:12 UTC, with the change made and checked on main,
+the owner wrote in the thread: "Rebase on top of,
+https://github.com/Aloecraft-org/aloelite/pull/37". Nothing was pushed
+yet, so the two commits were replayed onto #37's head e10b523, which
+holds main ef4c96a: this entry now follows #37's, and changelog.json and
+CHANGELOG.md are regenerated from the merged CHANGELOG.yaml. The pull
+request targets #37's branch, claude/project-thread-gf8ywf, and says so
+in its first line.
+
+Done: admin.html says "Aloelite" beside the logo in both places, as the
+header's aria-label and in the sign-in heading. ui-spec.yaml gains
+meta.shown_as and rules.naming; test_ui_spec.py gains
+test_the_page_calls_itself_what_the_spec_says, which fails on the page
+as it was (['Drive Manager', 'Drive Manager']). The changelog's logo
+entry gains a sentence. Unchanged, as planned: the tab's title, the
+Events page, the event phrase.
+
+Checked on main before the move: pytest 830 passed, 3 skipped. On #37's
+head after it: pytest 833 passed, 4 skipped; pinned ruff; technoproj check, changelog
+check and consistency, release check-workflow; script/browser_check.py
+(12 checks) and script/users_check.py (18, sign-in on, desktop and
+phone), both before and after the move. No Rust file is touched and
+cargo was not run again: rust/ under this change is byte for byte #37's
+(tree 7154044), which its own rust job passed on e10b523. Screenshots,
+before and after, desktop and phone, are in the project's files
+(manager-ui/, logo-* before and name-aloelite-* after).
+
+Two guesses the pull request puts to him: the capital A, and leaving the
+tab's title as it is.

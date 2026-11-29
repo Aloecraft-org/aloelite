@@ -145,6 +145,22 @@ def test_every_badge_is_on_the_page():
             assert entry["badge"] in shown, f"{state}: badge text not on the page"
 
 
+def test_the_page_calls_itself_what_the_spec_says():
+    """rules.naming: the product's name beside the logo (the rail's brand, and
+    the header's while signed out), as the header's label and on the sign-in
+    pane, and the program's name in none of them."""
+    shown_as, program = _SPEC["meta"]["shown_as"], _SPEC["meta"]["name"]
+    beside_logo = re.findall(
+        r"<img [^>]*favicon\.svg[^>]*>\s*<span[^>]*>([^<]*)</span>", _TEMPLATE
+    )
+    assert beside_logo == [shown_as, shown_as], beside_logo
+    header = re.search(r'<nav class="app-header[^>]*aria-label="([^"]*)"', _TEMPLATE)
+    assert header and header.group(1) == shown_as, "the header's label"
+    heading = re.search(r'id="signInPane".*?<h6[^>]*>([^<]*)</h6>', _TEMPLATE, re.S)
+    assert heading, "the sign-in pane has no heading"
+    assert shown_as in heading.group(1) and program not in heading.group(1)
+
+
 @pytest.mark.parametrize("word", _SPEC["vocabulary"]["retired"])
 def test_no_retired_word_is_shown(word):
     pattern = re.compile(rf"\b{re.escape(word)}", re.I)
