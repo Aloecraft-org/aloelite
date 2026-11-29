@@ -1006,8 +1006,10 @@ async def fuse_main(
     """Mount one Aloelite volume at `mountpoint` and serve FUSE until the mount
     is torn down (external `fusermount3 -uz`, or `stop_event` being set).
 
-    Owns its own Aloelite connection, mount session, and pyfuse3 session, so
-    many of these run concurrently — one per thread, each in its own trio.run().
+    Owns its own Aloelite connection and mount session, but pyfuse3 keeps ONE
+    FUSE session per process (module globals): run each mount in a process of
+    its own, as the manager does (manager/engine/mount_child.py). A second
+    call in the same process takes over the first one's session.
     Mount/PIN errors (aloe_errors.BadKey / EncryptionRequired) propagate to the
     caller instead of exiting, so the supervisor can translate and report them.
 

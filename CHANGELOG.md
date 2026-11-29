@@ -716,6 +716,32 @@ host path the manifest grants.
 
 ### Fixed
 
+- **The Drive Manager can FUSE-mount more than one volume.** pyfuse3
+  keeps one FUSE session per process, and the manager ran every mount
+  as a thread of its own process, so a second mount took over the
+  first one's session: the first mount stopped answering and the
+  whole manager, API included, froze. Each mount now runs in a child
+  process of its own (`manager/engine/mount_child.py`), so a crash in
+  one volume also stays in that volume. A child gets its PIN on stdin,
+  not in its command line, and unmounts and exits when the manager
+  dies, however it dies. A child that dies on its own is logged and
+  its dead mount detached; the volume then reads mounted but not
+  ready until it is unmounted.
+- **Two processes writing one file wait for each other.** Every
+  engine transaction began deferred, as a reader, and became a writer
+  at its first write. SQLite refuses that upgrade at once when another
+  connection has committed since, without waiting `busy_timeout`, so
+  two daemons writing different volumes of one file failed writes
+  ("database is locked", EIO through FUSE). Both engines now begin
+  every transaction with BEGIN IMMEDIATE: it takes the write lock at
+  the start, where it can wait.
+- **Two first opens of a new file do not race.** The schema install
+  ran statement by statement, so a second process opening the same
+  new file saw half of it and failed ("no such table: edge"). Both
+  engines now gate, migrate, install and stamp under one write lock,
+  reading the era again once the lock is held. `schema.sql` no longer
+  holds a BEGIN and COMMIT of its own, since the engines run all of
+  it in one transaction.
 - **"Delete volume" in the drive manager deletes the volume.** In a
   drive that held other volumes it removed only the drive manager's
   record: the files stayed in the drive's file, counted toward the

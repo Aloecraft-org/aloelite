@@ -314,8 +314,14 @@ impl Db {
     /// Atomic boundary for one operation: commit on `Ok`, roll back on `Err`.
     /// Not nestable (operations are flat); one call wraps one whole Mount API
     /// operation.
+    ///
+    /// IMMEDIATE: every operation writes, so it takes the write lock as it
+    /// begins, where `busy_timeout` lets it wait for another connection's
+    /// write. A deferred BEGIN reads first and upgrades later, and SQLite
+    /// refuses that upgrade at once (SQLITE_BUSY) when another connection
+    /// committed in between: two daemons on one file then failed writes.
     pub fn txn<T>(&mut self, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
-        self.conn.execute_batch("BEGIN")?;
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
         match f(self) {
             Ok(value) => {
                 if let Err(e) = self
@@ -561,13 +567,40 @@ fn configure_connection(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Gate on the file's schema era, migrate it, install the schema, stamp.
+///
+/// All of it under one write lock (BEGIN IMMEDIATE), with the era read again
+/// once the lock is held: two first opens of a new file (two daemons started
+/// together) then install the schema once, in turn. Without the lock the
+/// second open saw some tables of the first's half-run script and migrated a
+/// file that had none of the rest ("no such table: edge"). The stamp is
+/// written last, inside the same transaction, so a file stamped at
+/// [`SCHEMA_ERA`] is a complete one.
 pub(crate) fn install_schema(conn: &Connection) -> Result<()> {
+    check_era(conn)?;
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match check_era(conn).and_then(|era| install_schema_locked(conn, era)) {
+        Ok(()) => Ok(conn.execute_batch("COMMIT")?),
+        Err(e) => {
+            if !conn.is_autocommit() {
+                let _ = conn.execute_batch("ROLLBACK");
+            }
+            Err(e)
+        }
+    }
+}
+
+fn check_era(conn: &Connection) -> Result<i64> {
     let era: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if era > SCHEMA_ERA {
         return Err(FsError::unsupported(format!(
             "file was written by a newer aloelite (schema era {era}; this build understands {SCHEMA_ERA}). Upgrade aloelite to open it."
         )));
     }
+    Ok(era)
+}
+
+fn install_schema_locked(conn: &Connection, era: i64) -> Result<()> {
     let fresh = conn
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1",
