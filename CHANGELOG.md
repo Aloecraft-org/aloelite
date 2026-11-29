@@ -302,7 +302,8 @@ host path the manifest grants.
   Aloecraft drop on its blue disc, with a folder carrying a small drop
   in front of it. It replaces the old logo and favicon in `doc/`, and
   the Drive Manager now has a favicon, a home-screen icon, and the
-  logo as its sidebar brand.
+  logo as its sidebar brand. Its page calls itself Aloelite beside the
+  logo and on the sign-in pane, where it said "Drive Manager".
 - **The Drive Manager is laid out with AdminLTE 4.** Its header
   replaces the top bar and its sidebar is the rail; on a phone the
   rail is AdminLTE's drawer, which Escape or a tap beside it closes.
