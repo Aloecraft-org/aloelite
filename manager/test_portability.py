@@ -107,7 +107,7 @@ def test_sqlite_floor_message_names_a_fix_that_exists_on_this_platform(monkeypat
     wheels only. Telling a Windows user to run it sends them round the loop
     again with nothing installed, no error, and the same refusal.
     """
-    import aloelite.db as db
+    import aloelite.backends.sqlite as db
 
     class _Conn:
         def execute(self, sql):

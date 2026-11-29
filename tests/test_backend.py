@@ -1,0 +1,87 @@
+# ./tests/test_backend.py
+# License: Apache-2.0 (disclaimer at bottom of file)
+"""
+The storage backend seam (aloelite/backends/): which backend a database
+reference names, and how a template's `dialects:` override is chosen.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from aloelite import Aloelite
+from aloelite.backends import BACKENDS, Backend, backend_for
+from aloelite.backends.sqlite import SqliteBackend
+from aloelite.db import Templates
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        ":memory:",
+        "volumes.aloelite",
+        "/var/lib/aloelite/a.fs",
+        "C:\\data\\a.fs",
+        "C:/data/a.fs",
+        "sqlite:///tmp/a.fs",
+        Path("relative/a.fs"),
+    ],
+)
+def test_a_reference_with_no_other_scheme_is_sqlite(ref):
+    assert isinstance(backend_for(ref), SqliteBackend)
+
+
+def test_an_unknown_scheme_is_refused_by_name():
+    with pytest.raises(ValueError, match="oracle"):
+        backend_for("oracle://host/db")
+
+
+def test_every_registered_backend_names_itself_by_its_key():
+    for key in BACKENDS:
+        backend = backend_for(f"{key}://x")
+        assert isinstance(backend, Backend)
+        assert backend.name == key
+
+
+def test_a_dialect_override_wins_only_for_its_backend(tmp_path):
+    spec = tmp_path / "t.yaml"
+    spec.write_text(
+        "meta: {version: 3}\n"
+        "resolution:\n"
+        "  plain: {sql: 'SELECT 1'}\n"
+        "  split:\n"
+        "    sql: 'SELECT 2'\n"
+        "    dialects: {postgres: 'SELECT 3'}\n"
+    )
+    default = Templates.load(spec)
+    postgres = Templates.load(spec, "postgres")
+    assert default.sql("resolution.split") == "SELECT 2"
+    assert postgres.sql("resolution.split") == "SELECT 3"
+    assert postgres.sql("resolution.plain") == "SELECT 1"
+
+
+def test_the_sqlite_scheme_is_a_bare_path_spelled_out(tmp_path):
+    with Aloelite(f"sqlite://{tmp_path}/a.fs") as fs:
+        fs.create_volume("v")
+    assert (tmp_path / "a.fs").exists()
+
+
+def test_compact_runs_outside_a_transaction(tmp_path):
+    with Aloelite(tmp_path / "a.fs") as fs:
+        fs.db.compact()
+        assert fs.db.backend.name == "sqlite"
+
+
+# Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.

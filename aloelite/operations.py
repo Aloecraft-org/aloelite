@@ -28,7 +28,6 @@ from typing import Any
 
 from . import crypto
 from . import pack as packfmt
-from ._sqlite import sqlite3
 from .db import Db, split_chunks
 from .descriptor import Descriptor
 from .errors import (
@@ -380,7 +379,7 @@ def delete_volume(db: Db, volume: VolumeId, *, force: bool = False) -> None:
             db.rowcount("mutation.delete_volume_nodes", {"volume": volume})
             db.rowcount("mutation.delete_volume", {"volume": volume})
             db.rowcount("maintenance.prune_content_chunks")
-    except sqlite3.IntegrityError as exc:
+    except db.backend.IntegrityError as exc:
         raise Corrupt(
             "something outside the volume still references it; "
             "nothing was deleted (see health_check)",

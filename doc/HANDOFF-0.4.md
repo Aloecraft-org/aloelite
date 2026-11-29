@@ -27,7 +27,7 @@ error) below it, and `jsonb()` needs >= 3.45. On Debian 12's sqlite 3.40 that
 produced a NOT NULL violation at mount and, worse, silently minted
 zero-timestamped uuid7s.
 
-- `aloelite/db.py` probes **both** capabilities at open (`MIN_SQLITE = (3, 45)`)
+- `aloelite/backends/sqlite.py` probes **both** capabilities at open (`MIN_SQLITE = (3, 45)`)
   and raises `errors.Unsupported` with an actionable message. Probe the
   capability, never the version string, and probe `'subsec'` explicitly — its
   failure mode is a silent NULL that no exception handler can catch.
