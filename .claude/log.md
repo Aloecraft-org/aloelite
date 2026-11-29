@@ -1170,3 +1170,18 @@ Finding for the next stack on a branch this thread does not own: open
 the upper pull request as a draft, so it cannot be merged into the lower
 one's branch. When the lower one merges, set the upper one's base to
 main, read its checks there, and only then mark it ready.
+
+## 2026-11-29 Logo: the folder opens toward the viewer
+
+Plan: the owner asked to see the merged logo (PR #36) with the folder
+opening toward the observer, then picked "V4" (front flap tipped
+furthest, a page inside, the inside of the folder dark slate) and said
+"Put v4 on main". Replace the same files #36 placed; one pull request.
+
+Done: doc/aloelite.svg, doc/favicon.svg and manager/ui/static/favicon.svg
+are the V4 SVG; doc/aloelite.png, doc/icon.png (768px) and
+manager/ui/static/apple-touch-icon.png (180px, white background) are
+re-rendered. The 0.5.0 changelog bullet says "an open folder". No code
+or markup changed.
+
+Checked: technoproj-changelog generate, check and consistency.
