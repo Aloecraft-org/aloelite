@@ -21,6 +21,11 @@ A child that dies after it was ready is logged, its dead session is detached,
 and its thread ends; the volume's status then reads mounted but not ready, and
 an unmount clears it. Nothing restarts it.
 
+A drive's mount is a plain directory under mnt_dir (mount_drive,
+unmount_drive). It holds no session of its own: each volume mounted to the
+drive is a mount like any other, at <mnt_dir>/<drive>/<volume> (mount(...,
+under=<drive>)), so the volumes of one drive stay in separate processes.
+
 The FUSE runner, readiness probe, and unmount command are injectable (with real
 defaults) so the whole lifecycle is testable without root, FUSE, or aloelite.
 """
@@ -60,6 +65,10 @@ CHILD_EXIT_TIMEOUT = 10.0
 # path outside it ("..", "a/b", "/x") is refused: the manager creates the
 # directory, opens it to everyone and mounts over it, often as root.
 MOUNT_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
+
+# A drive's directory: listed and entered by everyone, written by the drive
+# manager only. What is inside each volume is the volume's own business.
+DRIVE_DIR_MODE = 0o755
 
 
 class ChildMountError(Exception):
@@ -175,6 +184,19 @@ class MountSupervisor:
     def mountpoint_for(self, record: VolumeRecord) -> str:
         return f"{str(self.mnt_dir).rstrip('/')}/{record.id}"
 
+    @staticmethod
+    def _check_name(name: str) -> None:
+        if not isinstance(name, str) or not MOUNT_NAME_RE.fullmatch(name):
+            raise BadMountName(
+                f"mount name {name!r} is not one directory name "
+                "(letters, digits, '.', '_', '-'; not starting with '.' or '-')"
+            )
+
+    def drive_dir(self, name: str) -> str:
+        """Where the drive mounted as `name` is: <mnt_dir>/<name>."""
+        self._check_name(name)
+        return f"{str(self.mnt_dir).rstrip('/')}/{name}"
+
     def _resolve_mountpoint(self, record: VolumeRecord) -> str:
         return record.mountpoint or self.mountpoint_for(record)
 
@@ -239,18 +261,24 @@ class MountSupervisor:
         raise MountTimeout(f"mount {mountpoint} not ready within {self.ready_timeout}s")
 
     # -- public API ---------------------------------------------------------
-    def mount(self, record: VolumeRecord, pin: bytes | None, mp_path=None) -> str:
+    def mount(
+        self, record: VolumeRecord, pin: bytes | None, mp_path=None, *, under=None
+    ) -> str:
+        """Mount a volume at <mnt_dir>/<mp_path>, or, with `under` (the name
+        of a drive's mount), at <mnt_dir>/<under>/<mp_path>."""
         sqlite_path = self.store.sqlite_path_of(record)
         name = mp_path or record.id
-        if not MOUNT_NAME_RE.fullmatch(name):
-            raise BadMountName(
-                f"mount name {name!r} is not one directory name "
-                "(letters, digits, '.', '_', '-'; not starting with '.' or '-')"
-            )
-        mountpoint = f"{str(self.mnt_dir).rstrip('/')}/{name}"
+        self._check_name(name)
+        if under is None:
+            mountpoint = f"{str(self.mnt_dir).rstrip('/')}/{name}"
+        else:
+            mountpoint = f"{self.drive_dir(under)}/{name}"
         with self._lock:
             if mountpoint in self._threads:
                 raise AlreadyMounted(f"volume {record.id} already mounted")
+            if any(fsr.mountpoint == mountpoint for fsr in self.store.list_fs()):
+                # a drive's directory: mounting over it would hide its volumes
+                raise AlreadyMounted(f"{mountpoint} is a drive's mount")
             os.makedirs(mountpoint, exist_ok=True)
             os.chmod(mountpoint, 0o777)
             stop_event = threading.Event()
@@ -290,6 +318,34 @@ class MountSupervisor:
             self._rmdir_quiet(mountpoint)
             raise
         return mountpoint
+
+    def mount_drive(self, name: str) -> str:
+        """Make the directory a drive's volumes are mounted under and return
+        it. No FUSE session: the directory is the drive's mount."""
+        path = self.drive_dir(name)
+        with self._lock:
+            if path in self._threads:
+                raise AlreadyMounted(f"a volume is mounted at {path}")
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                try:
+                    os.mkdir(path)
+                except FileExistsError:
+                    # left by a drive manager that did not shut down; taken
+                    # over only when nothing is in it, so a mount is never
+                    # hidden
+                    if self._ready_probe(path) or os.listdir(path):
+                        raise AlreadyMounted(f"{path} is in use") from None
+                os.chmod(path, DRIVE_DIR_MODE)
+            except OSError as e:
+                raise MountFailed(f"cannot make {path}: {e.strerror}") from e
+        return path
+
+    def unmount_drive(self, path: str) -> None:
+        """Remove a drive's directory. Its volumes are unmounted first, by
+        the caller; one that is still there keeps the directory."""
+        with self._lock:
+            self._rmdir_quiet(path)
 
     def unmount(self, record: VolumeRecord) -> None:
         mountpoint = self._resolve_mountpoint(record)
@@ -382,6 +438,13 @@ class MountSupervisor:
                 rec.mounted = False
                 rec.mountpoint = None
                 self.store.put(rec)
+        # A drive's mount ends with the drive manager, like its volumes'.
+        for fsr in self.store.list_fs():
+            if fsr.mountpoint:
+                self._rmdir_quiet(fsr.mountpoint)
+                fsr.mount_name = None
+                fsr.mountpoint = None
+                self.store.put_fs(fsr)
 
 
 __all__ = ["MountSupervisor"]

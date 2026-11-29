@@ -389,6 +389,28 @@ releases:
         installs the latest stable release, the others the release they
         shipped with. Releases before 0.5.0 install too, from their
         per-triple tarballs, so `latest` works while 0.4.0 is latest.
+      - |
+        **A drive can be mounted on the host as one directory.** "Mount
+        the drive" in a drive's three-dot menu, or `POST
+        /filesystems/<id>/mount`, makes a directory under the mount
+        directory, named after the drive (or `name`), and mounts each of the
+        drive's volumes under it as a subdirectory:
+        `/mnt/aloelite/<drive>/<volume>` on the host. The directory is not a
+        FUSE session. Each volume is a FUSE mount of its own, in its own
+        process, so a crash in one stays in that volume. An encrypted volume
+        is mounted when its PIN is in `pins`, or afterwards from its own
+        "FUSE mount…" (`POST /volumes/<id>/mount`), which mounts a volume of
+        a mounted drive under the drive's directory and nowhere else.
+        "Unmount the drive" (`DELETE /filesystems/<id>/mount`) unmounts the
+        volumes under the directory and removes it. The rail shows where a
+        mounted drive is and where each of its volumes is (`mount` and
+        `host_path` in `GET /filesystems`), and the history records
+        `drive.mounted` and `drive.unmounted`.
+
+        A drive's mount ends with the drive manager and is not restored at
+        the next start. When none of a drive's volumes can be mounted, on a
+        host without FUSE for one, the drive is not mounted and the request
+        says why.
     changed:
       - |
         **aloelite has a new logo**, in the new Aloecraft family: the
@@ -842,6 +864,16 @@ releases:
         open it to everyone and mount the volume over it. A mount name is
         now one directory name and anything else answers 400; a persisted
         mount with such a name is refused at start and logged.
+      - |
+        **A volume mounted on the host is not attached or mounted a second
+        time.** A volume has one frontend, but `POST /volumes/<id>/mount`
+        took a browser's attach, or a FUSE mount under another name, for a
+        volume that was already FUSE-mounted. The volume's record then
+        forgot the first mount, and nothing could unmount it until the drive
+        manager stopped. Both now answer 409. The other way round, a FUSE
+        mount of a volume that browsers are attached to ends their sessions
+        once it is up, since every client then reads the volume through the
+        mount.
       - |
         **`install.sh dev` and `install.ps1 dev` take the newest dev
         build.** They took the first dev build in the index, which need not

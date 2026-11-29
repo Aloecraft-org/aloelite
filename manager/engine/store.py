@@ -64,6 +64,10 @@ class FilesystemRecord:
     display_name: str  # UI-settable; used as the export filename
     sqlite_path: str  # manager-internal path; fixed for the record's life
     created_at: float
+    # the drive's mount: a directory its volumes are mounted under, each as a
+    # subdirectory. Both None while the drive is not mounted.
+    mount_name: str | None = None  # the directory's name under the mount dir
+    mountpoint: str | None = None  # manager-internal path, e.g. /mnt/<name>
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
