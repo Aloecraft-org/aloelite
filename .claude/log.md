@@ -1374,3 +1374,16 @@ Found, not changed:
   trio.run; false since #37. The file is far past one screen.
 - host_path is built from HOST_MNT_PREFIX (/mnt/aloelite), right only
   where the container's /mnt is bound there.
+
+Afterwards, the same day. The pull request is #43, opened 07:51 UTC as a
+draft on #40's branch. CI/CD dispatched on this branch passed on 7a89701
+(run 229, all nine jobs). The design doc's "What is next" says step 6
+has started, and its "Still open" carries the reading of a drive's
+mount with a suggestion.
+
+#40 merged into main at 16:43 UTC (7b47d93, the same tree as 600df0f).
+GitHub left #43 on #40's branch, as it left #38 on #37's, so I set its
+base to main at 16:44 UTC; GitHub took the change. Merging this branch
+into main gives this branch's tree, the one run 229 tested. A base
+change starts no checks, and this note's push does: they are read on
+the pull request into main before it is marked ready.
