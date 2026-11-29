@@ -14,6 +14,41 @@ function app() {
     loading: false,
     apiOk: false,
 
+    // Where the page is, which the tree and the breadcrumb both follow:
+    // every drive ('all'), inside one drive, or inside one volume (`scope`).
+    // driveId is the drive looked into; an open volume (expVol) sets it to
+    // its own drive, so closing the volume lands in that drive.
+    driveId: '',
+    // the open volume's top-level folders, which the tree lists; _treeFor
+    // is the volume they were read from
+    treeDirs: [], _treeFor: '',
+    // This person's pinned and recent items (GET /shortcuts), and which of
+    // the two lists in the rail is unfolded, remembered per browser.
+    pinned: [], recent: [],
+    railOpen: { pinned: true, recent: true },
+    // The two lists, in the order the rail shows them. A list is an entry
+    // here and a key the server answers with.
+    _SHORTCUT_GROUPS: [
+      { key: 'pinned', label: 'Pinned', icon: '📌' },
+      { key: 'recent', label: 'Recent', icon: '🕔' },
+    ],
+    // a file to open once its folder has loaded: {vol, dir, name, shortcut}
+    _openAfterLoad: null,
+    // A warning of the host's start (GET /health) in the words of a Mount
+    // dialog, by the warning's name. One not listed shows under its name.
+    _MOUNT_NOTES: {
+      'allow_other permitted': { label: 'Other users', value: 'May not see the mount' },
+    },
+
+    // The New drive dialog: the drive's name and the volumes it starts
+    // with, each {key, name, enc, pin, pin2}.
+    ndName: '', ndVols: [], ndChunk: 0, ndAdv: false, ndErr: '', ndBusy: false,
+    _ndKey: 0,
+    // The name a drive's first volume is offered under.
+    _FIRST_VOLUME: 'main',
+    // the Mount dialog of a drive: which drive, and the directory's name
+    dmTarget: null, dmName: '', dmErr: '', dmBusy: false,
+
     newName: '', newEnc: false, newPin: '', newPin2: '', newFsId: '',
     // the chunk size chosen for a new volume, in bytes; 0 until the dialog
     // opens, and then the host's usual one
@@ -214,6 +249,10 @@ function app() {
       document.getElementById('skModal').addEventListener('shown.bs.modal',
         () => this._skInit());
       try { this.expView = localStorage.getItem('aloe_view') === 'grid' ? 'grid' : 'list'; } catch {}
+      try {
+        const open = JSON.parse(localStorage.getItem('aloe_rail') || '{}');
+        for (const k of Object.keys(this.railOpen)) if (open[k] === false) this.railOpen[k] = false;
+      } catch {}
       try { if (localStorage.getItem('aloe_util') === 'paste') this.utilMode = 'paste'; } catch {}
       await this.loadSession();
       if (!this.needSignIn) await this._start();
@@ -254,9 +293,8 @@ function app() {
     // setting: whether the host has FUSE). Unknown (no answer yet, or an
     // older server) counts as allowed: the server still has the last word.
     can(what) { return this.policy?.[what]?.allowed !== false; },
-    // A volume can be made when a drive may be created, or one exists to
-    // add it to.
-    get canNewVolume() { return this.can('create_drive') || this.fss.length > 0; },
+    // A volume is made in a drive, so there has to be one.
+    get canNewVolume() { return this.fss.length > 0; },
     // The largest upload the host takes, in bytes; 0 when it sets no limit.
     get maxUpload() { return this.policy?.max_upload_size || 0; },
     // The largest the host lets a drive grow, in bytes; 0 when it sets no
@@ -319,6 +357,8 @@ function app() {
       if (!this.usersOn) return;
       this.me = null; this.needSignIn = true; this.policy = null;
       this.fss = []; this.users = []; this.events = []; this.page = 'files';
+      this.pinned = []; this.recent = []; this.driveId = '';
+      this.treeDirs = []; this._treeFor = '';
       this.expVol = null; this.expEntries = []; this.expSel = []; this.expNeedPin = false;
       this._railHide();
       this.$nextTick(() => document.querySelector('#signInPane input')?.focus());
@@ -481,20 +521,227 @@ function app() {
             this.expVol = this._vol(this.expVol.id);
             if (!this.expVol) this.closeExplorer();
           }
+          // the drive that was looked into is gone: back to every drive
+          if (this.driveId && !this.fss.some(f => f.id === this.driveId)) {
+            this.driveId = '';
+            if (this.page === 'files' && this._started) this._syncHash();
+          }
+          // which items the lists may show depends on what is attached
+          this.loadShortcuts();
         }
       } catch { this.apiOk = false; }
       this.loading = false;
     },
 
+    // -- where the page is ----------------------------------------------------
+    // 'volume' while one is open (or waits for its PIN), 'drive' inside a
+    // drive, else 'all'. The tree and the breadcrumb are drawn from it.
+    get scope() {
+      if (this.expVol) return 'volume';
+      return this.curDrive ? 'drive' : 'all';
+    },
+    get curDrive() {
+      const id = this.expVol ? this.expVol.fs_id : this.driveId;
+      return (id && this.fss.find(f => f.id === id)) || null;
+    },
+    // What the tree lists: every drive, or the one the page is inside; and
+    // of a drive every volume, or the one that is open.
+    get treeDrives() {
+      if (this.scope === 'all') return this.fss;
+      return this.curDrive ? [this.curDrive] : [];
+    },
+    treeVols(f) {
+      return this.scope === 'volume' ? f.volumes.filter(v => v.id === this.expVol.id) : f.volumes;
+    },
+    goAll() {
+      this.page = 'files'; this.driveId = '';
+      this._closeVol();
+      this._syncHash();
+    },
+    goDrive(f) {
+      if (!f) { this.goAll(); return; }
+      this.page = 'files'; this.driveId = f.id;
+      this._closeVol();
+      this._syncHash();
+    },
+    // The open volume's top-level folders, for the tree. The listing of the
+    // root is the same answer, so loadFiles hands it over when it has it.
+    async loadTree() {
+      if (!this.expReady) return;
+      const vid = this.expVol.id;
+      try {
+        const r = await this.api('GET', `/volumes/${vid}/files?path=%2F`);
+        if (r.ok && this.expVol?.id === vid) this._setTree(vid, r.data);
+      } catch {}
+    },
+    _setTree(vid, entries) {
+      this._treeFor = vid;
+      this.treeDirs = entries.filter(e => e.type === 'dir')
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    },
+    treeActive(d) {
+      return this.expPath === '/' + d.name || this.expPath.startsWith('/' + d.name + '/');
+    },
+
+    // -- pinned and recent ----------------------------------------------------
+    // Two lists of this person's own (GET /shortcuts), fixed at the top of
+    // the tree (_SHORTCUT_GROUPS).
+    get shortcutGroups() {
+      return this._SHORTCUT_GROUPS.map(g => ({ ...g, items: this[g.key] }));
+    },
+    _setShortcuts(d) { this.pinned = d?.pinned || []; this.recent = d?.recent || []; },
+    async loadShortcuts() {
+      try {
+        const r = await this.api('GET', '/shortcuts');
+        if (r.ok) this._setShortcuts(r.data);
+      } catch {}
+    },
+    railToggle(key) {
+      this.railOpen[key] = !this.railOpen[key];
+      try { localStorage.setItem('aloe_rail', JSON.stringify(this.railOpen)); } catch {}
+    },
+    // The shortcut API is not under /volumes, so the volume's session token
+    // is sent by hand: an encrypted volume's items need it.
+    async _shortcutCall(method, path, body, vid) {
+      const opts = { method, headers: this._authHeaders(vid) };
+      if (body) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+      try {
+        const r = await fetch(this.apiBase + path, opts);
+        const d = await r.json().catch(() => null);
+        if (r.ok) this._setShortcuts(d);
+        return { ok: r.ok, data: d };
+      } catch { return { ok: false, data: null }; }
+    },
+    isPinned(path) {
+      const vid = this.expVol?.id;
+      return this.pinned.some(s => s.volume === vid && s.path === path);
+    },
+    async pinToggle(e) {
+      const path = this.expJoin(e.name), vid = this.expVol.id;
+      const r = this.isPinned(path)
+        ? await this._shortcutCall('DELETE',
+            `/shortcuts/pinned?volume=${vid}&path=${encodeURIComponent(path)}`, null, vid)
+        : await this._shortcutCall('PUT', '/shortcuts/pinned',
+            { volume: vid, path, type: e.type }, vid);
+      if (!r.ok) this.toast(r.data?.error || 'Could not change the pin', false);
+    },
+    async unpin(s) {
+      await this._shortcutCall('DELETE',
+        `/shortcuts/pinned?volume=${s.volume}&path=${encodeURIComponent(s.path)}`, null, s.volume);
+    },
+    // A file was opened here: it becomes the newest recent item.
+    _noteRecent(dir, name) {
+      if (!this.expVol) return;
+      const path = (dir === '/' ? '' : dir) + '/' + name;
+      this._shortcutCall('POST', '/shortcuts/recent',
+        { volume: this.expVol.id, path, type: 'file' }, this.expVol.id);
+    },
+    // Go to a pinned or recent item: into a folder, or to a file's folder
+    // and then into the file, once the folder has loaded.
+    openShortcut(s) {
+      const v = this._vol(s.volume);
+      if (!v) return;
+      this.page = 'files';
+      if (s.type === 'dir') { this._openAt(v, s.path); return; }
+      const cut = s.path.lastIndexOf('/');
+      const dir = s.path.slice(0, cut) || '/';
+      this._openAfterLoad = { vol: v.id, dir, name: s.path.slice(cut + 1), shortcut: s };
+      this._openAt(v, dir);
+    },
+    _openAt(v, path) {
+      if (this.expVol?.id === v.id && this.expReady) {
+        this._railHide();
+        if (this.expPath === path) this.loadFiles(); else this.navTo(path);
+      } else this.openVol(v, path);
+    },
+    // loadFiles calls this with the folder it just listed.
+    _openPending() {
+      const want = this._openAfterLoad;
+      if (!want || want.vol !== this.expVol?.id || want.dir !== this.expPath) return;
+      this._openAfterLoad = null;
+      const e = this.expEntries.find(x => x.name === want.name && x.type === 'file');
+      if (!e) {
+        this.toast(`${want.name}: no longer there`, false);
+        if (this.pinned.includes(want.shortcut)) this.unpin(want.shortcut);
+        return;
+      }
+      this.expSel = [e.name];
+      if (this.canPreview(e.name)) this.expPreview(e);
+    },
+
+    // -- New drive ------------------------------------------------------------
+    // A drive is made with the volumes it starts with (POST /filesystems).
+    newDrive() {
+      this.ndName = ''; this.ndVols = [this._ndRow(this._FIRST_VOLUME)];
+      this.ndChunk = this.chunkDefault; this.ndAdv = false; this.ndErr = '';
+      this._modal('driveModal').show();
+    },
+    _ndRow(name = '') { return { key: ++this._ndKey, name, enc: false, pin: '', pin2: '' }; },
+    ndAdd() {
+      this.ndVols.push(this._ndRow());
+      this.$nextTick(() => {
+        const names = document.querySelectorAll('#driveModal .vt-name');
+        names[names.length - 1]?.focus();
+      });
+    },
+    ndRemove(row) { this.ndVols = this.ndVols.filter(r => r.key !== row.key); },
+    // What stops the drive from being made, or '' when nothing does.
+    _ndProblem() {
+      if (!this.ndName.trim()) return 'Drive name is required.';
+      const names = this.ndVols.map(r => r.name.trim());
+      if (names.some(n => !n)) return 'Volume name is required.';
+      if (new Set(names).size !== names.length) return 'Volume names must differ.';
+      for (const r of this.ndVols) {
+        if (r.enc && !r.pin) return `PIN is required for ${r.name.trim()}.`;
+        if (r.enc && r.pin !== r.pin2) return `PINs do not match for ${r.name.trim()}.`;
+      }
+      return '';
+    },
+    async ndCreate() {
+      this.ndErr = this._ndProblem();
+      if (this.ndErr || !this.ndVols.length) return;
+      this.ndBusy = true;
+      try {
+        const body = {
+          display_name: this.ndName.trim(),
+          volumes: this.ndVols.map(r => ({
+            name: r.name.trim(), encrypted: r.enc, ...(r.enc ? { pin: r.pin } : {}),
+          })),
+        };
+        // the usual size is the server's to give: only a choice is sent
+        if (this.ndChunk && this.ndChunk !== this.chunkDefault) body.chunk_size = this.ndChunk;
+        const r = await this.api('POST', '/filesystems', body);
+        if (!r.ok) { this.ndErr = r.data?.error || 'Failed to create the drive.'; this.ndBusy = false; return; }
+        this.addLog(`Created drive "${body.display_name}"`);
+        const made = r.data.volumes, pins = this.ndVols.map(r => r.pin);
+        this._modal('driveModal').hide();
+        this.ndVols = [];
+        // One volume: attach it and open it. Several: the drive, to pick from.
+        let token = null;
+        if (made.length === 1) {
+          const m = await this.api('POST', `/volumes/${made[0].id}/mount`,
+            made[0].encrypted ? { mode: 'direct', pin: pins[0] } : { mode: 'direct' });
+          if (m.ok) token = m.data?.token || null;
+          if (token) this._setTok(made[0].id, token);
+        }
+        await this.refresh();
+        const v = made.length === 1 ? this._vol(made[0].id) : null;
+        if (v) this.openVol(v);
+        else this.goDrive(this.fss.find(f => f.id === r.data.id));
+      } catch { this.ndErr = 'Could not reach API.'; }
+      this.ndBusy = false;
+    },
+
     async doCreate() {
       if (!this.newName.trim()) { this.createErr = 'Name is required.'; return; }
+      if (!this.newFsId) { this.createErr = 'Drive is required.'; return; }
       if (this.newEnc && !this.newPin) { this.createErr = 'PIN is required for encrypted volumes.'; return; }
       if (this.newEnc && this.newPin !== this.newPin2) { this.createErr = 'PINs do not match.'; return; }
       this.creating = true; this.createErr = '';
       try {
         const body = { name: this.newName.trim(), encrypted: this.newEnc };
         if (this.newEnc) body.pin = this.newPin;
-        if (this.newFsId) body.fs_id = this.newFsId;
+        body.fs_id = this.newFsId;
         // the usual size is the server's to give: only a choice is sent
         if (this.newChunk && this.newChunk !== this.chunkDefault) body.chunk_size = this.newChunk;
         const r = await this.api('POST', '/volumes', body);
@@ -543,7 +790,7 @@ function app() {
     },
 
     _askPin(v, path = '/') {
-      this.expVol = v; this.expPath = path || '/'; this.expEntries = [];
+      this.expVol = v; this.driveId = v.fs_id; this.expPath = path || '/'; this.expEntries = [];
       this.expSel = []; this.expErr = '';
       this.expNeedPin = true; this.attachPin = ''; this.attachErr = '';
       this._railHide();
@@ -587,16 +834,15 @@ function app() {
     // The dialog is shown directly. It used to follow a flag that nothing
     // set back, so it opened once per page load and never again.
     addVolume(f) {
+      if (!f) return;
       this.newFsId = f.id; this.newChunk = this.chunkDefault;
       this._modal('createModal').show();
     },
 
-    // "+ New > New volume": into the drive being looked at, when there is
-    // one. Where the host does not let this person create a drive, "a new
-    // drive" is not a choice, so the first drive stands in for it.
+    // "+ New > New volume": into the drive the page is inside, else the
+    // first one. A drive is made by "New drive", with its volumes.
     newVolume() {
-      const cur = this.expVol && this.fss.find(f => f.volumes.some(v => v.id === this.expVol.id));
-      this.newFsId = cur ? cur.id : (this.can('create_drive') ? '' : (this.fss[0]?.id || ''));
+      this.newFsId = (this.curDrive || this.fss[0])?.id || '';
       this.newChunk = this.chunkDefault;
       this._modal('createModal').show();
     },
@@ -864,11 +1110,37 @@ function app() {
       return (f && f.mount) || null;
     },
 
+    // What the host said at its start that bears on a mount (GET /health:
+    // warnings), as a label, a value and one line of hint. The dialogs that
+    // mount show them; nothing else on the page does.
+    get mountNotes() {
+      return this.preflightWarnings.map(w => ({
+        label: this._MOUNT_NOTES[w.name]?.label || w.name,
+        value: this._MOUNT_NOTES[w.name]?.value || '',
+        // the reason, without the aside the value already gives
+        hint: (w.detail || '').replace(/\s*\(.*\)\s*$/, ''),
+      }));
+    },
+
+    // "Mount the drive": the dialog first, which says where and what to know.
+    mountAsk(f) {
+      this.dmTarget = f; this.dmName = ''; this.dmErr = '';
+      this._modal('driveMountModal').show();
+    },
+    async dmMount() {
+      if (!this.dmTarget) return;
+      this.dmBusy = true; this.dmErr = '';
+      await this.mountFs(this.dmTarget);
+      this.dmBusy = false;
+    },
+
     async mountFs(f) {
       if (f._busy) return;  // a second click while the volumes come up
       f._busy = true;
-      const r = await this.api('POST', `/filesystems/${f.id}/mount`, {});
+      const name = this.dmTarget?.id === f.id ? this.dmName.trim() : '';
+      const r = await this.api('POST', `/filesystems/${f.id}/mount`, name ? { name } : {});
       if (r.ok) {
+        this._modal('driveMountModal').hide();
         this.addLog(`Mounted "${f.display_name}" → ${r.data.mount.host_path}`);
         // a volume left out says why: an encrypted one waits for its PIN
         for (const v of r.data.volumes.filter(v => !v.mounted)) {
@@ -877,8 +1149,26 @@ function app() {
         }
       } else {
         this.addLog(`Error mounting "${f.display_name}": ${r.data?.error || r.status}`);
-        this.toast(`Could not mount ${f.display_name}: ${r.data?.error || r.status}`, false);
+        this.dmErr = r.data?.error || `Could not mount (${r.status}).`;
       }
+      await this.refresh();
+    },
+
+    // A drive goes only when it is asked to: deleting its last volume
+    // leaves it, empty.
+    async deleteFs(f) {
+      const n = f.volumes.length;
+      const ok = await this.confirm(`Delete ${f.display_name}?`,
+        `The drive${n ? `, with ${n} volume${n === 1 ? '' : 's'} and their files` : ''}. ` +
+        'Cannot be undone.', 'Delete', true);
+      if (!ok) return;
+      try {
+        const r = await this.api('DELETE', `/filesystems/${f.id}`);
+        if (r.ok) {
+          this.addLog(`Deleted drive "${f.display_name}"`);
+          for (const v of f.volumes) this._clearTok(v.id);
+        } else this.toast(`Could not delete ${f.display_name}: ${r.data?.error || r.status}`, false);
+      } catch { this.toast('Could not reach API.', false); }
       await this.refresh();
     },
 
@@ -977,18 +1267,28 @@ function app() {
 
     // -- file explorer ------------------------------------------------------
     openExplorer(v, path = '/') {
-      this.expVol = v; this.expPath = path || '/'; this.expEntries = []; this.expErr = '';
+      this.expVol = v; this.driveId = v.fs_id;
+      this.expPath = path || '/'; this.expEntries = []; this.expErr = '';
       this.expQuery = ''; this.expSel = []; this.expNeedPin = false;
+      if (this._treeFor !== v.id) { this.treeDirs = []; this._treeFor = ''; }
       this._dropThumbs();
       this._railHide();
       this._syncHash();
       this.loadFiles();
     },
 
-    closeExplorer() {
+    // No volume is open any more. driveId is left as it is.
+    _closeVol() {
       this.expVol = null; this.expPath = '/'; this.expEntries = []; this.expErr = '';
       this.expQuery = ''; this.expSel = []; this.expNeedPin = false;
+      this.treeDirs = []; this._treeFor = ''; this._openAfterLoad = null;
       this._dropThumbs();
+    },
+
+    // The open volume went away (detached, deleted): the page is then
+    // inside its drive.
+    closeExplorer() {
+      this._closeVol();
       this._syncHash();
       this._railShowIfPhone();  // nothing open: the drawer is the way forward
     },
@@ -999,10 +1299,11 @@ function app() {
     // folder, so it rests while Users or Events is in its place.
     get utilReady() { return this.expReady && this.page === 'files'; },
 
-    // -- the open folder, in the URL: #/v/<volume id>/<path> ----------------
+    // -- where the page is, in the URL: #/v/<volume id>/<path> for an open
+    // folder, #/d/<drive id> inside a drive, nothing for every drive ----------
     _hash() {
       if (this.page !== 'files') return '#/' + this.page;
-      if (!this.expVol) return '';
+      if (!this.expVol) return this.curDrive ? '#/d/' + this.curDrive.id : '';
       const segs = this.expPath.split('/').filter(Boolean).map(encodeURIComponent);
       return '#/v/' + this.expVol.id + (segs.length ? '/' + segs.join('/') : '');
     },
@@ -1022,14 +1323,22 @@ function app() {
       const pg = (location.hash || '').match(/^#\/(users|events)$/);
       if (pg) { if (this.page !== pg[1]) this.showPage(pg[1]); return; }
       this.page = 'files';
+      const d = (location.hash || '').match(/^#\/d\/([^/]+)$/);
+      if (d) {
+        const f = this.fss.find(f => f.id === d[1]);
+        this.driveId = f ? f.id : '';
+        if (this.expVol) this._closeVol();
+        if (!f) this._syncHash();  // no such drive: every drive, and say so
+        return;
+      }
       const m = (location.hash || '').match(/^#\/v\/([^/]+)(\/.*)?$/);
-      if (!m) { if (this.expVol) this.closeExplorer(); return; }
+      if (!m) { this.driveId = ''; if (this.expVol) this._closeVol(); return; }
       let path = '/';
       try {
         path = '/' + (m[2] || '').split('/').filter(Boolean).map(decodeURIComponent).join('/');
       } catch { /* malformed escape: land at the root */ }
       const v = this._vol(m[1]);
-      if (!v) { this.closeExplorer(); return; }
+      if (!v) { this.driveId = ''; this._closeVol(); this._syncHash(); return; }
       if (this.expVol?.id === v.id) {
         if (this.expPath !== path) { this.expPath = path; this.expQuery = ''; this.expSel = [];
                                      if (this.expReady) this.loadFiles(); }
@@ -1042,11 +1351,14 @@ function app() {
       return (this.expPath === '/' ? '' : this.expPath) + '/' + name;
     },
 
+    // The open folder's path as breadcrumb parts, after the drive and the
+    // volume, which the breadcrumb draws itself.
     expCrumbs() {
-      const segs = this.expPath.split('/').filter(Boolean);
-      const out = [{ name: this.expVol?.name || '/', path: '/' }];
+      const out = [];
       let p = '';
-      for (const s of segs) { p += '/' + s; out.push({ name: s, path: p }); }
+      for (const s of this.expPath.split('/').filter(Boolean)) {
+        p += '/' + s; out.push({ name: s, path: p });
+      }
       return out;
     },
 
@@ -1206,6 +1518,15 @@ function app() {
       return rows;
     },
 
+    // The listing in its two parts: folders in the bar on top, files below.
+    expDirs() { return this.expRows().filter(e => e.type === 'dir'); },
+    expFiles() { return this.expRows().filter(e => e.type === 'file'); },
+    // What the files part says when it has nothing to list.
+    expNone() {
+      if (this.expQuery && !this.expRows().length) return `No matches for “${this.expQuery}”`;
+      return this.expDirs().length ? 'No files' : 'Empty folder';
+    },
+
     expSummary() {
       const shown = this.expRows(), total = this.expEntries.length;
       const dirs = shown.filter(e => e.type === 'dir').length;
@@ -1238,6 +1559,9 @@ function app() {
           // keep the selection across a reload, minus anything that is gone
           const have = new Set(this.expEntries.map(e => e.name));
           this.expSel = this.expSel.filter(n => have.has(n));
+          if (this.expPath === '/') this._setTree(this.expVol.id, r.data);
+          else if (this._treeFor !== this.expVol.id) this.loadTree();
+          this._openPending();
         }
         else if (r.status === 401) {
           // Unlocked (encrypted) volume, but this browser holds no session,
@@ -1370,6 +1694,7 @@ function app() {
     },
 
     async expPreview(e) {
+      this._noteRecent(this.expPath, e.name);
       this.pvName = e.name;
       this.pvErr = '';
       this.pvDoc = '';
@@ -1596,6 +1921,7 @@ function app() {
       this.edView = 'edit';
       try {
         this.edText = this.edLoaded = await this._fetchText(dir, name);
+        this._noteRecent(dir, name);
         this._modal('edModal').show();
         this.$nextTick(() => this.edSyncScroll());
       } catch (err) { this.toast(`Could not open ${name}: ${err.message}`, false); }
@@ -1736,6 +2062,7 @@ function app() {
           this.edErr = d?.error || `save failed (${r.status})`;
         } else {
           this.edLoaded = this.edText;
+          this._noteRecent(this.edDir, this.edName);
           this.toast(`Saved ${this.edName}`);
           this.loadFiles();
         }

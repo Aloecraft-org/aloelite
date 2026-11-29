@@ -67,11 +67,56 @@
       .mgr-content { padding: .75rem; }
     }
 
+    /* A placeholder is a hint, never a value: AdminLTE colours it like
+       secondary text, which reads as something already typed. */
+    .form-control::placeholder { color: var(--bs-tertiary-color); }
+
     /* --- rail ------------------------------------------------------------ */
-    .rail-fs { display: flex; align-items: center; gap: .25rem; margin: 1rem 0 .25rem;
-               font-size: .78rem; color: #6c757d; }
-    .rail-fs-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis;
-                    white-space: nowrap; }
+    /* "+ New", Pinned and Recent stay put while the tree scrolls under them */
+    .rail-top { position: sticky; top: -.75rem; z-index: 2; background: var(--bs-body-bg);
+                margin: -.75rem -.75rem 0; padding: .75rem .75rem .25rem; }
+    .rail-shortcuts { margin-top: .5rem; padding-bottom: .25rem;
+                      border-bottom: 1px solid #dee2e6; }
+    .rail-head, .rail-group-head { font-size: .72rem; letter-spacing: .06em;
+                                   text-transform: uppercase; color: #6c757d; font-weight: 700; }
+    .rail-head { margin: .9rem 0 .25rem; padding: 0 .25rem; }
+    .rail-group-head { display: flex; align-items: center; gap: .35rem; width: 100%;
+                       border: 0; background: none; padding: .3rem .25rem; text-align: left; }
+    .rail-group-head:hover { color: #212529; }
+    .rail-caret { width: .8rem; }
+    .rail-group-items { max-height: 11rem; overflow-y: auto; }
+    .rail-item { display: flex; align-items: center; }
+    .rail-item-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline;
+                      gap: .45rem; border: 0; background: none; text-align: left;
+                      padding: .2rem .35rem; border-radius: .375rem; color: inherit;
+                      font-size: .86rem; }
+    .rail-item-open:hover, .rail-folder:hover, .rail-fs-open:hover { background: rgba(0,0,0,.05); }
+    .rail-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rail-item-where { margin-left: auto; flex: 0 1 auto; font-size: .7rem; color: #6c757d;
+                       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                       max-width: 45%; }
+    .rail-back { display: block; border: 0; background: none; color: var(--bs-link-color);
+                 font-size: .82rem; padding: .25rem; margin-top: .6rem; text-align: left;
+                 max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rail-back:hover { text-decoration: underline; }
+    .rail-fs { display: flex; align-items: center; gap: .25rem; margin: .35rem 0 .1rem; }
+    .rail-fs-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
+                    gap: .45rem; border: 0; background: none; text-align: left;
+                    padding: .3rem .25rem; border-radius: .375rem; color: inherit;
+                    font-weight: 600; }
+    .rail-fs-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rail-fs-size { font-size: .78rem; color: #6c757d; white-space: nowrap; }
+    /* every drive: its volumes hang from it. Inside a drive they are the list. */
+    .rail-indent { margin-left: .8rem; padding-left: .45rem; border-left: 1px solid #ced4da; }
+    .rail-none { font-size: .82rem; color: #6c757d; padding: .2rem .35rem; }
+    .rail-add { display: block; border: 0; background: none; color: var(--bs-link-color);
+                font-size: .82rem; padding: .25rem .35rem; }
+    .rail-add:hover { text-decoration: underline; }
+    .rail-folders { margin-left: .8rem; padding-left: .45rem; border-left: 1px solid #ced4da; }
+    .rail-folder { display: flex; align-items: center; gap: .5rem; width: 100%; border: 0;
+                   background: none; text-align: left; padding: .3rem .35rem;
+                   border-radius: .375rem; color: inherit; }
+    .rail-folder.active { background: var(--bs-primary-bg-subtle); font-weight: 600; }
     .rail-vol { border-radius: .5rem; padding: .15rem .25rem; }
     .rail-vol.active { background: var(--bs-primary-bg-subtle); }
     .rail-vol-row { display: flex; align-items: center; gap: .35rem; }
@@ -109,6 +154,71 @@
        elements their layout from a plain class like .stat-row, or make the
        condition an x-if (which removes the node) when a d-* class is needed. */
     .stat-row { display: flex; gap: .75rem; flex-wrap: wrap; }
+
+    /* --- where the page is: the breadcrumb, and what a level lists -------- */
+    .loc-crumbs { align-items: center; flex-wrap: wrap; }
+    /* Bootstrap draws a divider between adjacent items, and Alpine's
+       <template>s sit between these, so the divider is drawn here. */
+    .loc-crumbs .breadcrumb-item { display: flex; align-items: center; padding-left: 0; }
+    .loc-crumbs .breadcrumb-item::before { content: none; }
+    .loc-crumbs .breadcrumb-item:not(:first-child)::before {
+      content: '›'; float: none; padding: 0 .5rem; color: #adb5bd; }
+    .loc-crumbs a[aria-current="page"] { color: inherit; font-weight: 600; text-decoration: none; }
+    /* the small arrow on a drive or a volume: its siblings */
+    .crumb-more { border: 1px solid #ced4da; background: #fff; color: #6c757d;
+                  border-radius: .25rem; font-size: .65rem; line-height: 1.2;
+                  padding: .05rem .3rem; margin-left: .3rem; }
+    .crumb-more:hover, .crumb-more.show { border-color: #86b7fe; background: #e7f1ff; }
+    .exp-tools { display: flex; align-items: center; gap: .5rem; }
+    .exp-label { font-size: .72rem; letter-spacing: .06em; text-transform: uppercase;
+                 color: #6c757d; font-weight: 700; margin: .9rem 0 .4rem; }
+    /* folders, and one level up drives and volumes: a bar of tiles to go into */
+    .exp-folders { display: flex; flex-wrap: wrap; gap: .6rem; }
+    .exp-folder { display: flex; align-items: center; gap: .25rem; background: #fff;
+                  border: 1px solid #dee2e6; border-radius: .6rem; padding: .2rem .35rem .2rem .2rem;
+                  min-width: 10rem; max-width: 100%; cursor: default; }
+    .exp-folder.selected { border-color: #0d6efd; background: #e7f1ff; }
+    .exp-folder-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
+                       gap: .5rem; padding: .3rem .5rem; border: 0; background: none;
+                       color: inherit; text-decoration: none; font-weight: 500;
+                       text-align: left; border-radius: .45rem; }
+    .exp-folder-open:hover { background: rgba(0,0,0,.05); color: inherit; }
+    .exp-folder-open .exp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                                 word-break: normal; }
+    .exp-folder-sub { margin-left: auto; padding-left: .5rem; font-size: .78rem;
+                      font-weight: 400; color: #6c757d; white-space: nowrap; }
+    .loc-empty { text-align: center; color: #6c757d; margin-top: 14vh; }
+
+    /* --- New drive: the volumes a drive starts with, as a table ----------- */
+    .vt { width: 100%; border: 1px solid #ced4da; border-collapse: separate; border-spacing: 0;
+          font-size: .875rem; }
+    .vt th { background: #e9ecef; border-bottom: 1px solid #ced4da; padding: .35rem .5rem;
+             font-size: .7rem; text-transform: uppercase; letter-spacing: .05em;
+             color: #6c757d; font-weight: 700; }
+    .vt td { border-bottom: 1px solid #dee2e6; padding: .25rem .5rem; background: #fff;
+             vertical-align: middle; }
+    .vt td + td, .vt th + th { border-left: 1px solid #dee2e6; }
+    .vt tr:last-child td { border-bottom: 0; }
+    .vt-enc { width: 2.75rem; text-align: center; }
+    .vt-del { width: 2.25rem; text-align: center; }
+    .vt th.vt-enc { font-size: .9rem; cursor: help; }
+    /* a name reads as text in its cell and is a box while it is edited */
+    .vt-name { width: 100%; border: 1px solid transparent; border-radius: .25rem;
+               padding: .1rem .35rem; background: transparent; }
+    .vt-name:hover { border-color: #ced4da; }
+    .vt-name:focus { border-color: #86b7fe; outline: 0;
+                     box-shadow: 0 0 0 .2rem rgba(13,110,253,.25); background: #fff; }
+    .vt tr.vt-pin td { background: #f8f9fa; }
+    .vt-pins { display: flex; gap: .35rem; }
+    .vt-add { border: 0; background: none; color: var(--bs-link-color); padding: .15rem 0;
+              font-size: .82rem; }
+    .vt-add:hover { text-decoration: underline; }
+    .vt-x { border: 0; background: none; color: #6c757d; line-height: 1; padding: .1rem .3rem;
+            border-radius: .25rem; }
+    .vt-x:hover { background: rgba(0,0,0,.08); color: #212529; }
+    .adv-head { border: 0; background: none; padding: 0; font-size: .875rem; font-weight: 600; }
+    /* a Mount dialog's notes: a label, a value, one line of hint */
+    .mount-note { font-size: .8rem; }
 
     /* --- explorer -------------------------------------------------------- */
     /* plain class, NOT d-flex: x-show controls .sel-bar (see above) */
@@ -318,12 +428,30 @@
     </a>
   </div>
   <div class="sidebar-wrapper">
-  <!-- One menu for everything that can be created. The file entries act on
-       the open folder, so they are disabled until a volume is open. -->
+  <!-- "+ New", then Pinned and Recent: fixed at the top of the rail while
+       the tree below them scrolls. -->
+  <div class="rail-top">
+  <!-- One menu for everything that can be created. A drive, a volume and
+       an import come first; the file entries act on the open folder, so
+       they are disabled until a volume is open. -->
   <div class="dropdown">
     <button class="btn btn-primary rounded-pill px-3" data-bs-toggle="dropdown"
             id="newMenu" aria-expanded="false">+ New</button>
     <ul class="dropdown-menu" aria-labelledby="newMenu" style="font-size:.9rem;">
+      <!-- The three below are what the host's policy can rule out (GET
+           /policy). An entry that would be refused is not offered. -->
+      <li x-show="can('create_drive')">
+        <a class="dropdown-item" href="#" @click.prevent="newDrive()">New drive</a></li>
+      <li x-show="canNewVolume">
+        <a class="dropdown-item" href="#" @click.prevent="newVolume()">New volume</a></li>
+      <li x-show="can('import_drive')">
+        <label class="dropdown-item mb-0">
+          Import a drive
+          <input type="file" hidden accept=".sqlite,.fs,.aloe,application/octet-stream"
+                 @change="importFs($event)">
+        </label>
+      </li>
+      <li><hr class="dropdown-divider"></li>
       <li>
         <label class="dropdown-item mb-0" :class="expReady ? '' : 'disabled'">
           Upload files
@@ -336,39 +464,61 @@
              @click.prevent="edNew()">New text file</a></li>
       <li><a class="dropdown-item" href="#" :class="expReady ? '' : 'disabled'"
              @click.prevent="skOpen()">New sketch</a></li>
-      <li><hr class="dropdown-divider"></li>
-      <!-- The two below are what the host's policy can rule out (GET
-           /policy). An entry that would be refused is not offered. -->
-      <li x-show="canNewVolume">
-        <a class="dropdown-item" href="#" @click.prevent="newVolume()">New volume</a></li>
-      <li x-show="can('import_drive')">
-        <label class="dropdown-item mb-0">
-          Import a drive
-          <input type="file" hidden accept=".sqlite,.fs,.aloe,application/octet-stream"
-                 @change="importFs($event)">
-        </label>
-      </li>
     </ul>
   </div>
 
-  <!-- empty state -->
-  <div x-show="fss.length === 0 && apiOk" x-cloak class="text-center text-muted py-4">
-    <div class="fs-4 mb-1">&#128190;</div>
-    <div class="mb-2">No drives</div>
-    <button class="btn btn-sm btn-primary" x-show="can('create_drive')"
-            @click="newVolume()">New volume</button>
-    <div class="small mt-2" x-show="can('import_drive')">Import a drive: <strong>+ New</strong></div>
-    <div class="small mt-2" id="noCreate" x-show="!can('create_drive')"
-         x-text="policy?.create_drive?.who === 'admins' ? 'Drive creation: admins only' : 'Drive creation: off'"></div>
+  <!-- Pinned and Recent: this person's own two lists (GET /shortcuts). A
+       list is there once it has an item, and folds. -->
+  <div id="railShortcuts" class="rail-shortcuts" x-show="pinned.length || recent.length" x-cloak>
+    <template x-for="grp in shortcutGroups" :key="grp.key">
+      <div class="rail-group" x-show="grp.items.length" :data-group="grp.key">
+        <button type="button" class="rail-group-head" @click="railToggle(grp.key)"
+                :aria-expanded="railOpen[grp.key] ? 'true' : 'false'">
+          <span class="rail-caret" aria-hidden="true" x-text="railOpen[grp.key] ? '▾' : '▸'"></span>
+          <span aria-hidden="true" x-text="grp.icon"></span>
+          <span x-text="grp.label"></span>
+        </button>
+        <div class="rail-group-items" x-show="railOpen[grp.key]">
+          <template x-for="s in grp.items" :key="s.volume + s.path">
+            <div class="rail-item">
+              <button type="button" class="rail-item-open" @click="openShortcut(s)"
+                      :title="s.drive_name + ' / ' + s.volume_name + s.path">
+                <span aria-hidden="true" x-text="s.type === 'dir' ? '📁' : '📄'"></span>
+                <span class="rail-item-name" x-text="s.name"></span>
+                <span class="rail-item-where" x-text="s.drive_name + ' / ' + s.volume_name"></span>
+              </button>
+              <button type="button" class="rail-menu" x-show="grp.key === 'pinned'"
+                      @click="unpin(s)" :aria-label="'Unpin ' + s.name" title="Unpin">&#10005;</button>
+            </div>
+          </template>
+        </div>
+      </div>
+    </template>
   </div>
+  </div><!-- /.rail-top -->
+
+  <!-- The tree follows where the page is (scope): every drive with its
+       volumes; inside a drive, its volumes; inside a volume, its top-level
+       folders. The line above it goes one level up. -->
+  <div id="tree">
+  <button type="button" class="rail-back" x-show="scope === 'drive'" x-cloak
+          @click="goAll()">&#8249; Drives</button>
+  <button type="button" class="rail-back" x-show="scope === 'volume'" x-cloak
+          @click="goDrive(curDrive)" x-text="'‹ ' + (curDrive?.display_name || 'Drives')"></button>
+  <div class="rail-head" x-show="scope === 'all'">Drives</div>
+  <div class="rail-none" x-show="scope === 'all' && !fss.length && apiOk" x-cloak>None</div>
 
   <!-- drives (one aloelite file each), each with its volumes -->
-  <template x-for="f in fss" :key="f.id">
-    <div>
-      <div class="rail-fs">
-        <span class="rail-fs-name" x-text="f.display_name" :title="f.display_name"></span>
-        <span class="text-nowrap" x-text="f.size_bytes != null ? fmtBytes(f.size_bytes) : ''"></span>
-        <div class="dropdown ms-auto">
+  <template x-for="f in treeDrives" :key="f.id">
+    <div class="rail-drive">
+      <div class="rail-fs" x-show="scope !== 'volume'">
+        <button type="button" class="rail-fs-open" @click="goDrive(f)"
+                :aria-current="scope === 'drive' ? 'page' : false">
+          <span aria-hidden="true">&#128190;</span>
+          <span class="rail-fs-name" x-text="f.display_name" :title="f.display_name"></span>
+        </button>
+        <span class="rail-fs-size" x-text="f.size_bytes != null ? fmtBytes(f.size_bytes) : ''"></span>
+        <div class="dropdown">
           <button class="rail-menu" data-bs-toggle="dropdown"
                   :aria-label="'Actions for ' + f.display_name">&#8943;</button>
           <ul class="dropdown-menu dropdown-menu-end" style="font-size:.85rem;">
@@ -376,7 +526,7 @@
             <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename the drive</a></li>
             <!-- only where the host can make a mount; one that is there can still be undone -->
             <li x-show="!f.mount && can('host_mount')">
-              <a class="dropdown-item" href="#" @click.prevent="mountFs(f)">Mount the drive</a></li>
+              <a class="dropdown-item" href="#" @click.prevent="mountAsk(f)">Mount the drive</a></li>
             <li x-show="f.mount">
               <a class="dropdown-item" href="#" @click.prevent="unmountFs(f)">Unmount the drive</a></li>
             <!-- only where the host serves WebDAV and lets this person set it -->
@@ -391,14 +541,18 @@
             <li x-show="maxDrive">
               <span class="dropdown-item-text text-body-secondary"
                     x-text="'Drive limit: ' + fmtBytes(maxDrive)"></span></li>
+            <li><hr class="dropdown-divider"></li>
+            <li><a class="dropdown-item text-danger" href="#"
+                   @click.prevent="deleteFs(f)">Delete the drive</a></li>
           </ul>
         </div>
       </div>
       <!-- the drive's mount: the directory on the host its volumes are under -->
-      <div x-show="f.mount" class="rail-fs-mount mono"
+      <div x-show="f.mount && scope !== 'volume'" class="rail-fs-mount mono"
            x-text="'&#8594; ' + (f.mount ? f.mount.host_path : '')"></div>
 
-      <template x-for="v in f.volumes" :key="v.id">
+      <div :class="scope === 'all' ? 'rail-indent' : ''">
+      <template x-for="v in treeVols(f)" :key="v.id">
         <div class="rail-vol" :class="expVol && expVol.id === v.id ? 'active' : ''">
           <div class="rail-vol-row">
             <button type="button" class="rail-vol-open" @click="openVol(v)" :disabled="v._busy"
@@ -472,8 +626,23 @@
           </div>
         </div>
       </template>
+      <div class="rail-none" x-show="scope !== 'volume' && !f.volumes.length">No volumes</div>
+      <button type="button" class="rail-add" x-show="scope !== 'volume'"
+              @click="addVolume(f)">+ Add a volume</button>
+      <!-- inside a volume: its top-level folders -->
+      <div class="rail-folders" x-show="scope === 'volume' && expReady">
+        <template x-for="d in treeDirs" :key="d.name">
+          <button type="button" class="rail-folder" :class="treeActive(d) ? 'active' : ''"
+                  @click="_railHide(); navTo('/' + d.name)" :title="d.name">
+            <span aria-hidden="true">&#128193;</span>
+            <span class="rail-vol-name" x-text="d.name"></span>
+          </button>
+        </template>
+      </div>
+      </div>
     </div>
   </template>
+  </div><!-- /#tree -->
 
   <!-- pages that are not a volume -->
   <nav class="rail-nav" aria-label="Pages">
@@ -527,26 +696,152 @@
      @dragleave.prevent="expDropHover = false"
      @drop.prevent="expDropHover = false; if (expReady) expDrop($event)">
 
-  <!-- preflight warnings banner -->
-  <template x-for="w in preflightWarnings" :key="w.name">
-    <div class="alert alert-warning py-2 mb-3" role="alert">
-      <strong x-text="w.name"></strong>: <span x-text="w.detail"></span>
-    </div>
-  </template>
-
   <!-- api status banner -->
   <div x-show="!apiOk" x-cloak class="alert alert-danger py-2 mb-3" role="alert">
     API unreachable: <strong x-text="apiBase || location.origin"></strong>
   </div>
 
-  <!-- nothing open -->
-  <div x-show="page === 'files' && !expVol && apiOk" x-cloak class="text-center text-muted" style="margin-top:18vh;">
-    <div class="fs-1 mb-2">&#128193;</div>
-    <div x-show="fss.length">No volume open</div>
-    <div x-show="!fss.length">No volumes</div>
-    <button type="button" class="btn btn-sm btn-outline-secondary mt-3 only-phone"
-            data-lte-toggle="sidebar" aria-controls="rail">Show drives and volumes</button>
+  <!-- Where the page is, one part per level: Drives, the drive, the volume,
+       then the open folder's path. Every part is a link. The arrow on the
+       drive and on the volume lists its siblings. The explorer's own tools
+       sit at the right while a folder is open. -->
+  <div class="exp-bar" id="locBar" x-show="page === 'files' && apiOk" x-cloak>
+    <nav aria-label="breadcrumb" class="me-auto" id="crumbs">
+      <ol class="breadcrumb mb-0 loc-crumbs">
+        <li class="breadcrumb-item">
+          <a href="#" @click.prevent="goAll()"
+             :aria-current="scope === 'all' ? 'page' : false">Drives</a>
+        </li>
+        <template x-if="curDrive">
+          <li class="breadcrumb-item">
+            <a href="#" @click.prevent="goDrive(curDrive)" x-text="curDrive?.display_name"
+               :aria-current="scope === 'drive' ? 'page' : false"></a>
+            <span class="dropdown" x-show="fss.length > 1">
+              <button type="button" class="crumb-more" data-bs-toggle="dropdown"
+                      aria-label="Other drives">&#9662;</button>
+              <ul class="dropdown-menu" style="font-size:.85rem;">
+                <template x-for="f in fss" :key="f.id">
+                  <li><a class="dropdown-item" href="#" @click.prevent="goDrive(f)"
+                         :class="f.id === curDrive?.id ? 'fw-bold' : ''">&#128190; <span x-text="f.display_name"></span></a></li>
+                </template>
+              </ul>
+            </span>
+          </li>
+        </template>
+        <template x-if="expVol && curDrive">
+          <li class="breadcrumb-item">
+            <a href="#" @click.prevent="navTo('/')" x-text="expVol.name"
+               :aria-current="expPath === '/' ? 'page' : false"></a>
+            <span class="dropdown">
+              <button type="button" class="crumb-more" data-bs-toggle="dropdown"
+                      aria-label="Other volumes">&#9662;</button>
+              <ul class="dropdown-menu" style="font-size:.85rem;">
+                <template x-for="v in (curDrive?.volumes || [])" :key="v.id">
+                  <li><a class="dropdown-item" href="#" @click.prevent="openVol(v)"
+                         :class="v.id === expVol?.id ? 'fw-bold' : ''"><span aria-hidden="true" x-text="v.encrypted ? '🔒' : '📁'"></span> <span x-text="v.name"></span></a></li>
+                </template>
+                <li><hr class="dropdown-divider"></li>
+                <li><a class="dropdown-item" href="#" @click.prevent="addVolume(curDrive)">Add a volume</a></li>
+              </ul>
+            </span>
+          </li>
+        </template>
+        <template x-for="(c, i) in expCrumbs()" :key="c.path">
+          <li class="breadcrumb-item">
+            <a href="#" @click.prevent="navTo(c.path)" x-text="c.name"
+               :aria-current="c.path === expPath ? 'page' : false"></a>
+          </li>
+        </template>
+      </ol>
+    </nav>
+    <template x-if="expReady">
+      <div class="exp-tools">
+        <span class="text-muted text-nowrap" style="font-size:.78rem;" x-text="expSummary()"></span>
+        <div class="btn-group btn-group-sm" role="group" aria-label="View">
+          <template x-for="m in ['list', 'grid']" :key="m">
+            <button type="button" class="btn btn-outline-secondary text-capitalize"
+                    :class="expView === m ? 'active' : ''" :aria-pressed="expView === m"
+                    @click="setView(m)" x-text="m"></button>
+          </template>
+        </div>
+        <button class="btn btn-sm btn-outline-secondary" @click="loadFiles()"
+                :disabled="expBusy" aria-label="Reload this folder" title="Reload">
+          <span :class="expBusy ? 'spin' : ''">&#8635;</span>
+        </button>
+      </div>
+    </template>
   </div>
+
+  <!-- every drive: the level above them all -->
+  <section id="drivesPane" x-show="page === 'files' && scope === 'all' && apiOk" x-cloak
+           aria-label="Drives">
+    <div x-show="fss.length">
+      <div class="exp-label">Drives</div>
+      <div class="exp-folders">
+        <template x-for="f in fss" :key="f.id">
+          <div class="exp-folder">
+            <button type="button" class="exp-folder-open" @click="goDrive(f)">
+              <span aria-hidden="true">&#128190;</span>
+              <span class="exp-name" x-text="f.display_name"></span>
+              <span class="exp-folder-sub"
+                    x-text="f.size_bytes != null ? fmtBytes(f.size_bytes) : ''"></span>
+            </button>
+          </div>
+        </template>
+      </div>
+    </div>
+    <!-- no drive yet: the one thing to do next is here, in the page -->
+    <div class="loc-empty" x-show="!fss.length">
+      <div class="fs-1 mb-2" aria-hidden="true">&#128190;</div>
+      <div class="mb-3">No drives</div>
+      <button type="button" class="btn btn-primary" id="firstDrive" x-show="can('create_drive')"
+              @click="newDrive()">New drive</button>
+      <div class="mt-2" x-show="can('import_drive')">
+        <label class="btn btn-link btn-sm mb-0">
+          Import a drive
+          <input type="file" hidden accept=".sqlite,.fs,.aloe,application/octet-stream"
+                 @change="importFs($event)">
+        </label>
+      </div>
+      <div class="small mt-2" id="noCreate" x-show="!can('create_drive')"
+           x-text="policy?.create_drive?.who === 'admins' ? 'Drive creation: admins only' : 'Drive creation: off'"></div>
+    </div>
+    <div class="text-center">
+      <button type="button" class="btn btn-sm btn-outline-secondary mt-3 only-phone"
+              data-lte-toggle="sidebar" aria-controls="rail">Show drives and volumes</button>
+    </div>
+  </section>
+
+  <!-- inside a drive: its volumes -->
+  <section id="volumesPane" x-show="page === 'files' && scope === 'drive' && apiOk" x-cloak
+           aria-label="Volumes">
+    <template x-if="scope === 'drive'">
+      <div>
+        <div x-show="curDrive?.volumes.length">
+          <div class="exp-label">Volumes</div>
+          <div class="exp-folders">
+            <template x-for="v in (curDrive?.volumes || [])" :key="v.id">
+              <div class="exp-folder">
+                <button type="button" class="exp-folder-open" @click="openVol(v)" :disabled="v._busy">
+                  <span aria-hidden="true" x-text="v.encrypted ? '🔒' : '📁'"></span>
+                  <span class="exp-name" x-text="v.name"></span>
+                </button>
+              </div>
+            </template>
+          </div>
+        </div>
+        <div class="loc-empty" x-show="curDrive && !curDrive.volumes.length">
+          <div class="fs-1 mb-2" aria-hidden="true">&#128193;</div>
+          <div class="mb-3">No volumes</div>
+          <button type="button" class="btn btn-primary" @click="addVolume(curDrive)">Add a volume</button>
+        </div>
+      </div>
+    </template>
+    <div class="text-center">
+      <button type="button" class="btn btn-sm btn-outline-secondary mt-3 only-phone"
+              data-lte-toggle="sidebar" aria-controls="rail">Show drives and volumes</button>
+    </div>
+  </section>
 
   <!-- an encrypted volume this browser has not attached: the PIN is asked
        for where the files will be -->
@@ -569,34 +864,9 @@
   <!-- the explorer -->
   <section id="explorer" x-show="page === 'files' && expReady" x-cloak aria-label="Files">
 
-    <!-- where you are, and how you are looking at it -->
-    <div class="exp-bar">
-      <nav aria-label="breadcrumb" class="me-auto">
-        <ol class="breadcrumb mb-0">
-          <template x-for="(c, i) in expCrumbs()" :key="i">
-            <li class="breadcrumb-item">
-              <a href="#" @click.prevent="navTo(c.path)" x-text="c.name"></a>
-            </li>
-          </template>
-        </ol>
-      </nav>
-      <span class="text-muted text-nowrap" style="font-size:.78rem;" x-text="expSummary()"></span>
-      <div class="btn-group btn-group-sm" role="group" aria-label="View">
-        <template x-for="m in ['list', 'grid']" :key="m">
-          <button type="button" class="btn btn-outline-secondary text-capitalize"
-                  :class="expView === m ? 'active' : ''" :aria-pressed="expView === m"
-                  @click="setView(m)" x-text="m"></button>
-        </template>
-      </div>
-      <button class="btn btn-sm btn-outline-secondary" @click="loadFiles()"
-              :disabled="expBusy" aria-label="Reload this folder" title="Reload">
-        <span :class="expBusy ? 'spin' : ''">&#8635;</span>
-      </button>
-    </div>
-
     <!-- something selected: what can be done to all of it at once. It sits
-         under the breadcrumb rather than replacing it, so selecting one
-         entry for its details does not take the way out of the folder. -->
+         under the breadcrumb (#locBar) rather than replacing it, so selecting
+         one entry for its details does not take the way out of the folder. -->
     <div class="sel-bar" x-show="expSel.length" x-cloak role="toolbar" aria-label="Selection">
       <button type="button" class="btn-close btn-sm" @click="expSel = []"
               aria-label="Clear selection"></button>
@@ -610,7 +880,37 @@
 
     <div x-show="expErr" x-cloak class="alert alert-danger py-1 px-2 small" x-text="expErr"></div>
 
-    <!-- The listing is an AdminLTE card. -->
+    <!-- Folders: a bar of tiles above the files, the same in both views.
+         The name goes into the folder; a click beside it selects. -->
+    <div x-show="expDirs().length" x-cloak>
+      <div class="exp-label">Folders</div>
+      <div class="exp-folders" id="expFolders">
+        <template x-for="e in expDirs()" :key="e.name">
+          <div class="exp-folder" :class="isSel(e) ? 'selected' : ''" :title="e.name"
+               @click="rowClick($event, e)" @dblclick="expOpen(e)">
+            <a href="#" class="exp-folder-open"
+               @click.prevent="navTo(expJoin(e.name))"><span aria-hidden="true">&#128193;</span> <span class="exp-name" x-text="e.name"></span></a>
+            <div class="dropdown">
+              <button class="rail-menu" data-bs-toggle="dropdown"
+                      :aria-label="'Actions for ' + e.name">&#8942;</button>
+              <ul class="dropdown-menu dropdown-menu-end" style="font-size:.85rem;">
+                <li><a class="dropdown-item" href="#" @click.prevent="pinToggle(e)"
+                       x-text="isPinned(expJoin(e.name)) ? 'Unpin' : 'Pin'"></a></li>
+                <li><a class="dropdown-item" href="#" @click.prevent="expRename(e)">Rename…</a></li>
+                <li><a class="dropdown-item" href="#" @click.prevent="expMove(e)">Move…</a></li>
+                <li><a class="dropdown-item" href="#" @click.prevent="expCopy(e)">Copy…</a></li>
+                <li><hr class="dropdown-divider"></li>
+                <li><a class="dropdown-item text-danger" href="#"
+                       @click.prevent="expDelete(e)">Delete</a></li>
+              </ul>
+            </div>
+          </div>
+        </template>
+      </div>
+      <div class="exp-label">Files</div>
+    </div>
+
+    <!-- The files are an AdminLTE card: a table, or tiles. -->
     <div class="card exp-card"><div class="card-body p-0">
     <!-- list view. x-if, not x-show, for both views: a hidden grid would
          still fetch every thumbnail. -->
@@ -635,7 +935,7 @@
         </tr>
       </thead>
       <tbody>
-        <template x-for="e in expRows()" :key="e.name">
+        <template x-for="e in expFiles()" :key="e.name">
           <!-- A click on the row itself selects just that entry (which opens
                its details); links, buttons and the checkbox keep their own
                meaning, so the name still opens and the box still adds. -->
@@ -645,8 +945,6 @@
                      :checked="isSel(e)" @change="selToggle(e)">
             </td>
             <td>
-              <a x-show="e.type === 'dir'" href="#" class="text-decoration-none"
-                 @click.prevent="navTo(expJoin(e.name))">&#128193; <span class="exp-name" x-text="e.name"></span></a>
               <a x-show="e.type === 'file' && canPreview(e.name)" href="#"
                  class="text-decoration-none text-body"
                  @click.prevent="expPreview(e)">&#128196; <span class="exp-name" x-text="e.name"></span></a>
@@ -681,6 +979,8 @@
                   <template x-if="e.type === 'file'">
                     <li><a class="dropdown-item" href="#" @click.prevent="expDownload(e)">Download</a></li>
                   </template>
+                  <li><a class="dropdown-item" href="#" @click.prevent="pinToggle(e)"
+                         x-text="isPinned(expJoin(e.name)) ? 'Unpin' : 'Pin'"></a></li>
                   <li><a class="dropdown-item" href="#" @click.prevent="expRename(e)">Rename…</a></li>
                   <li><a class="dropdown-item" href="#" @click.prevent="expMove(e)">Move…</a></li>
                   <li><a class="dropdown-item" href="#" @click.prevent="expCopy(e)">Copy…</a></li>
@@ -692,20 +992,19 @@
             </td>
           </tr>
         </template>
-        <tr x-show="!expRows().length && !expBusy">
-          <td colspan="5" class="text-muted text-center py-4"
-              x-text="expQuery ? 'No matches for “' + expQuery + '”' : 'Empty folder'"></td>
+        <tr x-show="!expFiles().length && !expBusy">
+          <td colspan="5" class="text-muted text-center py-4" x-text="expNone()"></td>
         </tr>
       </tbody>
     </table>
     </template>
 
-    <!-- grid view: the same entries and the same selection, as tiles. A
+    <!-- grid view: the same files and the same selection, as tiles. A
          double click opens, because a single click has to mean "select". -->
     <template x-if="expView === 'grid'">
     <div>
       <div class="exp-grid">
-        <template x-for="e in expRows()" :key="e.name">
+        <template x-for="e in expFiles()" :key="e.name">
           <div class="exp-tile" :class="isSel(e) ? 'selected' : ''" :title="e.name"
                @click="rowClick($event, e)" @dblclick="expOpen(e)">
             <input type="checkbox" class="form-check-input" :aria-label="'Select ' + e.name"
@@ -715,7 +1014,7 @@
                 <img :src="thumbUrl(e)" alt="" loading="lazy">
               </template>
               <template x-if="!thumbUrl(e)">
-                <span aria-hidden="true" x-text="e.type === 'dir' ? '📁' : '📄'"></span>
+                <span aria-hidden="true">&#128196;</span>
               </template>
             </div>
             <div class="exp-name text-truncate" x-text="e.name"></div>
@@ -723,8 +1022,8 @@
           </div>
         </template>
       </div>
-      <div x-show="!expRows().length && !expBusy" class="text-muted text-center py-4"
-           x-text="expQuery ? 'No matches for “' + expQuery + '”' : 'Empty folder'"></div>
+      <div x-show="!expFiles().length && !expBusy" class="text-muted text-center py-4"
+           x-text="expNone()"></div>
     </div>
     </template>
     </div></div><!-- /.exp-card -->
@@ -884,7 +1183,7 @@
         <dt>Modified</dt>
         <dd x-text="fmtTimeFull(expDetail.mtime)"></dd>
         <dt>Location</dt>
-        <dd x-text="expJoin(expDetail.name)"></dd>
+        <dd x-text="expDetail ? expJoin(expDetail.name) : ''"></dd>
       </dl>
       <div class="d-grid gap-2">
         <button class="btn btn-sm btn-primary" @click="expOpen(expDetail)"
@@ -893,6 +1192,8 @@
                 x-show="expDetail.type === 'file' && canEdit(expDetail.name)">Edit</button>
         <button class="btn btn-sm btn-outline-secondary" @click="expDownload(expDetail)"
                 x-show="expDetail.type === 'file'">Download</button>
+        <button class="btn btn-sm btn-outline-secondary" @click="pinToggle(expDetail)"
+                x-text="expDetail && isPinned(expJoin(expDetail.name)) ? 'Unpin' : 'Pin'"></button>
         <button class="btn btn-sm btn-outline-secondary" @click="expRename(expDetail)">Rename…</button>
         <button class="btn btn-sm btn-outline-secondary" @click="expMove(expDetail)">Move…</button>
         <button class="btn btn-sm btn-outline-secondary" @click="expCopy(expDetail)">Copy…</button>
@@ -911,14 +1212,15 @@
   <div class="modal-dialog modal-sm">
     <div class="modal-content">
       <div class="modal-header py-2">
-        <h6 class="modal-title" id="createModalLabel">Create volume</h6>
+        <h6 class="modal-title" id="createModalLabel">New volume</h6>
         <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
         <div class="mb-3">
-          <label class="form-label small">Name</label>
-          <input type="text" class="form-control form-control-sm" x-model="newName"
-                 placeholder="my-volume" @keydown.enter="doCreate()">
+          <label class="form-label small" for="newName">Name</label>
+          <input type="text" class="form-control form-control-sm" id="newName" x-model="newName" autofocus
+                 autocapitalize="off" autocomplete="off" spellcheck="false"
+                 @keydown.enter="doCreate()">
         </div>
         <div class="mb-3 form-check">
           <input type="checkbox" class="form-check-input" id="encCheck" x-model="newEnc">
@@ -927,10 +1229,10 @@
         <div x-show="newEnc" class="mb-3">
           <label class="form-label small">PIN</label>
           <input type="password" class="form-control form-control-sm mb-2" x-model="newPin"
-                 placeholder="passphrase" @keydown.enter="doCreate()">
+                 autocomplete="new-password" @keydown.enter="doCreate()">
           <label class="form-label small">Confirm PIN</label>
           <input type="password" class="form-control form-control-sm" x-model="newPin2"
-                 placeholder="repeat passphrase" @keydown.enter="doCreate()">
+                 autocomplete="new-password" @keydown.enter="doCreate()">
           <div class="form-text text-danger" style="font-size:.72rem;">
             No recovery without the PIN.
           </div>
@@ -950,17 +1252,13 @@
             place, such as databases.
           </div>
         </div>
-        <!-- Always offered once a drive exists: several volumes in one
-             drive is an ordinary thing to want, not an advanced one. -->
-        <div x-show="fss.length" class="mb-3">
+        <!-- The drive the volume goes into. A drive is made by "New
+             drive", so only the ones there are are offered. -->
+        <div x-show="fss.length > 1" class="mb-3">
           <label class="form-label small" for="newDrive">Drive</label>
           <select class="form-select form-select-sm" id="newDrive" x-model="newFsId">
-            <!-- x-if, not x-show: a hidden <option> is still offered on iOS -->
-            <template x-if="can('create_drive')">
-              <option value="">A new drive</option>
-            </template>
             <template x-for="f in fss" :key="f.id">
-              <option :value="f.id" x-text="f.display_name"></option>
+              <option :value="f.id" x-text="f.display_name" :selected="f.id === newFsId"></option>
             </template>
           </select>
         </div>
@@ -971,6 +1269,139 @@
                 @click="createErr=''">Cancel</button>
         <button type="button" class="btn btn-sm btn-primary" @click="doCreate()" :disabled="creating">
           <span x-text="creating ? 'Creating…' : 'Create & open'"></span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- New drive: the drive's name, and the volumes it starts with as a table.
+     A row's name is edited in place; the lock column makes it encrypted and
+     opens its PIN under it. Without a row there is nothing to create. -->
+<div class="modal fade" id="driveModal" tabindex="-1" aria-labelledby="driveModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-sm">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title" id="driveModalLabel">New drive</h6>
+        <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="mb-3">
+          <label class="form-label small" for="ndName">Drive name</label>
+          <input type="text" class="form-control form-control-sm" id="ndName" x-model="ndName" autofocus
+                 autocapitalize="off" autocomplete="off" spellcheck="false"
+                 @keydown.enter="ndCreate()">
+        </div>
+        <div class="info-head" style="border-top:0;padding-top:0;">Volumes</div>
+        <table class="vt" id="ndVolumes">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col" class="vt-enc" tabindex="0" data-bs-toggle="tooltip"
+                  x-init="new bootstrap.Tooltip($el)" title="Encrypted"
+                  aria-label="Encrypted">&#128274;</th>
+              <th scope="col" class="vt-del"><span class="visually-hidden">Remove</span></th>
+            </tr>
+          </thead>
+          <!-- a volume is a row, and a second one for its PIN while it is
+               encrypted: a tbody each, so the pair stays together -->
+          <template x-for="row in ndVols" :key="row.key">
+            <tbody>
+              <tr>
+                <td><input type="text" class="vt-name" x-model="row.name"
+                           :aria-label="'Volume name'"
+                           autocapitalize="off" autocomplete="off" spellcheck="false"
+                           @keydown.enter="ndCreate()"></td>
+                <td class="vt-enc"><input type="checkbox" class="form-check-input" x-model="row.enc"
+                           :aria-label="'Encrypt ' + (row.name || 'this volume')"></td>
+                <td class="vt-del"><button type="button" class="vt-x" @click="ndRemove(row)"
+                           :aria-label="'Remove ' + (row.name || 'this volume')">&#10005;</button></td>
+              </tr>
+              <tr class="vt-pin" x-show="row.enc">
+                <td colspan="3">
+                  <div class="vt-pins">
+                    <input type="password" class="form-control form-control-sm" x-model="row.pin"
+                           placeholder="PIN" aria-label="PIN" autocomplete="new-password">
+                    <input type="password" class="form-control form-control-sm" x-model="row.pin2"
+                           placeholder="Confirm PIN" aria-label="Confirm PIN"
+                           autocomplete="new-password" @keydown.enter="ndCreate()">
+                  </div>
+                  <div class="form-text text-danger" style="font-size:.72rem;">No recovery without the PIN.</div>
+                </td>
+              </tr>
+            </tbody>
+          </template>
+          <tbody>
+            <tr x-show="!ndVols.length">
+              <td colspan="3" class="text-muted text-center">No volumes</td>
+            </tr>
+            <tr>
+              <td colspan="3"><button type="button" class="vt-add" @click="ndAdd()">+ Add a volume</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <!-- Offered when the host's range holds more than one size. Every
+             volume made here gets it; each one's Info card shows it. -->
+        <div x-show="chunkSizes.length > 1" class="mt-3">
+          <button type="button" class="adv-head" @click="ndAdv = !ndAdv"
+                  :aria-expanded="ndAdv ? 'true' : 'false'" aria-controls="ndAdvanced">
+            <span aria-hidden="true" x-text="ndAdv ? '▾' : '▸'"></span> Advanced</button>
+          <div id="ndAdvanced" x-show="ndAdv" class="ps-3 pt-2">
+            <label class="form-label small" for="ndChunk">Chunk size</label>
+            <select class="form-select form-select-sm" id="ndChunk" x-model.number="ndChunk">
+              <template x-for="s in chunkSizes" :key="s">
+                <option :value="s" :selected="s === ndChunk"
+                        x-text="fmtBytes(s) + (s === chunkDefault ? ' (default)' : '')"></option>
+              </template>
+            </select>
+            <div class="form-text" style="font-size:.72rem;">Cannot be changed later.</div>
+          </div>
+        </div>
+        <div x-show="ndErr" class="alert alert-danger py-1 px-2 small mt-3 mb-0" x-text="ndErr"></div>
+      </div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal"
+                @click="ndErr=''">Cancel</button>
+        <button type="button" class="btn btn-sm btn-primary" id="ndCreate" @click="ndCreate()"
+                :disabled="ndBusy || !ndVols.length">
+          <span x-text="ndBusy ? 'Creating…' : 'Create drive'"></span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Mount a drive: where it goes on the host, and what the host said at its
+     start that bears on a mount. -->
+<div class="modal fade" id="driveMountModal" tabindex="-1" aria-labelledby="driveMountLabel" aria-hidden="true">
+  <div class="modal-dialog modal-sm">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title" id="driveMountLabel">Mount <span x-text="dmTarget?.display_name"></span></h6>
+        <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="mb-3">
+          <label class="form-label small" for="dmName">Mount name <span class="text-muted fw-normal">(optional)</span></label>
+          <input type="text" class="form-control form-control-sm" id="dmName" x-model="dmName" autofocus
+                 autocapitalize="off" autocomplete="off" spellcheck="false"
+                 @keydown.enter="dmMount()">
+          <div class="form-text" style="font-size:.72rem;">
+            /mnt/aloelite/<strong>name</strong>
+          </div>
+        </div>
+        <template x-for="n in mountNotes" :key="n.label">
+          <div class="alert alert-warning py-1 px-2 mount-note mb-2">
+            <strong x-text="n.label"></strong><span x-show="n.value">: <span x-text="n.value"></span></span>
+            <div x-show="n.hint" style="font-size:.72rem;" x-text="n.hint"></div>
+          </div>
+        </template>
+        <div x-show="dmErr" class="alert alert-danger py-1 px-2 small mb-0" x-text="dmErr"></div>
+      </div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-sm btn-primary" @click="dmMount()" :disabled="dmBusy">
+          <span x-text="dmBusy ? 'Mounting…' : 'Mount'"></span>
         </button>
       </div>
     </div>
@@ -993,8 +1424,7 @@
         </div>
         <div x-show="!driveMount(mountTarget)" class="mb-3">
           <label class="form-label small">Mount name <span class="text-muted fw-normal">(optional)</span></label>
-          <input type="text" class="form-control form-control-sm" x-model="mountPath"
-                placeholder="volume ID">
+          <input type="text" class="form-control form-control-sm" x-model="mountPath">
           <div class="form-text" style="font-size:.72rem;">
             /mnt/aloelite/<strong>name</strong>
           </div>
@@ -1004,6 +1434,12 @@
           <input type="password" class="form-control form-control-sm" x-model="mountPin"
                  @keydown.enter="doMount()" :autofocus="mountTarget?.encrypted">
         </div>
+        <template x-for="n in mountNotes" :key="n.label">
+          <div class="alert alert-warning py-1 px-2 mount-note mb-2">
+            <strong x-text="n.label"></strong><span x-show="n.value">: <span x-text="n.value"></span></span>
+            <div x-show="n.hint" style="font-size:.72rem;" x-text="n.hint"></div>
+          </div>
+        </template>
         <div x-show="mountErr" class="alert alert-danger py-1 px-2 small" x-text="mountErr"></div>
       </div>
       <div class="modal-footer py-2">
@@ -1072,8 +1508,8 @@
         <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body small">
-        <strong x-text="delTarget?.name"></strong> will be permanently removed. If it is
-        the last volume in its drive, the drive's file is deleted too. This cannot be undone.
+        <strong x-text="delTarget?.name"></strong>, with its files. Its drive stays.
+        Cannot be undone.
       </div>
       <div class="modal-footer py-2">
         <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Cancel</button>

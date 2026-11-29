@@ -63,7 +63,42 @@
 schema: 1
 repo: Aloecraft-org/aloelite
 
-planned: []
+planned:
+  - title: "Drive manager: drives first"
+    summary: |
+      Merged after 0.5.0 and not in a release yet. These move into the next
+      version's entry when it is opened.
+
+      - **A drive is created as a drive.** "New drive" asks for the drive's
+        name and a table of the volumes it starts with, one named `main`
+        unless it is changed; chunk size is under "Advanced". `POST
+        /filesystems` creates the drive and its volumes together, all or
+        none. "New volume" adds to a drive that exists and no longer makes
+        one in the page. `POST /volumes` without `fs_id` still does.
+      - **Deleting a drive's last volume leaves the drive**, empty. `DELETE
+        /volumes/<id>` used to remove the drive's file with its last volume.
+        A drive is deleted by "Delete the drive" in its menu (`DELETE
+        /filesystems/<id>`), with every volume in it.
+      - **The page is in one place: every drive, one drive, or one volume.**
+        The breadcrumb reads Drives, the drive, the volume, then the
+        folders, and the drive and the volume each open a menu of the
+        others beside them. The tree shows what is inside that place: all
+        drives with their volumes, one drive's volumes, or one volume's
+        top-level folders. A drive has an address, `#/d/<id>`.
+      - **A folder's folders are a bar above its files**, the same in the
+        list and the grid.
+      - **Pinned and Recent** at the top of the rail, each folding: files
+        and folders a person pinned, and files they previewed, opened to
+        edit or saved (`GET /shortcuts` and the routes under it). Each
+        user has their own; entries of an encrypted volume a client has not
+        attached are not sent; they follow a move and a delete made
+        through the files routes.
+      - **A fresh install no longer opens on a warning.** What the host
+        said about FUSE at its start (`allow_other permitted`) is a note in
+        the two Mount dialogs. "Mount the drive" opens a dialog that takes
+        the mount's name.
+      - **No example values in fields.** The name fields are empty, and a
+        placeholder is drawn lighter than typed text.
 
 releases:
   - version: "0.5.0"
