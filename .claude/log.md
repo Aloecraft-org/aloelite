@@ -817,3 +817,9 @@ events pages; nothing overflowed and nothing needed changing.
 
 Checked: all six browser checks after the card change, test_ui_spec and
 test_web_files, technoproj-changelog check.
+
+Added 00:50 UTC, at the owner's comment on phone-explorer.png ("border
+radius is conflicting"): a table's cells painted a square white
+background over the card's rounded corners. Tables in a card now have a
+transparent background, and their corner cells take the card's inner
+radius. Checked: browser_check and ui_check, and a retake.

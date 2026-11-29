@@ -140,6 +140,14 @@
     .card .table > :not(caption) > * > :first-child { padding-left: .75rem; }
     .card .table > :not(caption) > * > :last-child { padding-right: .75rem; }
     .card .table > :last-child > tr:last-child > * { border-bottom: 0; }
+    /* A table's cells paint their own square background, which covered the
+       card's rounded corners. The table lets the card's white through, and
+       its corner cells take the card's radius for a hover or a selection. */
+    .card .table { --bs-table-bg: transparent; }
+    .card .table > :first-child > tr:first-child > :first-child { border-top-left-radius: var(--bs-card-inner-border-radius); }
+    .card .table > :first-child > tr:first-child > :last-child { border-top-right-radius: var(--bs-card-inner-border-radius); }
+    .card .table > :last-child > tr:last-child > :first-child { border-bottom-left-radius: var(--bs-card-inner-border-radius); }
+    .card .table > :last-child > tr:last-child > :last-child { border-bottom-right-radius: var(--bs-card-inner-border-radius); }
     .exp-card .exp-grid { padding: .75rem; }
     #signInPane { padding: 0 1rem; }
     /* a page that is not the explorer: users, events */
