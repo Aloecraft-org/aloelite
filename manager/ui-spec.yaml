@@ -20,6 +20,7 @@ meta:
   interface: manager_web_ui
   version: 1
   name: Drive Manager
+  shown_as: Aloelite
   title: Aloelite Drive Manager
   served_at: /
   talks_to: manager/api-spec.yaml
@@ -56,6 +57,13 @@ rules:
     or a field, a bare value for a property, a word or two for a choice. A
     hint is one line at most, and says what the labels cannot. Nothing is
     explained in a sentence that a label already says.
+  naming: >
+    The page calls itself by the product's name (meta.shown_as): beside the
+    logo, as its header's label and on the sign-in pane. "Drive Manager"
+    (meta.name) is this program among aloelite's parts, and is shown only
+    where a text tells it from the others: the tab's title, and the Events
+    page, which lists what was done through it and not through FUSE,
+    WebDAV or S3.
 
 # ----------------------------------------------------------------------------
 # Words. The page uses these and only these for the things they name.
