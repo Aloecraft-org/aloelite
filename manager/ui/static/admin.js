@@ -41,9 +41,9 @@ function app() {
     _S3_NOT_SERVED: {
       reserved: 'Name reserved by the drive manager',
       shadowed: 'Name taken by an earlier volume',
-      scope: "Outside the access key's buckets",
+      scope: 'Outside the access key scope',
       host_mount: 'Mounted on the host',
-      locked: 'Locked',
+      locked: 'Encrypted, not attached',
     },
 
     mountTarget: null,

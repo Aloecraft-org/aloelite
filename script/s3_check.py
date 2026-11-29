@@ -157,7 +157,7 @@ with sync_playwright() as pw:
     # an encrypted volume this browser has not attached: the frontend has no PIN
     card = open_info(page, ENCRYPTED)
     row = rows(card)
-    check("a locked volume is not served, and the card says why: %r" % row.get("Status"), row.get("Status") == "Not served: Locked")
+    check("an encrypted volume nobody attached is not served, and the card says why: %r" % row.get("Status"), row.get("Status") == "Not served: Encrypted, not attached")
     try:
         s3.list_objects(Bucket=ENCRYPTED)
         refused = ""

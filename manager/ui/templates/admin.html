@@ -415,6 +415,13 @@
                   tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom"
                   x-init="new bootstrap.Tooltip($el)"
                   title="Attached by another browser or device">in use <span aria-hidden="true">&#9432;</span></span>
+            <!-- Nobody attached it through this drive manager, and another
+                 program holds a mount on it: a FUSE daemon run beside the
+                 drive manager, say. The lists count those (other_mounts). -->
+            <span x-show="!v.mounted && v.other_mounts > 0" class="badge bg-secondary rail-inuse rail-other"
+                  tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom"
+                  x-init="new bootstrap.Tooltip($el)"
+                  title="In use by another program">in use <span aria-hidden="true">&#9432;</span></span>
             <span x-show="v.auto_mount" class="badge bg-info text-dark">auto</span>
             <div class="dropdown">
               <button class="rail-menu" data-bs-toggle="dropdown"

@@ -67,7 +67,13 @@ from .config import Config, chunk_size_range, human_size
 from .config import check as check_config
 from .config import load as load_config
 from .engine import limits
-from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
+from .engine.direct import (
+    FRONTEND_DIRECT,
+    FRONTEND_FUSE,
+    DirectSessionRegistry,
+    drop_unwritten,
+    mounts_of_others,
+)
 from .engine.store import (
     FilesystemRecord,
     VolumeRecord,
@@ -830,7 +836,19 @@ def create_app(
         except (merr.NotMounted, merr.NotAuthorized):
             return False
 
-    def _volume_item(rec: VolumeRecord) -> dict:
+    def _others(fsr: FilesystemRecord | None) -> dict[str, int]:
+        """volume name -> the valid engine mounts in a drive that this drive
+        manager's sessions do not hold (direct.mounts_of_others): a FUSE
+        daemon it did not start, another program. One look per drive."""
+        if fsr is None:
+            return {}
+        return mounts_of_others(fsr.sqlite_path, registry.mount_ids())
+
+    def _volume_item(rec: VolumeRecord, others: dict[str, int] | None = None) -> dict:
+        """A volume as the lists give it. `others` is its drive's _others,
+        for a caller that lists several volumes of one drive."""
+        if others is None:
+            others = _others(store.get_fs(rec.fs_id))
         item = {
             "id": rec.id,
             "name": rec.name,
@@ -839,6 +857,11 @@ def create_app(
             "mounted": rec.mounted,
             "frontend": rec.frontend,
             "attached": _attached(rec),
+            # mounts somebody else holds. A volume this drive manager mounted
+            # on the host has its own mount child's, which is not one.
+            "other_mounts": 0
+            if rec.mounted and rec.frontend == FRONTEND_FUSE
+            else others.get(rec.name, 0),
         }
         if rec.mounted:
             item["mountpoint"] = rec.mountpoint
@@ -852,7 +875,10 @@ def create_app(
 
     @app.get("/volumes")
     def list_volumes():
-        return jsonify([_volume_item(rec) for rec in store.list()]), 200
+        others = {fsr.id: _others(fsr) for fsr in store.list_fs()}
+        return jsonify(
+            [_volume_item(rec, others.get(rec.fs_id, {})) for rec in store.list()]
+        ), 200
 
     # -- POST /volumes/<id>/mount ------------------------------------------
     @app.post("/volumes/<vid>/mount")
@@ -1790,6 +1816,7 @@ def create_app(
     def list_filesystems():
         out = []
         for fsr in store.list_fs():
+            others = _others(fsr)
             out.append(
                 {
                     "id": fsr.id,
@@ -1802,7 +1829,9 @@ def create_app(
                     "mount": _drive_mount(fsr),
                     # {setting, on}, or null: the host does not serve WebDAV
                     "webdav": _drive_webdav(fsr),
-                    "volumes": [_volume_item(v) for v in store.volumes_of(fsr.id)],
+                    "volumes": [
+                        _volume_item(v, others) for v in store.volumes_of(fsr.id)
+                    ],
                 }
             )
         return jsonify(out), 200

@@ -143,6 +143,10 @@ def test_every_badge_is_on_the_page():
     for state, entry in _SPEC["volume_states"].items():
         if entry["badge"]:
             assert entry["badge"] in shown, f"{state}: badge text not on the page"
+    # the same badge for a volume another program holds, with its own tooltip
+    other = _SPEC["volume_states"]["in_use"]["other_program"]["tooltip"]
+    badge = re.search(r'<span x-show="!v\.mounted && v\.other_mounts > 0"[^>]*>', _TEMPLATE)
+    assert badge and f'title="{other}"' in badge.group(0)
 
 
 def test_a_drive_is_mounted_and_unmounted_from_its_menu():
