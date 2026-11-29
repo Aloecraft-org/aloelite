@@ -205,6 +205,110 @@ def test_repeated_failures_pause_that_username(app):
     )
 
 
+def _lockout_users(attempts, seconds) -> Users:
+    return Users(
+        open_state(":memory:"),
+        admin=(_ADMIN[0], hash_password(_ADMIN[1])),
+        lockout=lambda: (attempts, seconds),
+    )
+
+
+def test_lockout_attempts_of_minus_one_never_pauses():
+    users = _lockout_users(musers.FOREVER, 60)
+    for _ in range(50):
+        with pytest.raises(musers.BadCredentials):
+            users.sign_in(_ADMIN[0], "wrong")
+    assert users.sign_in(_ADMIN[0], _ADMIN[1])[1].name == _ADMIN[0]
+
+
+def test_lockout_attempts_and_seconds_are_the_hosts():
+    users = _lockout_users(2, 600)
+    with pytest.raises(musers.BadCredentials):
+        users.sign_in(_ADMIN[0], "wrong")
+    with pytest.raises(musers.BadCredentials) as e:
+        users.sign_in(_ADMIN[0], "wrong")
+    assert e.value.paused == _ADMIN[0]
+    with pytest.raises(musers.Throttled) as t:
+        users.sign_in(_ADMIN[0], _ADMIN[1])
+    assert 590 < t.value.retry_after <= 601
+
+
+def test_lockout_seconds_of_minus_one_pauses_until_a_new_password():
+    users = _lockout_users(1, musers.FOREVER)
+    users.add("alice", "a good password")
+    with pytest.raises(musers.BadCredentials):
+        users.sign_in("alice", "wrong")
+    with pytest.raises(musers.Throttled) as t:
+        users.sign_in("alice", "a good password")
+    assert t.value.retry_after is None
+    users.set_password("alice", "another good one")
+    assert users.sign_in("alice", "another good one")[1].name == "alice"
+
+
+def test_a_pause_with_no_end_has_no_retry_after(tmp_path):
+    store = JsonVolumeStore(str(tmp_path / "store.json"))
+    app = create_app(
+        store,
+        supervisor=None,
+        aloelite_root=str(tmp_path),
+        config=_config(**{"signin.lockout_attempts": 1, "signin.lockout_seconds": -1}),
+    )
+    try:
+        c = app.test_client()
+        body = {"username": "root", "password": "x"}
+        assert c.post("/session", json=body, headers=_H).status_code == 401
+        body["password"] = _ADMIN[1]
+        r = c.post("/session", json=body, headers=_H)
+        assert r.status_code == 429
+        assert "Retry-After" not in r.headers
+    finally:
+        store.close()
+
+
+def test_lockout_settings_refuse_what_means_nothing():
+    for name, bad in (
+        ("signin.lockout_attempts", 0),
+        ("signin.lockout_attempts", -2),
+        ("signin.lockout_seconds", -2),
+    ):
+        with pytest.raises(ConfigError, match=name):
+            mconfig.check(Config({name: bad}))
+    mconfig.check(Config({"signin.lockout_attempts": -1, "signin.lockout_seconds": 0}))
+    cfg = mconfig.load(None, environ={"ALOELITE_SIGNIN_LOCKOUT_ATTEMPTS": "-1"})
+    assert cfg.get("signin.lockout_attempts") == -1
+
+
+def test_basic_pairs_are_remembered_until_the_password_changes(monkeypatch):
+    users = _lockout_users(5, 60)
+    users.add("alice", "a good password")
+    assert users.check_basic("alice", "a good password").name == "alice"
+    calls = []
+    real = musers.verify_password
+    monkeypatch.setattr(
+        musers, "verify_password", lambda *a: calls.append(a) or real(*a)
+    )
+    users.check_basic("alice", "a good password")
+    assert calls == []  # remembered: no scrypt
+    monkeypatch.setattr(musers, "verify_password", real)
+    users.set_password("alice", "another good one")
+    with pytest.raises(musers.BadCredentials):
+        users.check_basic("alice", "a good password")
+    assert users.check_basic("alice", "another good one").name == "alice"
+    users.remove("alice")
+    with pytest.raises(musers.BadCredentials):
+        users.check_basic("alice", "another good one")
+
+
+def test_basic_failures_do_not_pause_the_page():
+    users = _lockout_users(2, 600)
+    for _ in range(2):
+        with pytest.raises(musers.BadCredentials):
+            users.check_basic(_ADMIN[0], "wrong")
+    with pytest.raises(musers.Throttled):
+        users.check_basic(_ADMIN[0], _ADMIN[1])
+    assert users.sign_in(_ADMIN[0], _ADMIN[1])[1].name == _ADMIN[0]
+
+
 def test_an_expired_session_is_refused(app):
     c = _sign_in(app)
     app.config["STATE"].run("UPDATE session SET expires_at = 1")

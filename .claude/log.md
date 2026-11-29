@@ -1431,6 +1431,31 @@ Next: the owner merges technoproj #28 and cuts a technoproj release; then
 one pull request here bumps the pin, places the new shared rules, turns
 on `fragments` and starts `.claude/log/`.
 
+## 2026-11-29 WebDAV sign-in and lockout settings
+
+Plan: thread "Plan access control and OIDC". Investigation first (issues
+#46 engine key slots, #47 drive manager access control, both titled
+"[Draft until 0.5.0]" at the owner's ask). It found that `/dav` served an
+unencrypted volume with no credential while sign-in was on. The owner
+said yes to the fix, with the lockout as two settings (attempts, delay;
+-1 infinite). One branch from `dev`, one PR into `dev`; keep the
+`manager/dav.py` edit small, since the UI thread's WebDAV-in-the-page
+work edits it too.
+
+Done: `signin.lockout_attempts` and `signin.lockout_seconds` (runtime
+settings, -1 = never pause / no end; a new password or a restart ends an
+endless pause). `Users.check_basic` checks a WebDAV Basic pair, counts
+failures apart from the page's, and remembers a correct pair for
+`BASIC_CACHE_SECONDS` (a changed password or a removed user ends that).
+`/dav` on an unencrypted volume needs a user while sign-in is on; the
+encrypted path (PIN) is unchanged. Changelog: 0.5.0 `security`.
+
+Read as: -1 attempts means never pause; -1 seconds means a pause with no
+end. Said in the PR.
+
+Next: a draft issue for the page to show and set the two settings and to
+say what WebDAV asks for.
+
 ## 2026-11-29 a mount without FUSE answers 503 (issue #20)
 
 Plan: the owner agreed in the project thread to fix #20 for 0.5.0. One
