@@ -1798,3 +1798,50 @@ technoproj check, technoproj-changelog check and consistency. No Rust
 file changed and cargo was not run here; CI runs it. No changelog
 bullet: nothing a user can see changed, and 0.5.0 is the newest entry
 and is marked released.
+
+## 2026-11-29 SQLite WAL on a mount: the docs were stale, the Rust daemon untested
+
+Plan: the owner quoted the README ("SQLite in WAL mode can't run on an
+aloelite mount: no shared-writable mmap") and asked for it addressed.
+Find why both daemons lack shared mmap, then fix it properly. Branch
+from dev, pull request into dev.
+
+Found: nothing is missing. Both daemons leave the kernel page cache on
+(no direct_io), so MAP_SHARED and the -shm wal-index work within one
+mount. doc/COMPATIBILITY.md already said so and tests/test_posix_surface.py
+holds it for the Python daemon. The README, FAQ, Getting Started and
+Troubleshooting still carried the pre-era-2 statement (and "hard links
+unsupported", equally stale). The Rust daemon had no test of its own:
+mount.rs listed sqlite and mmap as "not ported".
+
+Measured on real mounts (x86_64 cloud box, 3 writer and 2 reader
+processes, 900 one-row commits, WAL): integrity ok on both daemons, no
+reader saw the count go backwards. Rust daemon 209 commits/s and a
+468 MiB volume file at the default 1M chunk, 745/s and 34 MiB at
+--chunk-size 64K. Python daemon 124/s at 1M. ext4 3,255/s. The Rust CLI
+making an aloelite file on a Rust mount leaves it in WAL (header bytes
+18,19 = 2,2).
+
+Done: the four documents now say WAL works, name the one-mount limit and
+point a database at a small chunk size and retention. mount.rs gains
+shared-mapping and sqlite tests (rollback and WAL, WAL across two
+processes) against the daemon binary in its own process.
+
+Learned: a test that maps a file on the mount (sqlite does, for -shm)
+deadlocks if the daemon runs in the test's own process, which is how
+`Mounted` runs it. Three such tests hung until moved to a spawned
+daemon. That is likely why they were never ported.
+
+Not done, and why:
+- No changelog bullet: 0.5.0 is released and CHANGELOG.yaml has no
+  unreleased entry; opening 0.5.1 is release preparation.
+- Two mounts of one volume still do not share locks or mappings
+  (doc/COMPATIBILITY.md, D-4). A WAL database opened through both is
+  not safe. Not measured here.
+- The default chunk size is still 1M, which is what makes a database on
+  a default volume slow and large. Owner's call (noted on 2026-11-28).
+- Not run on ARM or on a 512 MB box.
+
+Checks: cargo fmt, clippy, cargo test -p aloelite-fuse; pytest
+tests/test_posix_surface.py with pyfuse3; technoproj check,
+technoproj-changelog check and consistency.

@@ -7,9 +7,8 @@
 //! test prints why and returns rather than failing — a real daemon
 //! regression still fails, an un-mountable CI box does not.
 //!
-//! Not ported here (they need external tools or heavier setup, and are held
-//! by the Python suite): the `git push` end-to-end, sqlite-on-mount, and
-//! `mmap MAP_SHARED` cross-process coherence.
+//! Not ported here (it needs external tools, and is held by the Python
+//! suite): the `git push` end-to-end.
 #![cfg(target_os = "linux")]
 
 use std::ffi::CString;
@@ -27,6 +26,10 @@ use aloelite_fuse::daemon::{Mount, Options};
 // ---------------------------------------------------------------------------
 
 static SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// The environment variable that turns `sqlite_wal_second_process_body` from
+/// a no-op into the second process of `sqlite_wal_is_shared_across_processes`.
+const WAL_CHILD_DB: &str = "ALOELITE_FUSE_TEST_WAL_CHILD_DB";
 
 fn scratch(label: &str) -> PathBuf {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -120,6 +123,69 @@ fn is_mounted(mp: &Path) -> bool {
                 .any(|p| p == want)
         })
         .unwrap_or(false)
+}
+
+/// A mount served by the daemon binary in a process of its own. A page fault
+/// on a mapping of a FUSE file holds the faulting process's address-space
+/// lock until the daemon answers; a daemon thread in that same process that
+/// then needs the lock (any allocation that maps memory) never answers. So
+/// whatever maps a file on the mount, sqlite included, cannot share a
+/// process with the daemon, and `Mounted` will not do here.
+struct Daemon {
+    mp: PathBuf,
+    child: std::process::Child,
+    root: PathBuf,
+}
+
+impl Daemon {
+    fn start(label: &str) -> Option<Daemon> {
+        if !Path::new("/dev/fuse").exists() {
+            eprintln!("skip {label}: /dev/fuse not available");
+            return None;
+        }
+        let root = scratch(label);
+        let mp = root.join("mnt");
+        std::fs::create_dir_all(&mp).unwrap();
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_aloelite-fuse"))
+            .arg("-f")
+            .arg(root.join("test.fs"))
+            .args(["-v", "data", "--create"])
+            .arg(&mp)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !is_mounted(&mp) {
+            if child.try_wait().unwrap().is_some() {
+                eprintln!("skip {label}: cannot mount FUSE here");
+                std::fs::remove_dir_all(&root).ok();
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(is_mounted(&mp), "mount did not appear");
+        Some(Daemon { mp, child, root })
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.mp.join(name)
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let unmounted = std::process::Command::new("fusermount3")
+            .arg("-u")
+            .arg(&self.mp)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !unmounted {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        std::fs::remove_dir_all(&self.root).ok();
+    }
 }
 
 /// A raw fd with fadvise/pread/pwrite, so a read proves what the daemon
@@ -664,4 +730,183 @@ fn a_killed_daemons_mount_does_not_block_a_remount() {
         "daemon exit after fusermount3 -u"
     );
     std::fs::remove_dir_all(&root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// shared mappings and sqlite — what a WAL database on a mount stands on
+// ---------------------------------------------------------------------------
+
+/// A `MAP_SHARED` mapping of a whole file, unmapped on drop.
+struct Map {
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl Map {
+    fn of(fd: &Fd, len: usize) -> Map {
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.0,
+                0,
+            )
+        };
+        assert_ne!(
+            ptr,
+            libc::MAP_FAILED,
+            "mmap MAP_SHARED: {}",
+            std::io::Error::last_os_error()
+        );
+        Map {
+            ptr: ptr.cast(),
+            len,
+        }
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+
+    fn sync(&self) {
+        let rc = unsafe { libc::msync(self.ptr.cast(), self.len, libc::MS_SYNC) };
+        assert_eq!(rc, 0, "msync: {}", std::io::Error::last_os_error());
+    }
+}
+
+impl Drop for Map {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.ptr.cast(), self.len) };
+    }
+}
+
+/// Bytes stored through a shared mapping reach the daemon on msync: a read
+/// that bypasses the page cache returns them.
+#[test]
+fn a_shared_mapping_write_reaches_the_daemon() {
+    let Some(m) = Daemon::start("mmap-write") else {
+        return;
+    };
+    let p = m.path("mapped");
+    let f = Fd::open(&p, libc::O_RDWR | libc::O_CREAT);
+    f.write(&[0u8; 4096]);
+    let mut map = Map::of(&f, 4096);
+    map.bytes()[..5].copy_from_slice(b"HELLO");
+    map.sync();
+    drop(map);
+    drop(f);
+    let r = Fd::open(&p, libc::O_RDONLY);
+    assert_eq!(r.read_uncached(0, 5), b"HELLO");
+}
+
+/// Two mappings of one file through separate descriptors are the same
+/// memory: a store through one is read through the other with no msync.
+/// sqlite's `-shm` wal-index is exactly this.
+#[test]
+fn two_shared_mappings_of_a_file_are_one_memory() {
+    let Some(m) = Daemon::start("mmap-shared") else {
+        return;
+    };
+    let p = m.path("mapped");
+    let a = Fd::open(&p, libc::O_RDWR | libc::O_CREAT);
+    a.write(&[0u8; 4096]);
+    let b = Fd::open(&p, libc::O_RDWR);
+    let mut ma = Map::of(&a, 4096);
+    let mut mb = Map::of(&b, 4096);
+    ma.bytes()[100..105].copy_from_slice(b"WORLD");
+    assert_eq!(&mb.bytes()[100..105], b"WORLD");
+}
+
+/// sqlite on a mount in rollback-journal and in WAL mode: the mode is
+/// granted, rows survive a close and reopen, and the file checks clean.
+#[test]
+fn sqlite_runs_in_rollback_and_wal_modes() {
+    let Some(m) = Daemon::start("sqlite-modes") else {
+        return;
+    };
+    for mode in ["delete", "wal"] {
+        let db = m.path(&format!("probe-{mode}.db"));
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let got: String = conn
+            .query_row(&format!("PRAGMA journal_mode={mode}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got, mode);
+        conn.execute_batch("CREATE TABLE t(x)").unwrap();
+        for i in 0..100 {
+            conn.execute("INSERT INTO t VALUES (?1)", [i]).unwrap();
+        }
+        drop(conn);
+
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 100, "{mode}");
+        let check: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(check, "ok", "{mode}");
+    }
+}
+
+/// A second process reads and writes a WAL database the first still holds
+/// open, with the rows still in the `-wal` file. The two coordinate through
+/// the `-shm` mapping and its locks, which is what the daemon has to serve.
+/// The second process is this test binary run again on
+/// `sqlite_wal_second_process_body`.
+#[test]
+fn sqlite_wal_is_shared_across_processes() {
+    let Some(m) = Daemon::start("sqlite-wal-shared") else {
+        return;
+    };
+    let db = m.path("shared.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let got: String = conn
+        .query_row("PRAGMA journal_mode=wal", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(got, "wal");
+    conn.execute_batch("PRAGMA wal_autocheckpoint=0; CREATE TABLE t(x)")
+        .unwrap();
+    for i in 0..50 {
+        conn.execute("INSERT INTO t VALUES (?1)", [i]).unwrap();
+    }
+
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "sqlite_wal_second_process_body", "--nocapture"])
+        .env(WAL_CHILD_DB, &db)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "second process failed:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let rows: i64 = conn
+        .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 51, "the second process's row is visible here");
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+}
+
+/// The second process of `sqlite_wal_is_shared_across_processes`. Run on its
+/// own, without the variable, it has nothing to do.
+#[test]
+fn sqlite_wal_second_process_body() {
+    let Some(db) = std::env::var_os(WAL_CHILD_DB) else {
+        return;
+    };
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.busy_timeout(Duration::from_secs(10)).unwrap();
+    let rows: i64 = conn
+        .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 50, "rows the first process left in the -wal file");
+    conn.execute("INSERT INTO t VALUES (50)", []).unwrap();
 }
