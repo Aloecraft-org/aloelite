@@ -10,21 +10,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 one era is readable by a build of that era, and an era bump is a
 migration rather than a compatible change.
 
-## [0.5.0] - unreleased (prerelease)
+## [0.5.0] - 2026-11-29
 
 `v0.5.0` &middot; schema era `5`
 
-**The Mount API dispatch is a crate of its own.** `aloelite-wasm` held
-the only copy of the table that maps the spec's operation names onto
-`aloelite_core::ops`, and it was typed on `JsValue` from end to end. A
-second frontend would have had to copy it, and two copies of the spec
-surface with nothing holding them together is the one thing this tree
-has consistently refused. The table, the argument coercions and the
-dispatch now live in `aloelite-api`, generic over the value type a
-frontend speaks. The browser is its first implementation, and the
-second is an Extism plug-in: the engine in a WebAssembly sandbox,
-callable from any language with an Extism SDK, with the volume on a
-host path the manifest grants.
+**The Drive Manager is a place to keep drives, not a demo.** It has
+users and sign-in, a host policy for who may create, import and
+download a drive, a size limit per drive, an Info card and an event
+history per volume, and it mounts a drive on the host as one
+directory with each volume in its own process, so one crash or one
+second mount no longer takes the others down. WebDAV is switched per
+drive and per volume, and S3's state is shown where it applies.
+
+**The engine.** Schema era 5 records only the chunks a version
+changes, which makes a database's small writes cheap; `write_ranges`
+lands many byte ranges in one commit; volumes have a retention
+policy, `purge` and `delete_volume`; two processes writing one file
+wait for each other instead of failing. Both engines carry all of it.
+
+**Everywhere else.** The Mount API dispatch is its own crate,
+`aloelite-api`, behind the browser package and a new Extism plug-in.
+`install.sh` and `install.ps1` install the Rust binaries, every
+release ships BUILDINFO.txt and SHA256SUMS.txt with unversioned
+asset names, and every merge to `main` cuts a dev build.
 
 ### Added
 
