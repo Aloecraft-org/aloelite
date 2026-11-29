@@ -568,11 +568,12 @@ def create_app(
         first because the engine refuses a host mount of a volume a session
         still holds (MountConflict: the mount takes no overlap). What can be
         known to fail is asked before that, so that it costs nobody a
-        session: the directory's name, and an encrypted volume's PIN. A
-        mount that fails after it leaves the volume detached, and the record
-        says so."""
+        session: the directory's name, whether the host has FUSE, and an
+        encrypted volume's PIN. A mount that fails after it leaves the
+        volume detached, and the record says so."""
         attached = rec.mounted and rec.frontend == FRONTEND_DIRECT
         if attached and MOUNT_NAME_RE.fullmatch(directory or ""):
+            supervisor.require_fuse()  # FuseUnavailable, as the mount would raise
             if rec.encrypted and registry.is_unlocked(rec.id):
                 try:
                     # BadPin or EncryptionMismatch, as the mount would raise

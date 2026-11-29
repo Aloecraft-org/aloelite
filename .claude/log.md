@@ -1618,3 +1618,42 @@ After the pull request opened (#51, 17:56 UTC):
   format --check; the four technoproj checks; browser_check.py then
   webdav_check.py (26 checks) in the headless shell against one stock
   manager with ALOELITE_WEBDAV=1.
+
+After the owner's lean on the default (18:14 UTC). This part came after
+the run's first hour, as follow-up on his and the coordinator's words on
+#51, not as new work:
+- He wrote of "with no setting, WebDAV is on": "I think the answer is no,
+  but I don't know the context to say for sure". The last word is now
+  off: a volume's own setting wins, then its drive's, else it is not
+  served. `drive_webdav_on` in manager/engine/store.py states it once,
+  for dav.py and for the API's answer. A decision card in the thread asks
+  him to settle it: off, on, or off with a host setting that makes unset
+  mean on.
+- What off costs: a host started with --webdav served every volume and
+  now serves none until WebDAV is turned on for a drive or a volume, once.
+  CHANGELOG.yaml says so under `changed`. doc/WEBDAV.md, the README's
+  WebDAV section, doc/WINDOWS.md and the comment in
+  script/windows/Install-AloeliteTasks.ps1 gain the step. The Windows
+  script's commands are unchanged, and neither it nor the guide was run
+  on Windows.
+- manager/test_webdav_settings.py rewritten for the default (19 tests).
+  manager/test_dav.py's volumes are turned on, since unset is off.
+  script/webdav_check.py starts from Off and turns WebDAV on from a
+  volume's Info card and from the drive's menu (28 checks).
+- #48 (a mount on a host without FUSE answers 503) landed in dev. Merged
+  dev into the branch: this log (dev's entry first), CHANGELOG.yaml (both
+  first `fixed` bullets kept), the generated files regenerated. Having
+  both made a gap: this branch's `_fuse_mount` ends a volume's sessions
+  before it mounts, so a host without FUSE would have ended them and then
+  answered 503. `MountSupervisor.require_fuse` (public now, it was
+  `_require_fuse`) is asked before the sessions end (one test in
+  test_drive_mount.py, failing without the change).
+- Found, not changed: doc/WINDOWS.md says an unencrypted volume needs no
+  credentials at all. Since #49 that holds only while sign-in is off.
+- Checked on the merged tree: pytest 952 passed (128 s); ruff 0.15.8
+  check and format --check; technoproj check, technoproj-changelog check
+  and consistency, technoproj release check-workflow; browser_check.py
+  then webdav_check.py (28 checks) in the headless shell against one
+  stock manager started as CI starts it. One docstring in store.py
+  changed after the full run, and the two WebDAV test modules passed
+  again after it (107).

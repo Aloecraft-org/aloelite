@@ -27,7 +27,9 @@ drive is a mount like any other, at <mnt_dir>/<drive>/<volume> (mount(...,
 under=<drive>)), so the volumes of one drive stay in separate processes.
 
 A host without FUSE (no /dev/fuse, fusermount3 or pyfuse3) is refused before
-anything is made: mount and mount_drive raise FuseUnavailable.
+anything is made: mount and mount_drive raise FuseUnavailable. require_fuse
+asks the same question without mounting, for a caller that gives something up
+before it mounts.
 
 The FUSE runner, readiness probe, unmount command and FUSE check are
 injectable (with real defaults) so the whole lifecycle is testable without
@@ -198,7 +200,11 @@ class MountSupervisor:
     def mountpoint_for(self, record: VolumeRecord) -> str:
         return f"{str(self.mnt_dir).rstrip('/')}/{record.id}"
 
-    def _require_fuse(self) -> None:
+    def require_fuse(self) -> None:
+        """Raise FuseUnavailable when this host cannot make a FUSE mount.
+        mount and mount_drive ask it themselves. A caller asks first when it
+        gives something up for the mount, as the API does before it ends a
+        volume's sessions."""
         missing = self._fuse_check()
         if missing:
             raise FuseUnavailable(missing)
@@ -288,7 +294,7 @@ class MountSupervisor:
         sqlite_path = self.store.sqlite_path_of(record)
         name = mp_path or record.id
         self._check_name(name)
-        self._require_fuse()
+        self.require_fuse()
         if under is None:
             mountpoint = f"{str(self.mnt_dir).rstrip('/')}/{name}"
         else:
@@ -343,7 +349,7 @@ class MountSupervisor:
         """Make the directory a drive's volumes are mounted under and return
         it. No FUSE session: the directory is the drive's mount."""
         path = self.drive_dir(name)
-        self._require_fuse()
+        self.require_fuse()
         with self._lock:
             if path in self._threads:
                 raise AlreadyMounted(f"a volume is mounted at {path}")

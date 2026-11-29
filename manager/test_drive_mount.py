@@ -485,6 +485,21 @@ def test_a_name_that_cannot_be_mounted_leaves_a_session_alone(m):
     assert m.store.get(notes).frontend == "direct"
 
 
+def test_a_host_without_fuse_leaves_a_session_alone(m, monkeypatch):
+    """The mount could never start, so nobody loses a session to it."""
+    missing = "FUSE is unavailable on this host: no /dev/fuse"
+    _, (notes,) = m.drive("Work", "notes")
+    body = {"mode": "direct"}
+    assert m.c.post(f"/volumes/{notes}/mount", json=body, headers=_H).status_code == 200
+    monkeypatch.setattr(m.supervisor, "_fuse_check", lambda: missing)
+
+    r = m.c.post(f"/volumes/{notes}/mount", json={}, headers=_H)
+
+    assert (r.status_code, r.json) == (503, {"error": missing})
+    assert m.registry.is_unlocked(notes)
+    assert m.store.get(notes).frontend == "direct"
+
+
 def test_a_mount_that_fails_leaves_the_volume_detached_and_says_so(m):
     """Its sessions had to end before the mount could be tried (the engine
     takes no overlap), so the volume is not attached afterwards, and the

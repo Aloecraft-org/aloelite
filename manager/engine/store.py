@@ -117,9 +117,9 @@ class VolumeRecord:
 
 def drive_webdav_on(drive: FilesystemRecord | None) -> bool:
     """What a drive gives the volumes that have no WebDAV setting of their
-    own: its setting, else off. Off is the last word (the owner's call): the
-    host's switch alone serves nothing, and a volume is reachable over
-    WebDAV only once someone turned it on, for the volume or for its drive."""
+    own: its setting, else off. Off is the last word, so that the host's
+    switch alone serves nothing: a volume is reachable over WebDAV only once
+    someone turned it on, for the volume or for its drive."""
     return drive is not None and drive.webdav is True
 
 
