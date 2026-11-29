@@ -1802,8 +1802,9 @@ and is marked released.
 ## 2026-11-29 Storage backends, step 2: PostgreSQL in the Python engine
 
 Plan: the owner chose "Python first, Rust follows" on the card. Step 2
-is PostgreSQL on the Python engine, on top of step 1 (same branch; the
-session may push to one branch only, so #57 carries both commits).
+is PostgreSQL on the Python engine, on top of step 1 (#57, which the
+owner merged into dev while this was being built; the branch was
+restarted from dev and this is its own pull request).
 Order: the schema in PostgreSQL's dialect; the backend (driver, binds,
 era stamp, write lock); run the existing tests against it and add a
 template override only where a statement fails; then CI, the extra and
