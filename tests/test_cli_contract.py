@@ -83,9 +83,10 @@ def test_each_verb_has_the_declared_shape(contract):
                 assert sub_pos == _declared_args(sub_spec), (
                     f"{name} {sub_name}: positionals"
                 )
-                assert sub_flags == {}, (
-                    f"{name} {sub_name}: unexpected flags {sub_flags}"
-                )
+                declared_sub = {
+                    k: list(v) for k, v in sub_spec.get("flags", {}).items()
+                }
+                assert sub_flags == declared_sub, f"{name} {sub_name}: flags differ"
             assert flags == {}, f"{name}: unexpected flags {flags}"
             continue
         assert positionals == _declared_args(spec), f"{name}: positionals differ"

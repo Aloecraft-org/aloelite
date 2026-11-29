@@ -846,6 +846,192 @@ Checked: test_web_files and test_ui_spec (54 passed), pinned ruff on the
 test file, technoproj check, changelog generate/check/consistency, and a
 screenshot of the manager header with the new brand.
 
+## 2026-11-29 engine: delete a volume (issue #32)
+
+Plan, written 00:24 UTC before any change. Started 00:17 UTC at the
+owner's "yes" in the thread to the issue and to building the verb
+before step 6. Outside I0 Seed, as the drive manager runs were; his
+word in the thread is the authority. One run, 60 minutes, branch
+claude/project-thread-wwekkv from main f8ab225, one pull request.
+
+What is wrong today: neither engine can delete a volume. The drive
+manager's "Delete volume" on a drive that holds other volumes drops only
+its own record: the files stay in the drive, count toward its size
+limit, cannot be reached from the page, and creating a volume of that
+name again answers 500.
+
+The verb: `delete_volume(fs, volume, force = false) -> void`, raises
+not_found, mount_conflict, corrupt. One transaction:
+  1. refuse with mount_conflict while a VALID mount is on the volume,
+     unless force; with force those mounts end with the volume
+  2. locks on the volume's nodes, then its mount rows (their locks
+     cascade)
+  3. its placements (edge.volume_id), then the root link, then its
+     nodes (content, manifests, commits and xattrs cascade)
+  4. the volume row
+  5. the pool sweep prune_content already runs, so chunks nothing else
+     references are gone when it returns
+A foreign key that refuses any of it is a damaged file: corrupt, and
+nothing is changed.
+
+My decisions, flagged in the pull request for the owner:
+- a live mount refuses the delete (lean safe); force is the override
+- no PIN is asked for: the settings verbs ask for none, and whoever
+  holds the file can delete the file. Access control may change this.
+- the verb sweeps the pool itself. purge leaves that to the next
+  prune_content, but a deleted volume has no later prune of its own,
+  and the space is the point of the issue.
+- freed pages are not zeroed, as with every delete here (SQLite's
+  secure_delete is off); the file shrinks at the next VACUUM.
+
+Steps, in order:
+  1. mount-api.yaml and sql-templates.yaml: the operation and its
+     templates
+  2. Python: ops.delete_volume, the facade method, `volume delete` in
+     the CLI, tests/test_delete_volume.py
+  3. Rust: ops::delete_volume, the table and dispatch in aloelite-api,
+     `volume delete` in the CLI, the same cases as tests
+  4. drive manager: DELETE /volumes/<id> calls it when the drive keeps
+     other volumes; POST /volumes answers 409 when the drive already
+     holds the name; api-spec.yaml and tests
+  5. README, CHANGELOG.yaml (generated files regenerated), the pull
+     request
+
+Conformance: every scenario step acts through a mount, so the suite
+cannot call a verb that takes the handle (purge.yaml says the same of
+the volume settings). Both engines get the same cases as their own
+tests. Letting a scenario call a handle-level verb is a change to the
+suite's format and to both runners; a suggestion for the pull request,
+not this run.
+
+Not touched: manager/ui/, manager/ui-spec.yaml, manager/test_ui_spec.py
+and script/*_check.py. The AdminLTE port the owner asked for in another
+thread owns the page. doc/REQUIREMENTS.md is the owner's: VOL-1 to
+VOL-4 say nothing about deleting a volume, so the requirement goes to
+him as a queue item with its text prepared.
+
+Done 00:40 UTC, 23 minutes after the start. (The plan's first line said
+00:34 until I checked the clock: it was written at 00:24. Times here come
+from `date`, not from my sense of them.)
+
+Built, as planned, on claude/project-thread-wwekkv:
+- 5281c74 queue item: the requirement for deleting a volume, text
+  prepared, for the owner to write. doc/REQUIREMENTS.md untouched.
+- c76fef1 the verb in both engines. mount-api.yaml declares it;
+  sql-templates.yaml has its seven leaves (check_volume_mounted,
+  delete_volume_locks, _mounts, _edges, unlink_root,
+  delete_volume_nodes, delete_volume) and it reuses
+  prune_content_chunks. mount_conflict's description now covers a
+  mounted volume, and the Rust variant carries its message. Each
+  connection forgets the deleted volume's id mint and drops the session
+  cipher when the session was on that volume.
+- 72c3088 `volume delete NAME [--force]` in both CLIs. A sub-verb can
+  have flags now: cli.yaml declares them and both contract tests hold
+  them. The Rust parser accepts a sub-verb's flag only after its name,
+  as argparse does.
+- 7cd55f1 the drive manager: DELETE /volumes/<id> calls the verb when
+  the drive keeps other volumes, forced; POST /volumes answers 409 for
+  a name the drive's file holds without a record. api-spec.yaml said
+  200 and 409 for the delete where the code answers 204: corrected.
+- README, CHANGELOG.yaml and the generated files, in the commit with
+  this entry.
+
+Checked: pytest (829 passed, 3 skipped, the whole suite), the pinned
+ruff, technoproj check, technoproj-changelog check and consistency,
+release check-workflow; cargo fmt, clippy -D warnings, and cargo test
+--workspace, where everything passes except
+a_killed_daemons_mount_does_not_block_a_remount (aloelite-fuse), which
+fails here at `fusermount3 -u`: this container has /dev/fuse and no
+fusermount3. The assertion is on that command's status, before anything
+this run changed could matter, and CI installs fuse3. Not run: the
+browser checks (no page file changed).
+
+My decisions, all in the pull request for the owner: a valid mount
+refuses unless forced; no PIN; the verb sweeps the pool itself; the
+drive manager forces (it has detached its own sessions, and a direct
+session's mount has no lease, so a crashed session's row would make the
+volume undeletable from the page); `volume delete` never defaults its
+NAME and refuses a name two volumes share.
+
+Found, not fixed:
+- Deleting is quadratic in a large file. Each node removed makes SQLite
+  scan every placement for edge.from_id, because both indexes on
+  from_id are partial (archived = 0) and a foreign key check cannot use
+  them. Measured with the Python engine, deleting a volume of N files
+  beside another of N: 2,000 in 0.27 s, 4,000 in 0.89 s, 8,000 in
+  3.8 s. prune and purge pay the same scan per node they remove. The
+  fix is a full index on edge (from_id): a schema change that costs
+  every write and every file a little, so it is the owner's decision
+  and its own run. Said in the changelog entry and the pull request.
+- DELETE /volumes/<id> has no guard and no policy setting: any client
+  the host admits can delete any volume, encrypted ones included. It
+  was so before (the last volume took the drive's file with it); it now
+  destroys data in every case. Belongs with access control, which the
+  owner has deferred; a `policy.delete_volume` setting would be the
+  same shape as `policy.volume_settings`. Said in the pull request.
+- Volumes an earlier "Delete volume" left in a drive are still there.
+  Nothing lists or removes them. A new volume of such a name is now a
+  409 with a reason, not a 500.
+- The conformance suite cannot call a verb that takes the handle
+  (create_volume, the retention settings, prune, delete_volume). A
+  scenario step that names the file, with the harness exposing its
+  volumes, would let it. A change to the format and both runners.
+
+Learned: both runners already skip everything volume-level, so "the
+same cases in both engines, under the same names" is the convention to
+follow until the suite can do it; and measure before calling a verb
+done, because the foreign key cost was invisible in every test.
+
+Added 00:40 UTC (from `date`): pull request #35, opened 00:39 UTC and
+watched. The "Done" line above says 00:40 and 23 minutes; the clock
+said 00:38 when it was written, 21 minutes after the start. Memory and
+the design doc (rev 35) say what #35 holds and what it left open. The
+AdminLTE port is pull requests #33 and #34 from another thread; they
+and #35 share CHANGELOG.yaml, README.md and this log, so whichever
+merges later needs main merged into it.
+
+Added 01:22 UTC, after #35 was opened. Pull request #33 (the AdminLTE
+shell) merged at 00:44 and conflicted with #35 in this log and in
+changelog.json. Main is merged into the branch: both log entries kept,
+the changelog files regenerated, pytest 829 passed on the merged tree.
+
+manager-browser failed once on d029398 and passed when the same job was
+run again on the same commit. Cause: `new_file` in
+script/browser_check.py paused 600 ms after Save and then closed the
+editor. A save that has not landed by then (or one that failed) leaves
+unsaved edits, the page asks "Discard changes?", and the editor stays
+open, so the check timed out waiting for it to close. Reproduced with a
+server that holds browser B's upload back 0.9 s (a wrapper in the
+scratchpad, not in the repo): the check as it was fails with the same
+error every time, and the new one passes 4 runs of 4. With every upload
+refused the new check prints the editor's error and fails A3 and B3,
+where the old one died on the same timeout.
+
+The check now waits for the title's "unsaved" to go, or for the
+editor's error, up to OUTCOME_MS, and `listed_files` waits for the name
+its caller looks for. My first attempt waited for a disabled Save
+button and was wrong: the button is disabled while it still reads
+"Save" for about 3 ms at the start of every save (the page's x-show
+runs a moment after its x-bind), and that wait returned early 6 times
+in 10. Measured before it went in; the "unsaved" wait read 20 held-back
+saves of 20 correctly.
+
+Not known: what held that one save back on the runner. The job keeps no
+server log for that step. Here a save takes about 60 ms in the browser,
+on main and on the branch alike, and the diff has nothing on the upload
+path.
+
+script/browser_check.py was the AdminLTE thread's while its pull
+requests were open. #34 does not touch it and merged while this was
+being fixed, so main is merged in a second time (changelog.json again;
+this entry now follows main's two, where an append belongs). The new
+check passes on that page too, and the old one still fails on it with
+the save held back. That thread ended when #34 merged, so there is
+nobody to tell; the page files are free again. Seen on the page and not
+changed here, since it is no part of deleting a volume: closing the
+editor while its save is still on the way asks "Discard changes?". It
+is in the pull request under "Found, not fixed".
+
 ## 2026-11-29 multi-volume crash isolation fixes
 
 Plan: the owner asked (thread "Assess multi-volume crash isolation",

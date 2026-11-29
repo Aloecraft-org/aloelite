@@ -234,6 +234,14 @@ fn engine_op<S: Surface>(
             ops::set_retention_on_delete(db, &a.volume("volume")?, a.int("keep")?)?;
             S::unit()
         }
+        "delete_volume" => {
+            ops::delete_volume(
+                db,
+                &a.volume("volume")?,
+                a.opt_bool("force")?.unwrap_or(false),
+            )?;
+            S::unit()
+        }
         "list_volumes" => S::record(&ops::list_volumes(db)?),
         "resolve_volume_name" => S::record(&resolve_volume_name(db, &a.str("name")?)?),
         "mount" => {

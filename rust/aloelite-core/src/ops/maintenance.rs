@@ -189,7 +189,7 @@ pub fn health_check(db: &mut Db) -> Result<Vec<Anomaly>> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use rusqlite::Connection;
 
     use super::*;
@@ -201,7 +201,7 @@ mod tests {
     use crate::types::NodeId;
 
     /// Deterministic and never repeating, so random ids do not collide.
-    struct Counter(u64);
+    pub(crate) struct Counter(pub(crate) u64);
     impl rand_core::TryRng for Counter {
         type Error = rand_core::Infallible;
         fn try_next_u32(&mut self) -> std::result::Result<u32, Self::Error> {

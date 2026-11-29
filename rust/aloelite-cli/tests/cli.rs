@@ -682,6 +682,82 @@ fn rm_purge_destroys_the_entry() {
     assert_eq!(run(&["-f", &f, "cat", "/d/s.txt"]).bytes, b"secret");
 }
 
+fn volumes(file: &str) -> Vec<(Option<String>, String)> {
+    let mut db = aloelite_store::file::open(Path::new(file)).unwrap();
+    let vols = ops::list_volumes(&mut db).unwrap();
+    db.close().unwrap();
+    vols.into_iter().map(|v| (v.name, v.id.0)).collect()
+}
+
+fn volume_names(file: &str) -> Vec<String> {
+    volumes(file).into_iter().filter_map(|(n, _)| n).collect()
+}
+
+#[test]
+fn volume_delete_destroys_one_volume_and_refuses_what_is_unsafe() {
+    let dir = scratch("volume-delete");
+    let f = fsfile(&dir);
+    assert_eq!(run(&["-f", &f, "volume", "create", "gone"]).code, 0);
+    let gone = volumes(&f)[1].1.clone();
+    {
+        // a mount left valid, as a running daemon's is
+        let mut db = aloelite_store::file::open(Path::new(&f)).unwrap();
+        let vid = aloelite_core::types::VolumeId(gone.clone());
+        let live = ops::mount(&mut db, &vid, &MountOptions::default()).unwrap();
+        ops::create_entry(
+            &mut db,
+            &live,
+            "/f.txt",
+            Some(b"data"),
+            aloelite_core::types::Ownership::NONE,
+        )
+        .unwrap();
+        db.close().unwrap();
+    }
+    // a mounted volume is refused, and the refusal says what to do
+    let refused = run(&["-f", &f, "volume", "delete", "gone"]);
+    assert_eq!(refused.code, 1);
+    assert!(refused.err.contains("is mounted"), "{}", refused.err);
+    let missing = run(&["-f", &f, "volume", "delete", "nope"]);
+    assert_eq!(missing.code, 1);
+    assert!(missing.err.contains("no volume named"), "{}", missing.err);
+    assert_eq!(volume_names(&f), ["vol", "gone"]);
+    // --force ends the mount with it; the other volume is untouched
+    let forced = run(&["-f", &f, "volume", "delete", "gone", "--force"]);
+    assert_eq!(forced.code, 0, "{}", forced.err);
+    assert!(
+        forced
+            .out
+            .contains(&format!("deleted volume 'gone'  {gone}")),
+        "{}",
+        forced.out
+    );
+    assert_eq!(volume_names(&f), ["vol"]);
+    assert_eq!(run(&["-f", &f, "ls", "/"]).code, 0);
+    // a name two volumes share is refused; an id (bare hex too) says which
+    let (first, second) = {
+        let mut db = aloelite_store::file::open(Path::new(&f)).unwrap();
+        let mut twin =
+            || ops::create_volume(&mut db, Some("twin"), 1 << 20, None, EncMode::Convergent);
+        let pair = (twin().unwrap().id.0, twin().unwrap().id.0);
+        db.close().unwrap();
+        pair
+    };
+    let twins = run(&["-f", &f, "volume", "delete", "twin"]);
+    assert_eq!(twins.code, 1);
+    assert!(twins.err.contains("pass an id"), "{}", twins.err);
+    let by_id = run(&["-f", &f, "volume", "delete", &first.replace('-', "")]);
+    assert_eq!(by_id.code, 0, "{}", by_id.err);
+    assert_eq!(volumes(&f)[1..], [(Some("twin".to_owned()), second)]);
+    // the name is never defaulted, and the flag belongs after `delete`
+    assert_eq!(run(&["-f", &f, "volume", "delete"]).code, 2);
+    assert_eq!(
+        run(&["-f", &f, "volume", "--force", "delete", "vol"]).code,
+        2
+    );
+    assert_eq!(volume_names(&f), ["vol", "twin"]);
+}
+
 #[test]
 fn usage_errors_exit_2_and_help_exits_0() {
     let dir = scratch("usage");

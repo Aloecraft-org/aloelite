@@ -61,8 +61,11 @@ pub enum FsError {
     AlreadyExists { msg: String },
     #[error("read-only mount")]
     ReadOnly,
-    #[error("an rw mount already covers this subtree (pass allow_overlap to stack)")]
-    MountConflict { conflicting_mount: String },
+    #[error("mount conflict: {msg}")]
+    MountConflict {
+        msg: String,
+        conflicting_mount: String,
+    },
     #[error("bad key: the supplied PIN or token did not unlock the volume")]
     BadKey,
     #[error("encryption required: {msg}")]

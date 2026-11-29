@@ -416,3 +416,100 @@ def test_the_history_says_what_was_done_to_a_volume(host):
     assert events["volume.pin_changed"]["volume_name"] == "vault"
     # a PIN is never part of the history
     assert "n3w-pin" not in client.get("/events").get_data(as_text=True)
+
+
+# -- deleting a volume ----------------------------------------------------------
+def _second(client, first_vid, name, **more) -> str:
+    """Another volume in the drive that holds `first_vid`."""
+    drive = _info(client, first_vid)["drive"]["id"]
+    return _volume(client, name, fs_id=drive, **more)
+
+
+def _in_the_drive(host, vid) -> list[str]:
+    """The names of the volumes the drive's file holds, as the engine sees it."""
+    from aloelite.aloelite import Aloelite
+
+    with Aloelite(host.store.sqlite_path_of(host.store.get(vid))) as fs:
+        return [v.name for v in fs.list_volumes()]
+
+
+def test_deleting_a_volume_takes_it_out_of_a_drive_that_keeps_others(host):
+    client = host().test_client()
+    keep = _volume(client, "keep")
+    gone = _second(client, keep, "gone", encrypted=True, pin=_PIN)
+    for vid, pin in ((keep, None), (gone, _PIN)):
+        assert _attach(client, vid, pin).status_code == 200
+        assert _upload(client, vid, os.urandom(300 * _KIB)).status_code < 300
+    assert _in_the_drive(host, keep) == ["keep", "gone"]
+
+    r = client.delete(f"/volumes/{gone}", headers=_H)  # attached, and no PIN asked
+
+    assert (r.status_code, r.data) == (204, b"")
+    assert _in_the_drive(host, keep) == ["keep"]
+    assert [v["name"] for v in client.get("/volumes").json] == ["keep"]
+    # the other volume is whole, and still attached
+    assert client.get(f"/volumes/{keep}/files/download?path=/a.bin").status_code == 200
+    assert client.get(f"/volumes/{gone}/info").status_code == 404
+
+
+def test_a_deleted_volumes_room_and_name_are_free_again(host):
+    client = host(max_drive_size=2 * _MIB).test_client()
+    keep = _volume(client, "keep")
+    gone = _second(client, keep, "gone")
+    assert _attach(client, keep).status_code == 200
+    assert _attach(client, gone).status_code == 200
+    big = os.urandom(_MIB + 200 * _KIB)
+    assert _upload(client, gone, big).status_code < 300
+    assert _upload(client, keep, os.urandom(len(big))).status_code == 507  # full
+
+    assert client.delete(f"/volumes/{gone}", headers=_H).status_code == 204
+
+    assert _upload(client, keep, os.urandom(len(big))).status_code < 300
+    assert _second(client, keep, "gone")  # 201: the name is not taken
+
+
+def test_deleting_a_volume_ends_a_mount_a_crashed_session_left(host):
+    from aloelite import operations as ops
+    from aloelite.aloelite import Aloelite
+
+    client = host().test_client()
+    keep = _volume(client, "keep")
+    gone = _second(client, keep, "gone")
+    with Aloelite(host.store.sqlite_path_of(host.store.get(gone))) as fs:
+        ops.mount(fs.db, fs.resolve_volume_name("gone"))  # never unmounted, no lease
+
+    assert client.delete(f"/volumes/{gone}", headers=_H).status_code == 204
+    assert _in_the_drive(host, keep) == ["keep"]
+
+
+def test_deleting_a_drives_last_volume_removes_the_drives_file(host):
+    client = host().test_client()
+    keep = _volume(client, "keep")
+    gone = _second(client, keep, "gone")
+    path = host.store.sqlite_path_of(host.store.get(keep))
+
+    assert client.delete(f"/volumes/{gone}", headers=_H).status_code == 204
+    assert os.path.exists(path) and len(client.get("/filesystems").json) == 1
+    assert client.delete(f"/volumes/{keep}", headers=_H).status_code == 204
+    assert not os.path.exists(path) and client.get("/filesystems").json == []
+
+
+def test_a_name_the_drive_holds_without_a_record_is_refused_with_a_reason(host):
+    """A volume made in the drive's file by something else, or left there by
+    a "Delete volume" from before the engine could delete one."""
+    from aloelite.aloelite import Aloelite
+
+    client = host().test_client()
+    keep = _volume(client, "keep")
+    drive = _info(client, keep)["drive"]["id"]
+    with Aloelite(host.store.sqlite_path_of(host.store.get(keep))) as fs:
+        fs.create_volume("stray")
+
+    r = client.post("/volumes", json={"name": "stray", "fs_id": drive}, headers=_H)
+
+    assert (r.status_code, r.json["error"]) == (
+        409,
+        "the drive already holds a volume of that name",
+    )
+    assert _in_the_drive(host, keep) == ["keep", "stray"]
+    assert [v["name"] for v in client.get("/volumes").json] == ["keep"]

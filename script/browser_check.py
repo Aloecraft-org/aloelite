@@ -35,11 +35,18 @@ Scenario (requires ALOELITE_AUTH=cookie):
 import os
 import sys
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 BASE = os.environ.get("ALOELITE_BASE", "http://127.0.0.1:8437")
 PIN = os.environ.get("ALOELITE_PIN", "s3cret")
 CHROMIUM = os.environ.get("CHROMIUM")  # None => playwright's own download
+# How long a save or a listing may take before its check fails. The helpers
+# below wait for what the page does and never for a length of time: an editor
+# closed while its save is still on the way has unsaved edits, so the page
+# asks "Discard changes?" and the editor stays open.
+OUTCOME_MS = 8000
+POLL_MS = 50  # how often a helper looks again while it waits
 failures = []
 
 
@@ -90,10 +97,16 @@ def close_explorer(page):
     page.locator("#explorer").wait_for(state="hidden", timeout=5000)
 
 
-def listed_files(page):
-    page.wait_for_timeout(400)
-    rows = page.locator("#explorer tbody tr .exp-name")
-    return [t for t in rows.all_inner_texts() if t.strip()]
+def listed_files(page, want):
+    """The explorer's file names, read once `want` is among them. Without it
+    after OUTCOME_MS they are read as they stand, and the caller's check
+    fails on what is missing."""
+    rows = "#explorer tbody tr .exp-name"
+    try:
+        page.locator(f"{rows}:visible", has_text=want).first.wait_for(timeout=OUTCOME_MS)
+    except PlaywrightTimeoutError:
+        pass
+    return [t for t in page.locator(rows).all_inner_texts() if t.strip()]
 
 
 def new_file(page, name, text):
@@ -107,11 +120,31 @@ def new_file(page, name, text):
     ed = page.locator("#edModal")
     ed.wait_for(state="visible", timeout=5000)
     ed.locator("textarea").fill(text)
+    # The title's "unsaved" is the page's own word for edits the volume does
+    # not hold, and what it asks about when the editor is closed. It has to be
+    # there before the save, or its going away would say nothing.
+    unsaved = ed.get_by_text("unsaved")
+    unsaved.wait_for(state="visible", timeout=5000)
     ed.get_by_role("button", name="Save").click()
-    page.wait_for_timeout(600)
-    err = ed.locator(".alert-danger")
-    save_err = err.inner_text() if err.is_visible() else ""
+    # The save has landed when "unsaved" goes, and failed when the editor
+    # says why. The Save button is no sign of either: it is off, and still
+    # reads "Save", for a moment at the start of every save.
+    err = ed.locator(".alert-danger:visible")
+    waited = 0
+    while unsaved.is_visible() and not err.count() and waited < OUTCOME_MS:
+        page.wait_for_timeout(POLL_MS)
+        waited += POLL_MS
+    if err.count():
+        save_err = err.inner_text()
+    elif unsaved.is_visible():
+        save_err = f"the save neither landed nor failed in {OUTCOME_MS} ms"
+    else:
+        save_err = ""
     ed.locator(".btn-close").click()
+    if save_err:
+        print("     the editor:", save_err)
+        # the edits are unsaved, so the page asks before it closes the editor
+        page.locator("#confirmModal").get_by_role("button", name="Discard").click()
     ed.wait_for(state="hidden", timeout=5000)
     return save_err
 
@@ -162,13 +195,13 @@ with sync_playwright() as pw:
     open_vault(b)
     unlock(b)  # attach path: PIN prompt directly
     explorer_visible(b)
-    names = listed_files(b)
+    names = listed_files(b, "from-a.txt")
     check("B2: listing after attach is NOT empty (sees A's file)",
           any("from-a.txt" in n for n in names))
 
     err = new_file(b, "from-b.txt", "written by browser B")
     check("B3: editor save in B succeeds (no 'attach required')", err == "")
-    names = listed_files(b)
+    names = listed_files(b, "from-b.txt")
     check("B3: B's file appears in the listing",
           any("from-b.txt" in n for n in names))
 
