@@ -699,7 +699,7 @@ function app() {
     // -- WebDAV ---------------------------------------------------------------
     // Offered only where the host serves WebDAV: a drive and a volume then
     // carry `webdav` (GET /filesystems). A volume's own setting wins, else
-    // its drive's, else on. Who may change one is the host's (GET /policy).
+    // its drive's, else off. Who may change one is the host's (GET /policy).
     async setDriveDav(f, on) {
       if (f._busy) return;
       f._busy = true;

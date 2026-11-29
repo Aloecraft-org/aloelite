@@ -17,11 +17,12 @@ volume id (not its name) addresses it, matching every other manager route.
 
 WHICH VOLUMES
 -------------
-The host's switch (--webdav) is the gate. Under it a drive has a setting and
-a volume has one (PUT /filesystems/<id>/webdav, PUT /volumes/<id>/webdav in
-manager/api.py): a volume's own wins, else its drive's, else on
-(store.webdav_on). A volume WebDAV does not serve is not there: 404, by id
-and by name, and its name is free for another volume.
+The host's switch (--webdav) is the gate, and by itself it serves nothing.
+Under it a drive has a setting and a volume has one (PUT
+/filesystems/<id>/webdav, PUT /volumes/<id>/webdav in manager/api.py): a
+volume's own wins, else its drive's, else off (store.webdav_on). A volume
+WebDAV does not serve is not there: 404, by id and by name, and its name is
+free for another volume.
 
 A volume mounted on the host (FUSE) is not served while it is: 409. A volume
 has one frontend, the host mount is it, and a session opened beside it used
@@ -491,7 +492,7 @@ def create_dav_blueprint(
     on_paused: Callable[[str], None] | None = None,
 ) -> Blueprint:
     """A Flask blueprint serving the volumes in `store` over WebDAV: each
-    one whose own setting, or else its drive's, does not turn WebDAV off
+    one whose own setting, or else its drive's, turns WebDAV on
     (store.webdav_on). A volume it does not serve is not there: 404.
 
     Registered by manager.api.create_app only when WebDAV is enabled, so an
@@ -594,7 +595,7 @@ def create_dav_blueprint(
             store.put(now)
 
     def _served(rec: VolumeRecord) -> bool:
-        """The settings: the volume's own, else its drive's, else on."""
+        """The settings: the volume's own, else its drive's, else off."""
         return webdav_on(rec, store.get_fs(rec.fs_id))
 
     def _host_mounted(rec: VolumeRecord) -> bool:

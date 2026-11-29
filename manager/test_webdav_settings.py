@@ -1,10 +1,10 @@
 """
 WebDAV settings: which volumes the WebDAV frontend serves.
 
-The host's switch (--webdav) is the gate. Under it a drive has a setting and
-a volume has one: a volume's own wins, else its drive's, else on. Real
-engine and tmp files; where a host mount is needed the FUSE runner is the
-faked one of test_drive_mount.
+The host's switch (--webdav) is the gate, and by itself it serves nothing.
+Under it a drive has a setting and a volume has one: a volume's own wins,
+else its drive's, else off. Real engine and tmp files; where a host mount is
+needed the FUSE runner is the faked one of test_drive_mount.
 """
 
 from __future__ import annotations
@@ -163,20 +163,35 @@ def host(tmp_path):
             h.close()
 
 
-def _served(vid) -> dict:
+_METHODS = ("OPTIONS", "PROPFIND", "GET", "PUT", "MKCOL", "DELETE", "LOCK")
+
+
+def _not_set(vid) -> dict:
+    """A volume with no setting, in a drive with none."""
+    return {"setting": None, "on": False, "served": False, "path": f"/dav/{vid}/"}
+
+
+def _by_its_drive(vid) -> dict:
+    """A volume with no setting of its own, in a drive that is on."""
     return {"setting": None, "on": True, "served": True, "path": f"/dav/{vid}/"}
 
 
 # -- with nothing set ---------------------------------------------------------
-def test_a_host_that_serves_webdav_serves_every_volume_until_told_otherwise(host):
+def test_a_host_that_serves_webdav_serves_no_volume_until_one_is_turned_on(host):
+    """The host's switch alone exposes nothing: someone turns WebDAV on for
+    a drive or for a volume first."""
     h = host()
     fid, (a, b) = h.drive("Family photos", "2024", "raw files")
 
-    assert (h.dav(a), h.dav(b)) == (207, 207)
+    # not served is not there: every method, OPTIONS too, by id and by name
+    for method in _METHODS:
+        assert h.dav(a, "/x", method=method, data=b"") == 404, method
+    assert (h.dav(b), h.dav("2024")) == (404, 404)
+    assert not h.registry.is_unlocked(a)  # and no session was opened to say so
     drive = h.listed(fid)
-    assert drive["webdav"] == {"setting": None, "on": True}
-    assert [v["webdav"] for v in drive["volumes"]] == [_served(a), _served(b)]
-    assert h.listed_volume(a)["webdav"] == _served(a)  # GET /volumes says the same
+    assert drive["webdav"] == {"setting": None, "on": False}
+    assert [v["webdav"] for v in drive["volumes"]] == [_not_set(a), _not_set(b)]
+    assert h.listed_volume(a)["webdav"] == _not_set(a)  # GET /volumes says the same
 
 
 def test_a_host_that_does_not_serve_webdav_has_nothing_to_set(host):
@@ -192,42 +207,46 @@ def test_a_host_that_does_not_serve_webdav_has_nothing_to_set(host):
 
 
 # -- a drive's setting --------------------------------------------------------
-def test_a_drive_turned_off_takes_its_volumes_with_it_and_no_other_drive_s(host):
+def test_a_drive_turned_on_brings_its_volumes_and_no_other_drive_s(host):
     h = host()
     fid, (a, b) = h.drive("Family photos", "2024", "raw files")
     other, (c,) = h.drive("Work", "reports")
 
-    r = h.set_drive(fid, False)
+    r = h.set_drive(fid, True)
 
     assert (r.status_code, r.json) == (
         200,
-        {"id": fid, "webdav": {"setting": False, "on": False}},
+        {"id": fid, "webdav": {"setting": True, "on": True}},
     )
-    # not served is not there: every method, OPTIONS too, by id and by name
-    for method in ("OPTIONS", "PROPFIND", "GET", "PUT", "MKCOL", "DELETE", "LOCK"):
-        assert h.dav(a, "/x", method=method, data=b"") == 404, method
-    assert (h.dav(b), h.dav("2024"), h.dav(c)) == (404, 404, 207)
+    assert (h.dav(a), h.dav(b), h.dav("2024"), h.dav(c)) == (207, 207, 207, 404)
     drive = h.listed(fid)
-    assert drive["webdav"] == {"setting": False, "on": False}
+    assert drive["webdav"] == {"setting": True, "on": True}
     assert [v["webdav"] for v in drive["volumes"]] == [
-        {"setting": None, "on": False, "served": False, "path": f"/dav/{a}/"},
-        {"setting": None, "on": False, "served": False, "path": f"/dav/{b}/"},
+        _by_its_drive(a),
+        _by_its_drive(b),
     ]
-    assert h.listed(other)["webdav"] == {"setting": None, "on": True}
+    assert h.listed(other)["webdav"] == {"setting": None, "on": False}
 
-    assert h.set_drive(fid, True).json["webdav"] == {"setting": True, "on": True}
-    assert (h.dav(a), h.dav(b)) == (207, 207)
+    assert h.set_drive(fid, False).json["webdav"] == {"setting": False, "on": False}
+    for method in _METHODS:
+        assert h.dav(a, "/x", method=method, data=b"") == 404, method
+    assert (h.dav(b), h.dav("2024")) == (404, 404)
+    assert [v["webdav"] for v in h.listed(fid)["volumes"]] == [
+        _not_set(a),
+        _not_set(b),
+    ]
 
 
 def test_a_drive_s_setting_can_be_cleared(host):
     h = host()
     fid, (a,) = h.drive("Family photos", "2024")
-    h.set_drive(fid, False)
+    h.set_drive(fid, True)
+    assert h.dav(a) == 207
 
     r = h.set_drive(fid, None)
 
-    assert r.json["webdav"] == {"setting": None, "on": True}
-    assert h.dav(a) == 207
+    assert r.json["webdav"] == {"setting": None, "on": False}
+    assert h.dav(a) == 404
 
 
 # -- a volume's setting -------------------------------------------------------
@@ -235,36 +254,38 @@ def test_a_volume_s_own_setting_wins_over_its_drive_s(host):
     h = host()
     fid, (a, b) = h.drive("Family photos", "2024", "raw files")
 
-    # off in a drive that is on
-    r = h.set_volume(a, False)
+    # on in a drive that is not: by having no setting, then by being off
+    r = h.set_volume(a, True)
     assert (r.status_code, r.json) == (
         200,
         {
             "id": a,
             "webdav": {
-                "setting": False,
-                "on": False,
-                "served": False,
+                "setting": True,
+                "on": True,
+                "served": True,
                 "path": f"/dav/{a}/",
             },
         },
     )
-    assert (h.dav(a), h.dav(b)) == (404, 207)
-
-    # on in a drive that is off
-    h.set_drive(fid, False)
-    h.set_volume(a, True)
     assert (h.dav(a), h.dav(b)) == (207, 404)
+    h.set_drive(fid, False)
+    assert (h.dav(a), h.dav(b)) == (207, 404)
+
+    # off in a drive that is on
+    h.set_drive(fid, True)
+    h.set_volume(a, False)
+    assert (h.dav(a), h.dav(b)) == (404, 207)
     assert h.listed_volume(a)["webdav"] == {
-        "setting": True,
-        "on": True,
-        "served": True,
+        "setting": False,
+        "on": False,
+        "served": False,
         "path": f"/dav/{a}/",
     }
 
     # not set: as its drive again
-    assert h.set_volume(a, None).json["webdav"]["on"] is False
-    assert (h.dav(a), h.dav(b)) == (404, 404)
+    assert h.set_volume(a, None).json["webdav"]["on"] is True
+    assert (h.dav(a), h.dav(b)) == (207, 207)
 
 
 def test_a_volume_webdav_does_not_serve_gives_up_its_name(host):
@@ -273,6 +294,9 @@ def test_a_volume_webdav_does_not_serve_gives_up_its_name(host):
     h = host()
     _, (mine,) = h.drive("Laptop", "backups")
     _, (theirs,) = h.drive("Desktop", "backups")
+    assert h.dav("backups") == 404  # neither is served yet
+    h.set_volume(mine, True)
+    h.set_volume(theirs, True)
     assert h.dav("backups") == 409
 
     h.set_volume(theirs, False)
@@ -344,12 +368,13 @@ def test_the_host_says_who_may_change_webdav_settings(host):
 def test_nobody_may_change_webdav_settings(host):
     h = host(who="nobody")
     fid, (a,) = h.drive("Family photos", "2024")
-    for r in (h.set_drive(fid, False), h.set_volume(a, False)):
+    for r in (h.set_drive(fid, True), h.set_volume(a, True)):
         assert (r.status_code, r.json) == (
             403,
             {"error": "this host lets nobody change WebDAV settings"},
         )
-    assert h.dav(a) == 207
+    assert h.store.get_fs(fid).webdav is None and h.store.get(a).webdav is None
+    assert h.dav(a) == 404
 
 
 def test_an_encrypted_volume_s_setting_needs_it_attached(host):
@@ -381,6 +406,7 @@ def test_a_volume_mounted_on_the_host_is_not_served_and_stays_mounted(host):
     the store forgot the host mount."""
     h = host(fuse=True)
     fid, (a,) = h.drive("Family photos", "2024")
+    h.set_drive(fid, True)
     assert h.dav(a) == 207  # WebDAV has it, attached
     r = h.c.post(f"/filesystems/{fid}/mount", json={}, headers=_H)
     assert r.status_code == 200 and r.json["volumes"][0]["mounted"], r.json
@@ -415,6 +441,7 @@ def test_with_sign_in_on_a_host_mounted_volume_says_so_to_a_user_only(host):
     h = host(sign_in=True, fuse=True)
     admin = h.signed_in()
     fid, (a,) = h.drive("Family photos", "2024", client=admin)
+    assert h.set_drive(fid, True, admin).status_code == 200
     r = admin.post(f"/filesystems/{fid}/mount", json={}, headers=_H)
     assert r.status_code == 200 and r.json["volumes"][0]["mounted"], r.json
 
@@ -432,6 +459,7 @@ def test_webdav_gives_way_to_a_real_host_mount_and_comes_back(host, tmp_path):
     of a volume WebDAV still holds a session on is a MountConflict."""
     h = host(fuse="real")
     fid, (a,) = h.drive("Family photos", "2024")
+    h.set_drive(fid, True)
     assert h.dav(a, "/kept.txt", method="PUT", data=b"kept") == 201
 
     r = h.c.post(f"/filesystems/{fid}/mount", json={"name": "photos"}, headers=_H)

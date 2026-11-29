@@ -10,8 +10,8 @@ It needs a drive manager that serves WebDAV, with sign-in off:
 It makes a drive of its own with three volumes, so the data root need not be
 empty: CI runs it after browser_check.py, against the same manager. It runs
 once per data root, because a second run would find two drives of its name.
-It turns
-WebDAV off and on from a volume's Info card and from the drive's menu, and
+Nothing is served until someone turns it on, so it starts from Off: it turns
+WebDAV on and off from a volume's Info card and from the drive's menu, and
 after each change asks for the volume the way a WebDAV client does (a
 PROPFIND with no cookie): 207 when it is served, 404 when it is not, 401 for
 an encrypted volume without its PIN. On a phone it does the same and checks
@@ -117,78 +117,91 @@ with sync_playwright() as pw:
     v3 = api.post(
         f"{BASE}/volumes", data={"name": ENCRYPTED, "fs_id": fid, "encrypted": True, "pin": PIN}, headers=H
     ).json()["id"]
-    sibling_url = f"{BASE}/dav/{v2}/"
+    plain_url, sibling_url = f"{BASE}/dav/{v1}/", f"{BASE}/dav/{v2}/"
 
     page.goto(BASE + "/")
     drive_menu(page)
     check(
-        "served by default: the drive's menu offers Turn off WebDAV, not Turn on",
-        page.get_by_role("link", name="Turn off WebDAV").is_visible()
-        and not page.get_by_role("link", name="Turn on WebDAV").is_visible(),
+        "nothing is set: the drive's menu offers Turn on WebDAV, not Turn off",
+        page.get_by_role("link", name="Turn on WebDAV").is_visible()
+        and not page.get_by_role("link", name="Turn off WebDAV").is_visible(),
     )
     shot(page, "webdav-drive-menu.png")
     page.keyboard.press("Escape")
 
-    # a volume's Info card
+    # a volume's Info card, with nothing set
     card = open_info(page, PLAIN)
     dav = card.locator("#infoDav")
     check("the Info card has a WebDAV section", dav.is_visible() and dav.locator("h6").inner_text().upper() == "WEBDAV")
     sel = card.locator("#infoDavSel")
     check(
         "unset, it says what the drive gives: %r" % sel.locator("option:checked").inner_text(),
-        sel.input_value() == "drive" and sel.locator("option:checked").inner_text() == "Same as the drive (On)",
+        sel.input_value() == "drive" and sel.locator("option:checked").inner_text() == "Same as the drive (Off)",
     )
+    check(
+        "off until turned on: no address on the card",
+        not card.locator("#infoDavUrl").is_visible() and not dav.get_by_text("Address").is_visible(),
+    )
+    check("off until turned on: a WebDAV client finds no such volume (404)", propfind(plain_url) == NOT_SERVED)
+    shot(page, "webdav-info-card-off.png")
+
+    # On, for this volume alone
+    sel.select_option("on")
+    card.locator("#infoDavUrl").wait_for(state="visible")
     url = card.locator("#infoDavUrl").inner_text()
-    check("the address is the page's origin and the volume's path: %s" % url, url == f"{BASE}/dav/{v1}/")
-    check("a WebDAV client gets the volume at that address (207)", propfind(url) == SERVED)
+    check("On: the address is the page's origin and the volume's path: %s" % url, url == plain_url)
+    check("On: a WebDAV client gets the volume at that address (207)", propfind(url) == SERVED)
+    check("On: the other volume of the drive is still not served (404)", propfind(sibling_url) == NOT_SERVED)
     check("a plain volume names no password", not dav.get_by_text("Password").is_visible())
     shot(page, "webdav-info-card.png")
-
-    sel.select_option("off")
-    card.locator("#infoDavUrl").wait_for(state="hidden")
-    check(
-        "Off: no address on the card, and the control stays on Off",
-        sel.input_value() == "off" and not dav.get_by_text("Address").is_visible(),
-    )
-    check("Off: the client is told there is no such volume (404)", propfind(url) == NOT_SERVED)
-    check("the other volume of the drive is still served (207)", propfind(sibling_url) == SERVED)
+    card.locator("#infoDavCopy").click()
+    page.get_by_text("Address copied").wait_for(state="visible")
+    check("Copy puts the address on the clipboard and says so", page.evaluate("navigator.clipboard.readText()") == url)
     close_info(page)
 
     # the drive's switch
-    drive_webdav(page, "Turn off WebDAV", "Turn on WebDAV")
     drive_menu(page)
     check(
-        "the drive turned off: its menu now offers Turn on WebDAV",
-        page.get_by_role("link", name="Turn on WebDAV").is_visible()
-        and not page.get_by_role("link", name="Turn off WebDAV").is_visible(),
+        "one volume on does not turn the drive on: its menu still offers Turn on WebDAV",
+        page.get_by_role("link", name="Turn on WebDAV").is_visible(),
     )
     page.keyboard.press("Escape")
-    check("the drive turned off: its other volume is gone for the client (404)", propfind(sibling_url) == NOT_SERVED)
+    drive_webdav(page, "Turn on WebDAV", "Turn off WebDAV")
+    check("the drive turned on: its other volume is served (207)", propfind(sibling_url) == SERVED)
     card = open_info(page, SIBLING)
     check(
         "a volume of that drive says: %r" % card.locator("#infoDavSel option:checked").inner_text(),
-        card.locator("#infoDavSel option:checked").inner_text() == "Same as the drive (Off)"
-        and not card.locator("#infoDavUrl").is_visible(),
+        card.locator("#infoDavSel option:checked").inner_text() == "Same as the drive (On)"
+        and card.locator("#infoDavUrl").inner_text() == sibling_url,
     )
     close_info(page)
 
     # a volume's own setting wins
     card = open_info(page, PLAIN)
-    card.locator("#infoDavSel").select_option("on")
-    card.locator("#infoDavUrl").wait_for(state="visible")
-    check(
-        "On in a drive that is off: served (207), its sibling not (404)",
-        propfind(url) == SERVED and propfind(sibling_url) == NOT_SERVED,
-    )
-    card.locator("#infoDavCopy").click()
-    page.get_by_text("Address copied").wait_for(state="visible")
-    check("Copy puts the address on the clipboard and says so", page.evaluate("navigator.clipboard.readText()") == url)
-    card.locator("#infoDavSel").select_option("drive")
+    card.locator("#infoDavSel").select_option("off")
     card.locator("#infoDavUrl").wait_for(state="hidden")
-    check("back to the drive's setting: not served (404)", propfind(url) == NOT_SERVED)
+    check(
+        "Off in a drive that is on: not served (404), its sibling is (207)",
+        propfind(plain_url) == NOT_SERVED and propfind(sibling_url) == SERVED,
+    )
+    check("Off: the control stays on Off", card.locator("#infoDavSel").input_value() == "off")
+    card.locator("#infoDavSel").select_option("drive")
+    card.locator("#infoDavUrl").wait_for(state="visible")
+    check("back to the drive's setting: served (207)", propfind(plain_url) == SERVED)
+    close_info(page)
+    drive_webdav(page, "Turn off WebDAV", "Turn on WebDAV")
+    check(
+        "the drive turned off: neither is served (404)",
+        propfind(plain_url) == NOT_SERVED and propfind(sibling_url) == NOT_SERVED,
+    )
+    card = open_info(page, SIBLING)
+    check(
+        "and its volume says: %r" % card.locator("#infoDavSel option:checked").inner_text(),
+        card.locator("#infoDavSel option:checked").inner_text() == "Same as the drive (Off)"
+        and not card.locator("#infoDavUrl").is_visible(),
+    )
     close_info(page)
     drive_webdav(page, "Turn on WebDAV", "Turn off WebDAV")
-    check("the drive turned on again: both served (207)", propfind(url) == SERVED and propfind(sibling_url) == SERVED)
 
     # an encrypted volume this browser has not attached
     card = open_info(page, ENCRYPTED)
@@ -210,6 +223,7 @@ with sync_playwright() as pw:
     # the history
     page.goto(BASE + "/#/events")
     page.locator("#evKind").select_option(label="Drive WebDAV changed")
+    page.get_by_text(f"set WebDAV on for drive {DRIVE}").first.wait_for(state="visible")
     page.get_by_text(f"set WebDAV off for drive {DRIVE}").first.wait_for(state="visible")
     page.locator("#evKind").select_option(label="Volume WebDAV changed")
     page.get_by_text(f"set WebDAV on for volume {PLAIN}").first.wait_for(state="visible")
@@ -240,10 +254,10 @@ with sync_playwright() as pw:
     shot(page, "webdav-phone-card.png")
     card.locator("#infoDavSel").select_option("off")
     u.wait_for(state="hidden")
-    check("phone: Off from the card (404)", propfind(url) == NOT_SERVED)
+    check("phone: Off from the card (404)", propfind(plain_url) == NOT_SERVED)
     card.locator("#infoDavSel").select_option("drive")
     u.wait_for(state="visible")
-    check("phone: back on (207)", propfind(url) == SERVED)
+    check("phone: back on (207)", propfind(plain_url) == SERVED)
     ctx.close()
     browser.close()
 

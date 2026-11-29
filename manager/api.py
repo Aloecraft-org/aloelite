@@ -67,7 +67,13 @@ from .config import check as check_config
 from .config import load as load_config
 from .engine import limits
 from .engine.direct import FRONTEND_DIRECT, DirectSessionRegistry, drop_unwritten
-from .engine.store import FilesystemRecord, VolumeRecord, VolumeStore, webdav_on
+from .engine.store import (
+    FilesystemRecord,
+    VolumeRecord,
+    VolumeStore,
+    drive_webdav_on,
+    webdav_on,
+)
 from .engine.supervisor import MOUNT_NAME_RE
 from .events import KINDS as EVENT_KINDS
 from .events import PAGE_DEFAULT as EVENTS_PAGE
@@ -516,7 +522,7 @@ def create_app(
     def _drive_webdav(fsr: FilesystemRecord) -> dict | None:
         if not app.config["WEBDAV"]:
             return None
-        return {"setting": fsr.webdav, "on": fsr.webdav is not False}
+        return {"setting": fsr.webdav, "on": drive_webdav_on(fsr)}
 
     def _volume_webdav(rec: VolumeRecord) -> dict | None:
         """A volume's setting, what is in force for it (`on`), whether a
@@ -2199,10 +2205,11 @@ def create_app(
         return render_template("admin.html")
 
     # -- WebDAV (opt-in) ----------------------------------------------------
-    # Off unless asked for. It is a second, write-capable surface on every
-    # volume its settings do not turn it off for (PUT .../webdav above), and
-    # unlike the JSON API it is the feature that tempts people to bind past
-    # loopback -- so it does not appear by accident.
+    # Off unless asked for, twice: by the host at start-up, and then for a
+    # drive or a volume (PUT .../webdav above). It is a second, write-capable
+    # surface on each volume it is turned on for, and unlike the JSON API it
+    # is the feature that tempts people to bind past loopback -- so it does
+    # not appear by accident.
     if webdav:
         from .dav import create_dav_blueprint
 

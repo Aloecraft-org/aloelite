@@ -318,16 +318,15 @@ host path the manifest grants.
   says why. A volume that browsers or WebDAV clients have attached is
   detached from them before it is mounted, by a drive's mount and by
   a volume's own, because a volume has one frontend at a time.
-- **WebDAV can be turned on and off for a drive and for a volume.**
+- **WebDAV is turned on and off for a drive and for a volume.**
   On a drive manager that serves WebDAV (`--webdav`), a drive's
-  three-dot menu has "Turn off WebDAV" and "Turn on WebDAV", and a
+  three-dot menu has "Turn on WebDAV" and "Turn off WebDAV", and a
   volume's Info card has a WebDAV section: "Same as the drive", "On"
   or "Off", and the volume's address with a Copy button. A volume's
   own setting wins, then its drive's, and with neither set the volume
-  is served, so a host that serves WebDAV today serves the same
-  volumes until someone turns one off. A volume that is off answers
-  `404` on `/dav`, by id and by name, and its name no longer makes
-  another volume's ambiguous. Over the API the settings are `PUT
+  is not served. A volume that is not served answers `404` on `/dav`,
+  by id and by name, and its name no longer makes another volume's
+  ambiguous. Over the API the settings are `PUT
   /filesystems/<id>/webdav` and `PUT /volumes/<id>/webdav` with
   `{"enabled": true | false | null}`, `GET /filesystems` reports
   `webdav` for each drive and volume, `policy.webdav`
@@ -341,6 +340,14 @@ host path the manifest grants.
 
 ### Changed
 
+- **`--webdav` by itself no longer serves every volume.** A drive
+  manager started with `--webdav` (or `ALOELITE_WEBDAV=1`) served
+  every volume on `/dav`. It now serves the volumes WebDAV is turned
+  on for, by their own setting or their drive's, and none until then.
+  After an upgrade a WebDAV client finds no volume (`404`) until
+  WebDAV is turned on for the drive (its menu in the web UI, or `PUT
+  /filesystems/<id>/webdav`) or for the volume (its Info card, or
+  `PUT /volumes/<id>/webdav`). The setting is kept across restarts.
 - **aloelite has a new logo**, in the new Aloecraft family: the
   Aloecraft drop on its blue disc, with an open folder carrying a small drop
   in front of it. It replaces the old logo and favicon in `doc/`, and

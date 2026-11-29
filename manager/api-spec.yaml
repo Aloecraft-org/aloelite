@@ -517,7 +517,7 @@ routes:
     note: >
       The host's switch (--webdav) is the gate; under it a volume's own
       setting wins, else its drive's (PUT /filesystems/<fid>/webdav), else
-      on. `setting` is the volume's own, `on` is what is in force, and
+      off. `setting` is the volume's own, `on` is what is in force, and
       `served` is whether a client gets the volume right now: a volume
       mounted on the host is not served while it is (the WebDAV frontend
       answers 409), because a volume has one frontend. `path` is the path
@@ -690,7 +690,8 @@ routes:
     auth: open
     note: >
       What the drive's volumes get unless one has a setting of its own
-      (PUT /volumes/<vid>/webdav).
+      (PUT /volumes/<vid>/webdav). A drive without a setting gives them
+      off.
 
   - path: /filesystems/<fid>/export
     method: GET

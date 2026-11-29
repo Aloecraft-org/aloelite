@@ -11,7 +11,7 @@
 [Troubleshooting](/doc/TROUBLESHOOTING.md) | [Requirements Spec](/doc/REQUIREMENTS.md) | [Encryption Spec](/doc/ENCRYPTION.md) | [Benchmarks](/doc/BENCHMARKS.md) | [Roadmap](/doc/ROADMAP.md)
 </div>
 
-The WebDAV frontend (`manager/dav.py`) serves every volume over HTTP as a
+The WebDAV frontend (`manager/dav.py`) serves a volume over HTTP as a
 network drive. It is a **peer of FUSE, not a layer on it**: of the four
 frontends only FUSE consumes POSIX syscalls, and this one consumes the ops API
 through the same `DirectSessionRegistry` the browser UI uses. So it needs no
@@ -35,13 +35,17 @@ built and what was deliberately left out.
 
 ## 1. Running it
 
-WebDAV is **off by default** and must be asked for. It is a second,
-write-capable surface on every volume, and it is the feature that tempts people
-to bind past loopback, so it does not appear by accident.
+WebDAV is **off by default** and must be asked for twice: by the host at
+start-up, and then for each drive or volume. It is a second, write-capable
+surface on a volume, and it is the feature that tempts people to bind past
+loopback, so it does not appear by accident.
 
 ```bash
 aloelite-web --webdav                 # or ALOELITE_WEBDAV=1
 ```
+
+That alone serves no volume. WebDAV is then turned on for a drive or for a
+volume ([Which volumes](#which-volumes)).
 
 `DAV: 1, 2` is advertised, so Finder and Explorer mount read-write.
 
@@ -65,16 +69,16 @@ net use Z: https://host.example.org:8080/dav/<vid>
 ### Which volumes
 
 A drive and a volume each have a WebDAV setting: on, off, or unset. A volume's
-own setting wins, then its drive's, and with neither set the volume is served.
-In the drive manager's page a drive's setting is in the drive's menu and a
-volume's is on its Info card, beside the volume's address. Over the API they
-are `PUT /filesystems/<id>/webdav` and `PUT /volumes/<id>/webdav`, described in
-[volume_manager.md](/doc/volume_manager.md). The `policy.webdav` setting says
-who may change them.
+own setting wins, then its drive's, and with neither set the volume is not
+served. In the drive manager's page a drive's setting is in the drive's menu
+and a volume's is on its Info card, beside the volume's address. Over the API
+they are `PUT /filesystems/<id>/webdav` and `PUT /volumes/<id>/webdav`,
+described in [volume_manager.md](/doc/volume_manager.md). The `policy.webdav`
+setting says who may change them.
 
 | Volume | Answer on `/dav` |
 |---|---|
-| Off, by its own setting or its drive's | `404`, as for a volume that does not exist |
+| Not on: off by its own setting or its drive's, or neither is set | `404`, as for a volume that does not exist |
 | Mounted on the host (FUSE) | `409` until it is unmounted: a volume has one frontend at a time. A plain volume asks for the sign-in first while sign-in is on. |
 
 ### Authentication

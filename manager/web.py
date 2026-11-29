@@ -81,9 +81,11 @@ def main() -> int:
     ap.add_argument(
         "--webdav",
         action="store_true",
-        help="serve every volume over WebDAV at /dav/<volume-id> (RFC 4918 "
+        help="serve WebDAV at /dav/<volume-id> (RFC 4918 "
         "class 2: LOCK/UNLOCK, so macOS Finder mounts read-write and the "
-        "Windows redirector survives its first save). Off by default; "
+        "Windows redirector survives its first save) for each drive or "
+        "volume it is then turned on for, in the page or with PUT "
+        "/filesystems/<id>/webdav. Off by default; "
         "encrypted volumes authenticate with HTTP Basic where the password "
         "is the PIN, so serving this off loopback requires TLS "
         "(--tls-self-signed or --tls-cert/--tls-key).",

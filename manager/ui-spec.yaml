@@ -139,7 +139,7 @@ drive_mount:
 webdav:
   rule: >
     A drive has a setting and a volume has one. A volume's own wins, else
-    its drive's, else on.
+    its drive's, else off: nothing is served until someone turns it on.
   drive:
     # One of the two is in a drive's three-dot menu, by what is in force.
     actions:
@@ -150,7 +150,7 @@ webdav:
     id: infoDav
     heading: WebDAV
     # The setting, where this person may change it: a volume without one of
-    # its own says what its drive gives it, as "Same as the drive (On)".
+    # its own says what its drive gives it, as "Same as the drive (Off)".
     options: [Same as the drive, "On", "Off"]
     # Otherwise the same as a property, with what is in force: On or Off.
     status: Status

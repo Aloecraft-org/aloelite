@@ -115,16 +115,20 @@ class VolumeRecord:
         return cls(**{k: v for k, v in d.items() if k in fields})
 
 
+def drive_webdav_on(drive: FilesystemRecord | None) -> bool:
+    """What a drive gives the volumes that have no WebDAV setting of their
+    own: its setting, else off. Off is the last word (the owner's call): the
+    host's switch alone serves nothing, and a volume is reachable over
+    WebDAV only once someone turned it on, for the volume or for its drive."""
+    return drive is not None and drive.webdav is True
+
+
 def webdav_on(volume: VolumeRecord, drive: FilesystemRecord | None) -> bool:
     """Whether WebDAV serves `volume` on a host that serves WebDAV: the
-    volume's own setting, else its drive's, else on. On is the last word so
-    that a host which served every volume before the settings existed still
-    does, until someone turns one off."""
+    volume's own setting, else what its drive gives it (drive_webdav_on)."""
     if volume.webdav is not None:
         return volume.webdav
-    if drive is not None and drive.webdav is not None:
-        return drive.webdav
-    return True
+    return drive_webdav_on(drive)
 
 
 @runtime_checkable
@@ -333,6 +337,7 @@ __all__ = [
     "VolumeRecord",
     "VolumeStore",
     "JsonVolumeStore",
+    "drive_webdav_on",
     "webdav_on",
 ]
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
