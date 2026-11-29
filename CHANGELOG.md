@@ -299,7 +299,7 @@ host path the manifest grants.
 ### Changed
 
 - **aloelite has a new logo**, in the new Aloecraft family: the
-  Aloecraft drop on its blue disc, with a folder carrying a small drop
+  Aloecraft drop on its blue disc, with an open folder carrying a small drop
   in front of it. It replaces the old logo and favicon in `doc/`, and
   the Drive Manager now has a favicon, a home-screen icon, and the
   logo as its sidebar brand. Its page calls itself Aloelite beside the
