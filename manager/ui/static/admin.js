@@ -727,6 +727,11 @@ function app() {
     // volume, which is there for as long as the card is: `info` is not
     // while the card loads.
     get infoDavPin() { return !!(this.infoDav?.on && this.infoVol?.encrypted); },
+    // A plain volume's WebDAV takes a drive manager user's name and password
+    // while sign-in is on, and no credential while it is off.
+    get infoDavUser() {
+      return !!(this.infoDav?.on && this.infoVol && !this.infoVol.encrypted && this.usersOn);
+    },
     _infoDavSync() {
       const set = this.infoDav?.setting;
       this.infoDavMode = set == null ? 'drive' : (set ? 'on' : 'off');

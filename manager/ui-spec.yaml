@@ -156,14 +156,17 @@ webdav:
     status: Status
     shows: >
       While WebDAV is on for the volume: its address, which is the page's
-      own origin and the volume's path, with a Copy button; for an
-      encrypted volume, that the password is the volume's PIN. A volume
-      mounted on the host is not served while it is, and the address says
-      so in its place.
+      own origin and the volume's path, with a Copy button, and what a
+      client signs in with. For an encrypted volume that is the volume's
+      PIN as the password; for a plain volume while sign-in is on, a drive
+      manager user's name and password; for a plain volume while sign-in is
+      off, nothing, and the card has no such row. A volume mounted on the
+      host is not served while it is, and the address says so in its place.
     address: Address
     copy: Copy
     paused: Not served while mounted on the host
     password: [Password, The volume's PIN]
+    sign_in: [Sign-in, Drive manager user]
 
 # ----------------------------------------------------------------------------
 # Regions. `id` is the element a test or a script may rely on.

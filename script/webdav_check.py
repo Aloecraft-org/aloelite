@@ -153,6 +153,7 @@ with sync_playwright() as pw:
     check("On: a WebDAV client gets the volume at that address (207)", propfind(url) == SERVED)
     check("On: the other volume of the drive is still not served (404)", propfind(sibling_url) == NOT_SERVED)
     check("a plain volume names no password", not dav.get_by_text("Password").is_visible())
+    check("with sign-in off it names no sign-in either", not dav.get_by_text("Sign-in").is_visible())
     shot(page, "webdav-info-card.png")
     card.locator("#infoDavCopy").click()
     page.get_by_text("Address copied").wait_for(state="visible")

@@ -191,10 +191,15 @@ def test_webdav_is_set_from_a_drive_s_menu_and_a_volume_s_info_card():
     same, on, off = volume["options"]
     assert f">{on}</option>" in card and f">{off}</option>" in card
     assert f"`{same} (" in _SCRIPT, "the unset option does not say what the drive gives"
-    for label in (volume["status"], volume["address"], volume["password"][0]):
+    labels = (volume["status"], volume["address"])
+    for label in (*labels, volume["password"][0], volume["sign_in"][0]):
         assert f">{label}</dt>" in card, label
-    for value in (volume["paused"], volume["password"][1]):
+    for value in (volume["paused"], volume["password"][1], volume["sign_in"][1]):
         assert f">{value}</" in card, value
+    # which of the two a volume has: the PIN if it is encrypted, else a
+    # user while sign-in is on
+    assert "this.infoDav?.on && this.infoVol?.encrypted" in _SCRIPT
+    assert "!this.infoVol.encrypted && this.usersOn" in _SCRIPT
     assert f">{volume['copy']}</button>" in card
     # offered only where the host serves it: a drive or a volume then has
     # `webdav`, and the card's section hangs on the volume's
