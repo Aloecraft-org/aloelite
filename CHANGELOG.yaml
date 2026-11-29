@@ -83,6 +83,25 @@ releases:
       second is an Extism plug-in: the engine in a WebAssembly sandbox,
       callable from any language with an Extism SDK, with the volume on a
       host path the manifest grants.
+    upgrading: |
+      **Era-5 files do not open on 0.4.x builds.** 0.4.0 wrote era 3.
+      Opening an era-3 or era-4 file with this build, in either engine,
+      migrates it in place and there is no way back: 0.4.0 then refuses it
+      as written by a newer aloelite. Export first if you need to keep
+      reading it with an older build.
+    known_issues:
+      - |
+        **PostgreSQL on the Python FUSE daemon does not finish loading
+        `pgbench` at scale 5.** In the benchmark job a server process
+        crashes about ten minutes into the load, on plain and convergent
+        volumes alike, and the job has failed for that reason on every push
+        to `main` since the suite arrived. The Rust daemon runs the same
+        load (about 146 tps). Use `aloelite-fuse` from the Rust build for a
+        database.
+      - |
+        **Nothing restarts a FUSE mount whose process dies.** The drive
+        manager detaches the dead session and the volume reads mounted but
+        not ready until it is unmounted.
     added:
       - |
         **`delete_volume`: a volume can be deleted from a file that holds
@@ -816,6 +835,18 @@ releases:
         aloelite can be linked into it as a library rather than loaded as a
         separate module. The browser suite passes unchanged on it. (#8)
     fixed:
+      - |
+        **A FUSE mount name stays inside the mount directory.** `POST
+        /volumes/<id>/mount` took `mount_name` as a path, so `"../x"` made
+        the drive manager create a directory outside its mount directory,
+        open it to everyone and mount the volume over it. A mount name is
+        now one directory name and anything else answers 400; a persisted
+        mount with such a name is refused at start and logged.
+      - |
+        **`install.sh dev` and `install.ps1 dev` take the newest dev
+        build.** They took the first dev build in the index, which need not
+        list them in order: the mirror's put `dev.12` above `dev.9` above
+        `dev.11`. They now take the highest number.
       - |
         **The Drive Manager can FUSE-mount more than one volume.** pyfuse3
         keeps one FUSE session per process, and the manager ran every mount

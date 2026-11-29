@@ -30,6 +30,65 @@ def _seed_backing_db(path: str, rows: int = 500) -> None:
     con.close()
 
 
+def _app_with_one_volume(tmp_path):
+    """A drive manager whose mount directory is tmp_path/mnt, holding one
+    plain volume "abc", with the FUSE backend faked."""
+    sp = os.path.join(tmp_path, "abc.sqlite")
+    _seed_backing_db(sp)
+    mnt = os.path.join(tmp_path, "mnt")
+    os.makedirs(mnt)
+    store = JsonVolumeStore(os.path.join(tmp_path, "volumes.json"))
+    store.put_fs(
+        FilesystemRecord(
+            id="fsabc", display_name="x", sqlite_path=sp, created_at=time.time()
+        )
+    )
+    store.put(
+        VolumeRecord(
+            id="abc",
+            name="x",
+            fs_id="fsabc",
+            encrypted=False,
+            created_at=time.time(),
+            mounted=False,
+            mountpoint=None,
+        )
+    )
+    fb = FakeBackend("ok")
+    sup = MountSupervisor(
+        store,
+        aloelite_root=tmp_path,
+        mnt_dir=mnt,
+        fuse_runner=fb.runner,
+        ready_probe=fb.ready,
+        unmount_cmd=fb.unmount_cmd,
+        ready_timeout=0.5,
+        join_timeout=0.3,
+        poll_interval=0.02,
+    )
+    app = create_app(store, sup, aloelite_root=tmp_path, auth_mode="off")
+    return app.test_client(), store, mnt
+
+
+def test_mount_name_cannot_leave_the_mount_directory(tmp_path):
+    # The manager makes the mount name's directory, opens it to everyone and
+    # mounts over it, often as root: "../x" would do that to any path.
+    c, store, mnt = _app_with_one_volume(tmp_path)
+    outside = os.path.join(tmp_path, "outside")
+    os.makedirs(outside)
+    os.chmod(outside, 0o700)
+    for name in ("../outside", "..", ".", "a/b", "/etc", ".hidden", "-x", "a\x00b"):
+        r = c.post("/volumes/abc/mount", json={"mount_name": name})
+        assert r.status_code == 400, (name, r.get_json())
+    assert os.stat(outside).st_mode & 0o777 == 0o700
+    assert os.listdir(mnt) == []
+    assert store.get("abc").mounted is False
+
+    r = c.post("/volumes/abc/mount", json={"mount_name": "photos-2026.v1"})
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["mountpoint"] == os.path.join(mnt, "photos-2026.v1")
+
+
 def test_full_request_cycle(tmp_path):
     sp = os.path.join(tmp_path, "abc.sqlite")
     _seed_backing_db(sp)

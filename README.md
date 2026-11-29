@@ -73,7 +73,7 @@ switching between installed ones, removing them.
 For Docker:
 
 ```bash
-docker pull aloecraft/aloelite
+docker pull ghcr.io/aloecraft-org/aloelite
 ```
 
 ## Usage
@@ -101,7 +101,7 @@ aloelite-web
 ```bash
 docker run -d --privileged --device /dev/fuse -p 8080:8080 \
   -v /aloelite-root:/aloelite-root -v /mnt/aloelite:/mnt:rshared \
-  aloecraft/aloelite-manager   # then open http://localhost:8080
+  ghcr.io/aloecraft-org/aloelite   # then open http://localhost:8080
 ```
 
 **FUSE Mount**
@@ -514,7 +514,7 @@ docker run -d --privileged \
   -v /mnt/aloelite:/mnt:rshared \
   --device /dev/fuse \
   -p 8080:8080 \
-  aloecraft/aloelite-manager
+  ghcr.io/aloecraft-org/aloelite
 ```
 
 `/aloelite-root` holds the backing SQLite files and persists across restarts. `/mnt/aloelite` is the host-visible mount root; FUSE mounts inside the container propagate here via `rshared`. `--privileged` (or at minimum `CAP_SYS_ADMIN`) is required for FUSE mounts; direct-mode volumes work in this container too.

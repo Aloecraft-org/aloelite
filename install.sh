@@ -284,7 +284,11 @@ resolve() {
     case "$1" in
         latest) resolve_latest ;;
         dev)
-            tag=$(releases | awk -F'\t' '$2 == "dev" { print $1; exit }')
+            # The highest number, not the first row: an index need not list
+            # dev builds in order.
+            tag=$(releases | awk -F'\t' '
+                $2 == "dev" { n = $1; sub(/.*-dev\./, "", n); if (tag == "" || n + 0 > best) { best = n + 0; tag = $1 } }
+                END { print tag }')
             [ -n "$tag" ] || die "no dev build is published (see '$SELF list-all')"
             printf '%s\n' "$tag" ;;
         v*) printf '%s\n' "$1" ;;

@@ -386,7 +386,7 @@ routes:
       pin_file: "string, read the PIN from this file (fuse mode)"
     responses:
       200: "{mounted: true, ...} — sets the session cookie for a gated volume"
-      400: "missing/!invalid pin, or a bad mode/persist/pin_env/pin_file combination"
+      400: "missing/!invalid pin, a bad mode/persist/pin_env/pin_file combination, or a mount_name that is not one directory name"
       409: "already mounted, or mount_name is taken"
       500: "the mount attempt failed"
       503: "FUSE is unavailable on this deployment"
