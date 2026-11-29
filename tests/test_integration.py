@@ -15,6 +15,8 @@ import sqlite3
 import tempfile
 import time
 
+import pytest
+
 from manager.api import create_app
 from manager.engine.store import FilesystemRecord, JsonVolumeStore, VolumeRecord
 from manager.engine.supervisor import MountSupervisor
@@ -89,6 +91,8 @@ def test_mount_name_cannot_leave_the_mount_directory(tmp_path):
     assert r.get_json()["mountpoint"] == os.path.join(mnt, "photos-2026.v1")
 
 
+# the drive manager serves SQLite files (export, import, its own state)
+@pytest.mark.sqlite_only
 def test_full_request_cycle(tmp_path):
     sp = os.path.join(tmp_path, "abc.sqlite")
     _seed_backing_db(sp)

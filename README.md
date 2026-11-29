@@ -32,6 +32,7 @@ A portable encrypted filesystem stored inside one file
 - [Command Line](#command-line)
 - [Mount API](#mount-api)
 - [FUSE](#fuse)
+- [PostgreSQL](#postgresql)
 - [WebDAV](#webdav)
 - [Drive Manager](#drive-manager)
     + [API](#api)
@@ -428,6 +429,28 @@ index files), and anything that requires hard links. Both usually have a
 configuration escape hatch — point the mmap-backed store at a regular
 directory, or switch the journal mode — while the payload data stays on
 the volume.
+
+## PostgreSQL
+
+The Python engine can keep a volume store in a PostgreSQL database
+(14 or later) instead of a file. Give a `postgresql://` URL wherever a
+file path goes:
+
+```bash
+pip install 'aloelite[postgres]'
+aloelite -f postgresql://user@host/dbname volume create photos
+aloelite-admin -f photos.sqlite -v photos export postgresql://user@host/dbname
+```
+
+```python
+with Aloelite("postgresql://user@host/dbname") as fs:
+    ...
+```
+
+The store is the same tables in the same schema era, so `export` moves a
+volume between a file and a database in either direction. Writers take
+turns, as they do on a file. The drive manager, the Rust build and the
+install script work on files only.
 
 ## WebDAV
 

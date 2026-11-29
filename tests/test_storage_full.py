@@ -18,6 +18,9 @@ import pytest
 from aloelite._sqlite import sqlite3
 from aloelite.aloelite import Aloelite
 
+# SQLite's page limit stands in for a full disk
+pytestmark = pytest.mark.sqlite_only
+
 _LIMIT = 2 * 1024 * 1024
 
 

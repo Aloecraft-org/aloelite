@@ -43,6 +43,11 @@ fuse = [
 bundled-sqlite = [
     "pysqlite3-binary; platform_system == 'Linux'",
 ]
+# A volume store in a PostgreSQL database (aloelite/backends/postgres.py):
+# Aloelite("postgresql://..."). Loaded only when such a reference is opened.
+postgres = [
+    "psycopg[binary]>=3.2",
+]
 test = [
     "pytest",
     # Drives manager/test_s3.py as a REAL S3 client. The S3 frontend exists so

@@ -114,6 +114,48 @@ jobs:
       run: |
         pytest
 
+  # The engine's tests, the conformance suite among them, against a
+  # PostgreSQL store (aloelite/backends/postgres.py): conftest.py opens every
+  # store a test asks for in a schema of its own on this server. 14 is the
+  # floor the backend accepts. `manager/` is not run: the drive manager
+  # serves SQLite files.
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        postgres-version: ["14", "17"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres-version }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ALOELITE_TEST_STORE: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e .[test,postgres]
+
+    - name: Run the engine tests on PostgreSQL
+      run: |
+        pytest tests
+
   # Full suite against sqlite at EXACTLY the capability floor (3.45.0, first
   # jsonb release). setup-python's CPython links libsqlite3 dynamically, so
   # LD_LIBRARY_PATH swaps the library without rebuilding Python. Guards the
