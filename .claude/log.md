@@ -1185,3 +1185,17 @@ re-rendered. The 0.5.0 changelog bullet says "an open folder". No code
 or markup changed.
 
 Checked: technoproj-changelog generate, check and consistency.
+
+## 2026-11-29 Logo: V2 instead of V4
+
+Plan: the owner looked at V4 on main (#41) and said "Actually, make it
+v2 on main". Round 5 "V2": the folder open toward the viewer, flap
+tipped less than V4, no page inside, the inside dark slate. Same files
+as #41; one pull request.
+
+Done: the same six files re-rendered from V2 (doc logo and favicon SVG,
+doc PNGs at 768px, manager favicon and 180px apple-touch icon). The
+changelog's "an open folder" still holds, so it is unchanged.
+
+Checked: doc/aloelite.png matches a fresh render of the round 5 V2 SVG
+(0 pixels differ); test_web_files.
