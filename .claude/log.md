@@ -894,3 +894,11 @@ Learned: both runners already skip everything volume-level, so "the
 same cases in both engines, under the same names" is the convention to
 follow until the suite can do it; and measure before calling a verb
 done, because the foreign key cost was invisible in every test.
+
+Added 00:40 UTC (from `date`): pull request #35, opened 00:39 UTC and
+watched. The "Done" line above says 00:40 and 23 minutes; the clock
+said 00:38 when it was written, 21 minutes after the start. Memory and
+the design doc (rev 35) say what #35 holds and what it left open. The
+AdminLTE port is pull requests #33 and #34 from another thread; they
+and #35 share CHANGELOG.yaml, README.md and this log, so whichever
+merges later needs main merged into it.
