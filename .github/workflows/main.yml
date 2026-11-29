@@ -8,8 +8,18 @@ on:
     # The `!` pattern second, in the same list: `tags` plus `tags-ignore` is
     # rejected at load time and a workflow that does not parse does not run.
     tags: [ 'v*', '!v*-dev.*' ]
+  # `dev` is the integration branch: thread pull requests merge into it,
+  # and it reaches main as one pull request (.claude/rules/integration.md).
+  # It has no push trigger. Every commit on it arrived through a pull
+  # request that ran here, and a push trigger beside `pull_request` is a
+  # second run of the same commit (technoproj ci check). Nothing releases
+  # from it: release.yml cuts dev builds from main only.
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, dev ]
+  # The merge queue (.github/rulesets/dev.json) tests each queued pull
+  # request on top of the ones ahead of it, and merges it only when this
+  # passes there.
+  merge_group:
   # Re-running a green-by-infrastructure-accident commit shouldn't need a
   # push. See the note in publish.yml.
   workflow_dispatch:

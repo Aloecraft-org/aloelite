@@ -1387,3 +1387,32 @@ base to main at 16:44 UTC; GitHub took the change. Merging this branch
 into main gives this branch's tree, the one run 229 tested. A base
 change starts no checks, and this note's push does: they are read on
 the pull request into main before it is marked ready.
+
+## 2026-11-29 a conflict-free pull request flow
+
+Plan: the owner asked for a flow where one merge stops sending every other
+open pull request back for a conflict fix and a full re-run. Nearly every
+conflict was in two places technoproj owns: the top of the newest
+CHANGELOG.yaml entry (and so CHANGELOG.md and changelog.json) and the end
+of this file. So the fix is in technoproj, and this repo takes it up when
+a technoproj release carries it. Here: CI for an integration branch `dev`
+and its merge queue (this pull request), and the rule and authority for
+it (a PROPOSAL pull request of its own).
+
+Done:
+- technoproj #28: changelog fragments (`changes/<pr>-<slug>.yaml`,
+  folded at release by `technoproj-changelog fold`) and the run log as
+  one file per run (`.claude/log/YYYY-MM-DD-slug.md`). Not released.
+- Here: main.yml runs on pull requests into `dev` and on `merge_group`;
+  benchmark.yml's smoke job on pull requests into `dev`. No push trigger
+  on `dev` (technoproj ci check), and nothing releases from it.
+- `.github/rulesets/dev.json`: the ruleset the owner imports for `dev`,
+  with the nine CI/CD jobs required and a merge queue.
+- `dev` created from main at d58bbdb.
+
+Found, not changed: release.yml's concurrency never cancels, which
+technoproj ci check (on technoproj main, not v0.4.1) reports.
+
+Next: the owner merges technoproj #28 and cuts a technoproj release; then
+one pull request here bumps the pin, places the new shared rules, turns
+on `fragments` and starts `.claude/log/`.
