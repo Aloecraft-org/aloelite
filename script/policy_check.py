@@ -33,7 +33,7 @@ USER, USER_PW = "sam", "sam's own password"
 CHROMIUM = os.environ.get("CHROMIUM")
 SHOTS = os.environ.get("ALOELITE_SHOTS")  # a directory: also save screenshots
 H = {"X-Aloelite": "1"}
-DRIVE_LIMIT = "This host limits a drive to 1.0 MB"  # as the page writes a size
+DRIVE_LIMIT = "Drive limit: 1.0 MB"  # as the page writes a size
 failures = []
 page_errors = []
 
@@ -121,10 +121,10 @@ def run_desktop(page):
     sign_in(page, USER, USER_PW)
     rail = page.locator("#rail")
     check(
-        "user, no drive: the rail says only an admin can create one",
-        "only an admin can create a drive" in page.locator("#noCreate").inner_text()
+        "user, no drive: the rail says drive creation is for admins",
+        "Drive creation: admins only" in page.locator("#noCreate").inner_text()
         and not rail.get_by_role(
-            "button", name="Create your first volume"
+            "button", name="New volume"
         ).is_visible(),
     )
     items = new_menu(page)
@@ -296,9 +296,9 @@ def run_phone(page):
     page.goto(f"{BASE}/")
     sign_in(page, USER, USER_PW)
     width = page.viewport_size["width"]
-    if not page.locator("#rail.show").count():  # it opens by itself with no volume open
+    if not page.locator("body.sidebar-open #rail").count():  # it opens by itself with no volume open
         page.get_by_role("button", name="Show drives and volumes").click()
-    page.locator("#rail.show").wait_for(timeout=5000)
+    page.locator("body.sidebar-open #rail").wait_for(timeout=5000)
     page.wait_for_timeout(400)
     items = new_menu(page)
     box = page.locator("#newMenu + .dropdown-menu").bounding_box()

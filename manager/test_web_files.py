@@ -429,7 +429,8 @@ def test_admin_page_is_self_contained(client):
     assert "cdn.jsdelivr.net" not in body
     assert "unpkg.com" not in body
     for asset in (
-        "bootstrap.min.css",
+        "adminlte.min.css",
+        "adminlte.min.js",
         "alpine.min.js",
         "bootstrap.bundle.min.js",
         "admin.js",

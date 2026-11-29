@@ -902,3 +902,43 @@ the design doc (rev 35) say what #35 holds and what it left open. The
 AdminLTE port is pull requests #33 and #34 from another thread; they
 and #35 share CHANGELOG.yaml, README.md and this log, so whichever
 merges later needs main merged into it.
+
+## 2026-11-29 AdminLTE port, run 1: the shell
+
+Plan (thread "Port drive manager to AdminLTE", started 00:15 UTC on the
+owner's request to run it alongside step 6's back-end work): vendor
+AdminLTE 4, verify its stylesheet replaces bootstrap.min.css and its
+sidebar script copes with Alpine's menu, swap the top bar and rail for its
+header and sidebar with every browser check green, then open one pull
+request. Only manager/ui/, the UI spec and script/*_check.py are touched
+(plus the shared changelog, README is unchanged).
+
+Done:
+- AdminLTE 4.10.0 (2026-10-01, MIT) vendored: adminlte.min.css (Bootstrap
+  5.3.8 compiled with the layout, its peer dependency matches our bundle)
+  replaces bootstrap.min.css; adminlte.min.js loads after bootstrap's.
+  Its push menu, treeview and colour toggles are delegated click handlers
+  on document, so markup Alpine renders later works.
+- Shell: .app-wrapper / .app-header / .app-sidebar (#rail) / .app-main.
+  The wrapper is pinned to the viewport so the rail, the explorer and the
+  details column scroll on their own as before (our old .app-main is now
+  .mgr-content; .app-main is AdminLTE's). Phone: sidebar-expand-md, the
+  drawer is open while body has .sidebar-open; a closed drawer is also
+  visibility:hidden so Tab skips it; Escape closes it as offcanvas did.
+- Gotchas found: AdminLTE's colour mode would follow a dark OS setting
+  over light-only colours, so data-lte-color-mode="off". Its
+  accessibility script reads out every added .alert-success/.alert-danger
+  element through its own live region, so toasts were announced twice;
+  each toast now sits inside a plain role=status wrapper.
+- The owner said yes (00:25 UTC, decision card) to shortening the older
+  text: "No drives", "New volume", "Import a drive: + New",
+  "Drive creation: admins only", "Drive limit: 1.0 MB", "No volume open",
+  "Empty folder", "No matches for ...", the users and events intros, the
+  PIN and password hints, the confirm bodies. The delete-volume dialog is
+  left as it is: the parallel thread is building the delete verb.
+
+Checked: all six browser checks, pytest manager (375 passed), pinned ruff,
+technoproj check, changelog check and consistency.
+
+Next (run 2): tables and panels as AdminLTE cards, a phone pass, and the
+header and sidebar-brand heights (they differ by a few pixels).

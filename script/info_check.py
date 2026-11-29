@@ -210,9 +210,9 @@ def run_phone(page):
     page.goto(f"{BASE}/")
     page.wait_for_timeout(800)
     width, height = page.viewport_size["width"], page.viewport_size["height"]
-    if not page.locator("#rail.show").count():  # it opens by itself with no volume open
+    if not page.locator("body.sidebar-open #rail").count():  # it opens by itself with no volume open
         page.get_by_role("button", name="Show drives and volumes").click()
-    page.locator("#rail.show").wait_for(timeout=5000)
+    page.locator("body.sidebar-open #rail").wait_for(timeout=5000)
     page.wait_for_timeout(400)
     card = open_info(page, "db")
     box = card.locator(".modal-content").bounding_box()
