@@ -752,3 +752,9 @@ it; said in the reply.
 Learned: the owner reads a card as a properties panel. A heading or a
 field is a noun, a property is a bare value, a hint is one line. Write
 that first, not a sentence to be cut down later.
+
+Added 23:59 UTC: a prune that removes something without a whole page
+coming free (an empty deleted file, or content another file still
+holds) reports "No space freed.", and one that finds nothing reports
+"Nothing to free." For a minute both said "Nothing to free.", which was
+not true of the first: what it removed is gone for good.

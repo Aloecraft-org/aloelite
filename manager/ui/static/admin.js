@@ -667,9 +667,11 @@ function app() {
         const r = await this.api('POST', `/volumes/${this.infoVol.id}/prune`);
         if (r.ok) {
           const d = r.data;
-          // no whole page came free: to someone after room, nothing did
+          // Something can be removed without a whole page coming free (an
+          // empty file, or content another file still holds): say so, since
+          // it is gone for good, and do not call that "nothing".
           this.infoFreed = d.freed_bytes ? `Freed ${this.fmtBytes(d.freed_bytes)}.`
-            : 'Nothing to free.';
+            : (d.entries || d.versions || d.chunks ? 'No space freed.' : 'Nothing to free.');
           this.addLog(`Freed up space in "${this.infoVol.name}": ${this.infoFreed}`);
         } else this.infoErr = r.data?.error || `Could not free up space (${r.status}).`;
       } catch { this.infoErr = 'Could not reach API.'; }
