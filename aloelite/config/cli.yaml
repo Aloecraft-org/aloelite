@@ -45,7 +45,7 @@ verbs:
   rm:      {scope: mount, args: [{name: path}], flags: {recursive: [-r, --recursive], purge: [--purge]}}
   mv:      {scope: mount, args: [{name: src}, {name: dst}]}
   volumes: {scope: file}
-  volume:  {scope: file, sub: {ls: {}, create: {args: [{name: name}]}, set: {}}}
+  volume:  {scope: file, sub: {ls: {}, create: {args: [{name: name}]}, set: {}, delete: {args: [{name: name}], flags: {force: [--force]}}}}
   mounts:  {scope: file, flags: {all: [--all]}}
   prune:   {scope: file, flags: {vacuum: [--vacuum]}}
   pin:     {scope: file, sub: {check: {}}}

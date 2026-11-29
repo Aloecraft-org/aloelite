@@ -43,6 +43,8 @@ pub struct Positional {
 pub struct Sub {
     pub name: &'static str,
     pub args: &'static [Positional],
+    /// Flags of this sub-verb alone; they are accepted after its name.
+    pub flags: &'static [Flag],
 }
 
 #[derive(Debug)]
@@ -195,17 +197,28 @@ pub const VERBS: &[Verb] = &[
             Sub {
                 name: "ls",
                 args: &[],
+                flags: &[],
             },
             Sub {
                 name: "create",
                 args: &[req("name")],
+                flags: &[],
             },
             Sub {
                 name: "set",
                 args: &[],
+                flags: &[],
+            },
+            Sub {
+                name: "delete",
+                args: &[req("name")],
+                flags: &[Flag {
+                    name: "force",
+                    opts: &["--force"],
+                }],
             },
         ],
-        help: "manage volumes: ls, create NAME (encrypted iff a --pin* flag is given), set (--retention*)",
+        help: "manage volumes: ls, create NAME (encrypted iff a --pin* flag is given), set (--retention*), delete NAME (no undo; --force ends its mounts)",
     },
     Verb {
         name: "mounts",
@@ -237,6 +250,7 @@ pub const VERBS: &[Verb] = &[
         sub: &[Sub {
             name: "check",
             args: &[],
+            flags: &[],
         }],
         help: "PIN utilities: check (verify a PIN against the volume, exit 0/1)",
     },
@@ -510,6 +524,7 @@ pub fn usage() -> String {
 fn parse_verb(verb: &'static Verb, rest: &[String]) -> Result<Command, String> {
     let mut flags = BTreeSet::new();
     let mut positionals: Vec<String> = Vec::new();
+    let mut dashed: Vec<(&str, bool)> = Vec::new();
     let mut only_positionals = false;
     for tok in rest {
         if only_positionals {
@@ -524,19 +539,28 @@ fn parse_verb(verb: &'static Verb, rest: &[String]) -> Result<Command, String> {
             return Err(format!("{}: {}", verb.name, verb.help));
         }
         if tok.starts_with('-') && tok != "-" {
-            let flag = verb
-                .flags
-                .iter()
-                .find(|f| f.opts.contains(&tok.as_str()))
-                .ok_or_else(|| format!("{}: unrecognized arguments: {tok}", verb.name))?;
-            flags.insert(flag.name);
+            if let Some(flag) = verb.flags.iter().find(|f| f.opts.contains(&tok.as_str())) {
+                flags.insert(flag.name);
+            } else {
+                // a sub-verb's own flag, if it has one: settled below, once
+                // the sub-verb is known. It counts only after the sub-verb's
+                // name, as with argparse.
+                dashed.push((tok.as_str(), !positionals.is_empty()));
+            }
         } else {
             positionals.push(tok.clone());
         }
     }
+    let unrecognized = |tok: &str| format!("{}: unrecognized arguments: {tok}", verb.name);
     let (sub, shape): (Option<&'static Sub>, &'static [Positional]) = if verb.sub.is_empty() {
+        if let Some((tok, _)) = dashed.first() {
+            return Err(unrecognized(tok));
+        }
         (None, verb.args)
     } else {
+        if let Some((tok, _)) = dashed.iter().find(|(_, after_sub)| !after_sub) {
+            return Err(unrecognized(tok));
+        }
         if positionals.is_empty() {
             let names: Vec<&str> = verb.sub.iter().map(|s| s.name).collect();
             return Err(format!(
@@ -554,6 +578,14 @@ fn parse_verb(verb: &'static Verb, rest: &[String]) -> Result<Command, String> {
                 names.join(", ")
             )
         })?;
+        for (tok, _) in &dashed {
+            let flag = sub
+                .flags
+                .iter()
+                .find(|f| f.opts.contains(tok))
+                .ok_or_else(|| unrecognized(tok))?;
+            flags.insert(flag.name);
+        }
         (Some(sub), sub.args)
     };
     let required = shape.iter().filter(|p| !p.optional).count();

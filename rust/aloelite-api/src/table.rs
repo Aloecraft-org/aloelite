@@ -42,6 +42,10 @@ pub const OPS: &[Op] = &[
         args: &["volume", "keep"],
     },
     Op {
+        name: "delete_volume",
+        args: &["volume", "force"],
+    },
+    Op {
         name: "list_volumes",
         args: &[],
     },

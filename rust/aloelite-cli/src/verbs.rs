@@ -17,7 +17,7 @@ use crate::fail::{Fail, Result, fail};
 use crate::pin::{self, read_pin};
 use crate::text::{minute_utc, py_dict};
 use crate::transfer::{self, join};
-use crate::volume::{enc_label, is_encrypted, resolve_volume_name, select_volume};
+use crate::volume::{enc_label, is_encrypted, normalize_ref, resolve_volume_name, select_volume};
 
 // ---------------------------------------------------------------------------
 // surface
@@ -162,6 +162,9 @@ fn dispatch(db: &mut Db, g: &Globals, cmd: Option<&Command>, file: &str) -> Resu
                 Some("ls") => volumes(db),
                 Some("create") => volume_create(db, g, cmd.arg("name").unwrap_or_default()),
                 Some("set") => volume_set(db, g),
+                Some("delete") => {
+                    volume_delete(db, cmd.arg("name").unwrap_or_default(), cmd.flag("force"))
+                }
                 _ => fail("unknown volume command"),
             },
             "pin" => match cmd.sub.map(|s| s.name) {
@@ -564,6 +567,44 @@ fn volume_set(db: &mut Db, g: &Globals) -> Result<i32> {
         keep_label(v.retention),
         keep_label(Some(v.retention_on_delete)),
     );
+    Ok(0)
+}
+
+/// `volume delete NAME`: NAME is never defaulted, and a name two volumes
+/// share is refused, because this is the one volume command with no undo.
+fn volume_delete(db: &mut Db, name: &str, force: bool) -> Result<i32> {
+    let vols = ops::list_volumes(db)?;
+    let named: Vec<_> = vols
+        .iter()
+        .filter(|v| v.name.as_deref() == Some(name))
+        .collect();
+    if named.len() > 1 {
+        let ids: Vec<&str> = named.iter().map(|v| v.id.0.as_str()).collect();
+        return fail(format!(
+            "{} volumes are named '{name}'; pass an id: {}",
+            named.len(),
+            ids.join(", ")
+        ));
+    }
+    let wanted = normalize_ref(name);
+    let Some(v) = named
+        .first()
+        .copied()
+        .or_else(|| vols.iter().find(|v| v.id.0 == wanted))
+    else {
+        return fail(format!("no volume named or identified by '{name}'"));
+    };
+    let label = v.name.as_deref().unwrap_or(&v.id.0);
+    match ops::delete_volume(db, &v.id, force) {
+        Ok(()) => {}
+        Err(FsError::MountConflict { .. }) => {
+            return fail(format!(
+                "volume '{label}' is mounted; unmount it, or pass --force to end its mounts with it"
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    }
+    println!("deleted volume '{label}'  {}", v.id.0);
     Ok(0)
 }
 

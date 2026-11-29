@@ -491,6 +491,13 @@ def create_app(
         try:
             with Aloelite(sqlite_path) as fs:
                 limits.cap(fs, config.get("policy.max_drive_size"))
+                if fs.resolve_volume_name(name) is not None:
+                    # the drive holds one this drive manager has no record
+                    # of: made outside it, or left by a "Delete volume" from
+                    # before the engine could delete one
+                    return jsonify(
+                        error="the drive already holds a volume of that name"
+                    ), 409
                 fs.create_volume(
                     name,
                     chunk_size,
@@ -545,6 +552,23 @@ def create_app(
             rec = _require(vid) or rec
         sqlite_path = store.sqlite_path_of(rec)
         fsr = store.get_fs(rec.fs_id)
+        if len(store.volumes_of(rec.fs_id)) > 1:
+            # the drive keeps other volumes, so the engine takes this one out
+            # of it. Forced: this drive manager's own sessions ended above,
+            # and a mount row a crashed session left behind has no lease, so
+            # refusing would leave a volume the page could never delete.
+            from aloelite import errors as aerr  # lazy
+            from aloelite.aloelite import Aloelite  # lazy
+
+            try:
+                with Aloelite(sqlite_path) as fs:
+                    volume = fs.resolve_volume_name(rec.name)
+                    if volume is not None:
+                        fs.delete_volume(volume, force=True)
+            except aerr.Corrupt:
+                return jsonify(
+                    error="the drive is damaged; the volume was not deleted"
+                ), 500
         store.delete(vid)
         _note("volume.deleted", rec=rec, fsr=fsr)
         if not store.volumes_of(rec.fs_id):

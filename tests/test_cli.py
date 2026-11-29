@@ -300,6 +300,48 @@ def test_volumes_and_mounts(fsfile, capsys):
     assert "unmounted" in capsys.readouterr().out  # session-per-invocation retired it
 
 
+def _volumes(path):
+    with Aloelite(path) as fs:
+        return [(v.name, v.id) for v in fs.list_volumes()]
+
+
+def test_volume_delete_destroys_one_volume_and_refuses_what_is_unsafe(fsfile, capsys):
+    from aloelite import operations as ops
+
+    assert run("-f", fsfile, "volume", "create", "gone") == 0
+    with Aloelite(fsfile) as fs:
+        gone = fs.resolve_volume_name("gone")
+        live = ops.mount(fs.db, gone)  # left valid, as a running daemon's is
+        ops.create_entry(fs.db, live, "/f.txt", b"data")
+    capsys.readouterr()
+    # a mounted volume is refused, and the refusal says what to do
+    assert run("-f", fsfile, "volume", "delete", "gone") == 1
+    assert "is mounted" in capsys.readouterr().err
+    assert run("-f", fsfile, "volume", "delete", "nope") == 1
+    assert "no volume named" in capsys.readouterr().err
+    assert [n for n, _ in _volumes(fsfile)] == ["vol", "gone"]
+    # --force ends the mount with it; the other volume is untouched
+    assert run("-f", fsfile, "volume", "delete", "gone", "--force") == 0
+    assert f"deleted volume 'gone'  {gone}" in capsys.readouterr().out
+    assert [n for n, _ in _volumes(fsfile)] == ["vol"]
+    assert run("-f", fsfile, "ls", "/") == 0
+    # a name two volumes share is refused; an id (bare hex too) says which
+    with Aloelite(fsfile) as fs:
+        first, second = fs.create_volume("twin"), fs.create_volume("twin")
+    assert run("-f", fsfile, "volume", "delete", "twin") == 1
+    assert "pass an id" in capsys.readouterr().err
+    assert run("-f", fsfile, "volume", "delete", first.id.replace("-", "")) == 0
+    assert _volumes(fsfile)[1:] == [("twin", second.id)]
+    # the name is never defaulted, and the flag belongs after `delete`
+    with pytest.raises(SystemExit) as usage:
+        run("-f", fsfile, "volume", "delete")
+    assert usage.value.code == 2
+    with pytest.raises(SystemExit) as usage:
+        run("-f", fsfile, "volume", "--force", "delete", "vol")
+    assert usage.value.code == 2
+    assert [n for n, _ in _volumes(fsfile)] == ["vol", "twin"]
+
+
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");

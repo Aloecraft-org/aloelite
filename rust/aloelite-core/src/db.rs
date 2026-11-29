@@ -272,6 +272,13 @@ impl Db {
         stateless_uuid7(ms, &mut self.rng)
     }
 
+    /// Drop this connection's id mint for a volume that no longer exists
+    /// (`delete_volume`). A mint is per volume and nothing else names it.
+    pub(crate) fn forget_volume(&mut self, volume: &VolumeId) {
+        self.mints.remove(volume);
+        self.pending_wm.remove(volume);
+    }
+
     /// Create a node/edge with a host-minted monotonic id, passed to the
     /// template as `:id`. `volume` is `None` only on the import/recovery
     /// path — stateless mint, no watermark.

@@ -28,6 +28,30 @@ host path the manifest grants.
 
 ### Added
 
+- **`delete_volume`: a volume can be deleted from a file that holds
+  others.** Neither engine could; the only way to be rid of a volume
+  was to delete the whole file. The operation removes the volume's
+  nodes, placements, content, mounts and locks, and the volume row
+  with its wrapped key, in one transaction, and sweeps the pool
+  chunks nothing else references, so the space is free when it
+  returns. A chunk another volume also holds stays. A volume with a
+  valid mount is refused with `mount_conflict`; `force` deletes it
+  anyway, and such a mount is `mount_invalid` at its next operation.
+  No PIN is asked for. It is in both engines and every frontend that
+  dispatches from the operation table, and on the command line as
+  `aloelite volume delete NAME [--force]`, which refuses a name two
+  volumes share and takes an id for one of them.
+
+  The conformance suite cannot call it: a scenario step acts through
+  a mount, and this operation takes the file. Each engine holds it
+  with the same ten cases as its own tests.
+
+  Deleting is slow in a large file. Removing a node makes SQLite
+  look for placements that still name it as their container, and no
+  index covers that for archived placements, so the cost is the
+  volume's nodes times every placement in the file: 3.8 seconds for
+  an 8,000-file volume beside another of the same size. `prune` and
+  `purge` pay the same per node they remove.
 - **The drive manager has a host policy: whoever runs it decides what
   its clients may do.** Three settings say who may create a drive,
   import one and download one (`policy.create_drive`,
@@ -692,6 +716,19 @@ host path the manifest grants.
 
 ### Fixed
 
+- **"Delete volume" in the drive manager deletes the volume.** In a
+  drive that held other volumes it removed only the drive manager's
+  record: the files stayed in the drive's file, counted toward the
+  drive's size limit and could not be reached from the page, and
+  creating a volume of that name again answered 500. It now calls
+  `delete_volume`, so the room and the name are free again. It
+  forces the delete, having detached every client first, because a
+  mount a crashed session left behind has no lease and would
+  otherwise make the volume impossible to delete from the page.
+  `POST /volumes` answers 409 with a reason when the drive's file
+  already holds a volume of that name that the drive manager has no
+  record of. Volumes an earlier "Delete volume" left in a drive are
+  still there; nothing removes them yet.
 - **A write that fails for a full disk says so.** SQLite ends the
   transaction itself when it cannot grow the file, and the Python
   engine then issued a ROLLBACK with nothing to end, so the caller

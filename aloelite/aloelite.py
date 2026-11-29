@@ -139,6 +139,12 @@ class Aloelite:
         N its last N versions (1, a recycle bin, is the default)."""
         ops.set_retention_on_delete(self._db, volume, keep)
 
+    def delete_volume(self, volume: VolumeId, *, force: bool = False) -> None:
+        """Destroy a volume and everything in it; other volumes are untouched.
+        A valid mount on it raises MountConflict unless force=True. There is
+        no undo."""
+        ops.delete_volume(self._db, volume, force=force)
+
     def resolve_volume_name(self, name: str) -> VolumeId | None:
         """VolumeId for `name`, or None. On duplicates the most recently
         CREATED volume wins: greatest created_at, then greatest id as the

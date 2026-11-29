@@ -28,6 +28,7 @@ from typing import Any
 
 from . import crypto
 from . import pack as packfmt
+from ._sqlite import sqlite3
 from .db import Db, split_chunks
 from .descriptor import Descriptor
 from .errors import (
@@ -336,6 +337,60 @@ def set_retention_on_delete(db: Db, volume: VolumeId, keep: int) -> None:
             "mutation.set_volume_retention_on_delete", {"volume": volume, "keep": keep}
         ):
             raise NotFound("no such volume", volume=volume)
+
+
+def delete_volume(db: Db, volume: VolumeId, *, force: bool = False) -> None:
+    """Destroy a volume and everything in it, in one transaction: its nodes,
+    placements, content, mounts and locks, then the volume row with its
+    wrapped key, then the pool chunks nothing else references. Other volumes
+    of the file are untouched, and a chunk one of them also holds stays.
+
+    A valid mount on the volume refuses with MountConflict, because something
+    may still be using it; `force` deletes anyway, and such a mount is then
+    MountInvalid at its next operation. No PIN is asked for (the volume
+    settings ask for none either). There is no undo.
+
+    Corrupt means a foreign key refused, which only a damaged file does: a
+    placement or a mount of ANOTHER volume naming one of this volume's nodes.
+    Nothing is changed then; health_check names the rows.
+    """
+    try:
+        with db.txn():
+            if db.one("resolution.get_volume", {"volume": volume}) is None:
+                raise NotFound("no such volume", volume=volume)
+            if not force:
+                live = db.one("validation.check_volume_mounted", {"volume": volume})
+                if live is not None:
+                    raise MountConflict(
+                        "the volume is mounted (unmount it, or pass force=True "
+                        "to end its mounts with it)",
+                        volume=volume,
+                        conflicting_mount=live["mount_id"],
+                    )
+            ended = {
+                row["mount_id"]
+                for row in db.all(
+                    "resolution.list_mounts", {"volume": volume, "include_unmounted": 1}
+                )
+            }
+            db.rowcount("mutation.delete_volume_locks", {"volume": volume})
+            db.rowcount("mutation.delete_volume_mounts", {"volume": volume})
+            db.rowcount("mutation.delete_volume_edges", {"volume": volume})
+            db.rowcount("mutation.unlink_root", {"volume": volume})
+            db.rowcount("mutation.delete_volume_nodes", {"volume": volume})
+            db.rowcount("mutation.delete_volume", {"volume": volume})
+            db.rowcount("maintenance.prune_content_chunks")
+    except sqlite3.IntegrityError as exc:
+        raise Corrupt(
+            "something outside the volume still references it; "
+            "nothing was deleted (see health_check)",
+            volume=volume,
+        ) from exc
+    db.forget_volume(volume)
+    # the connection's cipher belonged to one of the mounts that just ended
+    if db.active_session is not None and db.active_session.get("mount_id") in ended:
+        db.active_session = None
+        db.cipher = crypto.IdentityCipher()
 
 
 def mount(
@@ -1771,6 +1826,7 @@ __all__ = [
     "list_volumes",
     "set_default_retention",
     "set_retention_on_delete",
+    "delete_volume",
     "mount",
     "unmount",
     "renew_mount",

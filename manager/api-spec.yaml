@@ -357,13 +357,21 @@ routes:
       400: "name missing, pin/encrypted disagree, or chunk_size outside the host's range"
       403: "no fs_id, and policy.create_drive does not let the caller create a drive"
       404: "fs_id names no filesystem"
-      409: "a volume with that name already exists in that filesystem"
+      409: "a volume with that name already exists in that filesystem, on the page or only in the drive's file"
       507: "the drive is full (policy.max_drive_size, or the host's disk)"
 
   - path: /volumes/<vid>
     method: DELETE
-    summary: forget a volume (and delete its filesystem file when it was the last)
-    responses: {200: "{deleted: true}", 404: "no such volume", 409: "still mounted"}
+    summary: delete a volume and everything in it; the drive's file goes with its last volume
+    responses:
+      204: "deleted; no body"
+      404: "no such volume"
+      500: "the drive's file is damaged; nothing was deleted"
+    note: >
+      Detaches every client and unmounts first. In a drive that keeps other
+      volumes the engine removes this one (delete_volume, forced), so its
+      files stop counting toward the drive's size and its name is free again.
+      There is no undo.
 
   # --- mount lifecycle ------------------------------------------------------
   - path: /volumes/<vid>/mount
