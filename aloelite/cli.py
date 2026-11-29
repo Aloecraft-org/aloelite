@@ -557,7 +557,35 @@ def _cmd_volume(fs: Aloelite, args) -> int:
             f"on delete {_keep_label(v.retention_on_delete)}"
         )
         return 0
+    if args.volume_cmd == "delete":
+        return _cmd_volume_delete(fs, args)
     return _fail("unknown volume command")
+
+
+def _cmd_volume_delete(fs: Aloelite, args) -> int:
+    """`volume delete NAME`: NAME is never defaulted, and a name two volumes
+    share is refused, because this is the one volume command with no undo."""
+    ref = _normalize_volume_ref(args.name)
+    vols = fs.list_volumes()
+    named = [v for v in vols if v.name == args.name]
+    if len(named) > 1:
+        ids = ", ".join(v.id for v in named)
+        return _fail(f"{len(named)} volumes are named {args.name!r}; pass an id: {ids}")
+    match = named or [v for v in vols if v.id == ref]
+    if not match:
+        return _fail(f"no volume named or identified by {args.name!r}")
+    v = match[0]
+    try:
+        fs.delete_volume(v.id, force=args.force)
+    except errors.MountConflict:
+        return _fail(
+            f"volume '{v.name or v.id}' is mounted; unmount it, or pass --force "
+            "to end its mounts with it"
+        )
+    except errors.FsError as e:
+        return _fail(str(e))
+    print(f"deleted volume '{v.name or v.id}'  {v.id}")
+    return 0
 
 
 def _enc_label(fs: Aloelite, vol_id) -> str:
@@ -744,6 +772,16 @@ def _build_parser() -> argparse.ArgumentParser:
     vsub.add_parser(
         "set",
         help="change the -v volume's --retention / --retention-on-delete",
+    )
+    vd = vsub.add_parser(
+        "delete",
+        help="destroy a volume and everything in it (no undo)",
+    )
+    vd.add_argument("name")
+    vd.add_argument(
+        "--force",
+        action="store_true",
+        help="delete even while the volume is mounted, ending its mounts",
     )
 
     p = sub.add_parser("volumes", help="list volumes in the file")

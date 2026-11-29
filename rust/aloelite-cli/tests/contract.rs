@@ -118,6 +118,25 @@ fn each_verb_has_the_declared_shape_and_scope() {
             })
             .unwrap_or_default();
         assert_eq!(subs, declared_subs, "{}: sub-verbs", verb.name);
+        for sub in verb.sub {
+            let flags: BTreeMap<String, Vec<String>> = sub
+                .flags
+                .iter()
+                .map(|f| {
+                    (
+                        f.name.to_owned(),
+                        f.opts.iter().map(|s| (*s).to_owned()).collect(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                flags,
+                declared_flags(&spec["sub"][sub.name]),
+                "{} {}: flags",
+                verb.name,
+                sub.name
+            );
+        }
     }
 }
 
