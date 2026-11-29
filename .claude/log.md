@@ -1430,3 +1430,46 @@ technoproj ci check (on technoproj main, not v0.4.1) reports.
 Next: the owner merges technoproj #28 and cuts a technoproj release; then
 one pull request here bumps the pin, places the new shared rules, turns
 on `fragments` and starts `.claude/log/`.
+
+## 2026-11-29 drive manager, step 6: WebDAV settings in the page
+
+Plan: the owner's go for the next run of step 6 ("Check those out and then
+continue with step 6", after the dev flow landed). Outside the roadmap, like
+the runs before it: roadmap.md is still at I0 Seed. This is this thread's
+first run under .claude/rules/integration.md: the branch starts from `dev`
+(6b818e6, equal to main) and the pull request targets `dev`.
+
+His words for it (2026-11-28): "since WebDAV is already an HTTP protocol,
+this should be fully configurable (if enabled) through the web UI. Like I'd
+want to do it per volume, per drive, etc."
+
+Today WebDAV is one switch at start-up (`--webdav`, ALOELITE_WEBDAV,
+`create_app(webdav=)`), and then `/dav/<volume>` serves every volume.
+
+The reading for this run, to put to him:
+- The start-up switch stays the host's gate ("if enabled"). No page for the
+  host's switch: there is no settings page yet.
+- A drive has a setting and a volume has one. A volume's own setting wins,
+  else its drive's, else on. So a host that serves WebDAV today serves the
+  same volumes after this change, until someone turns one off.
+- A volume WebDAV does not serve does not exist over WebDAV: 404, and its
+  name no longer makes another volume's name ambiguous.
+
+Steps:
+1. Store: `webdav` on FilesystemRecord and VolumeRecord (true, false, or
+   null for "not set"), and one function for what is in force.
+2. dav.py: serve only what is in force. Also mend what #43 left in dav.py:
+   a request for a FUSE-mounted volume opens a direct session and rewrites
+   the record as direct, so the store forgets the host mount. A volume has
+   one frontend, so such a request is refused (409), the record untouched.
+3. API: PUT /filesystems/<fid>/webdav and PUT /volumes/<vid>/webdav, the
+   setting and what is in force on GET /filesystems and GET /volumes,
+   `policy.webdav` for who may change it, two event kinds.
+4. Page: "Turn on WebDAV" and "Turn off WebDAV" in a drive's menu; a WebDAV
+   section on a volume's Info card with the setting and the address.
+5. Tests first for 1 to 3, the page spec and its test, the browser check
+   (CI starts its server with WebDAV on), docs, changelog.
+
+Not in this run: S3 and replication status (the next run of step 6), a
+host-wide switch in the page, WebDAV and a host mount on one volume at the
+same time.
