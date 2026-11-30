@@ -1926,6 +1926,13 @@ def create_app(
 
             def run():
                 with _session(rec) as m:
+                    m.stat(src)  # NotFound, a 404, before the 409 below
+                    if m.exists(dst):
+                        # the engine's move and copy put a second entry of
+                        # that name beside the first, and the one moved is
+                        # the one that cannot be seen; the FUSE branch below
+                        # refuses the same way
+                        return jsonify(error="destination exists"), 409
                     if op == "copy":
                         m.copy(src, dst)
                     else:

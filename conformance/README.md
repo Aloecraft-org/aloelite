@@ -12,6 +12,7 @@ the oracle instead of re-deriving it from the Python and hoping the two agree.
 conformance/
   scenarios/    op sequence -> observable state (this document)
   vectors/      fixed inputs -> exact bytes (see vectors/README.md)
+  manager/      the drive manager's HTTP suite (see manager/README.md)
 ```
 
 Runners live with each implementation. Python's is

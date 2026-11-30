@@ -84,6 +84,22 @@ Merged after 0.5.0 and not in a release yet.
   notebook.fs put report.pdf /docs/report.pdf` answers `not_found`
   until `/docs` exists; the quick start makes it first.
 
+### The drive manager in Rust
+
+Work toward 0.5.1, on `dev` and not in a release yet: the drive
+manager's server rewritten in Rust as `aloelite-web`, beside
+`aloelite-fuse`, serving the same page and API.
+
+- **One HTTP suite for both drive managers**, in
+  `conformance/manager/`: it starts a server as a process and holds
+  it to `manager/api-spec.yaml` over HTTP, so the Python drive
+  manager and the Rust one answer to the same tests. `ALOELITE_WEB`
+  names the server to start.
+- **Moving or copying onto a name in use is refused** with 409, as
+  `api-spec.yaml` says and as a FUSE mount already did. On an
+  attached volume the moved file used to land beside the one in the
+  way and could not be seen, while the request answered 200.
+
 ## [0.5.0] - 2026-11-29
 
 `v0.5.0` &middot; schema era `5`

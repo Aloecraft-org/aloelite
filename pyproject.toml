@@ -43,6 +43,11 @@ fuse = [
 bundled-sqlite = [
     "pysqlite3-binary; platform_system == 'Linux'",
 ]
+# A volume store in a PostgreSQL database (aloelite/backends/postgres.py):
+# Aloelite("postgresql://..."). Loaded only when such a reference is opened.
+postgres = [
+    "psycopg[binary]>=3.2",
+]
 test = [
     "pytest",
     # Drives manager/test_s3.py as a REAL S3 client. The S3 frontend exists so
@@ -73,7 +78,7 @@ manager = ["ui/templates/*.html", "ui/static/*", "api-spec.yaml", "ui-spec.yaml"
 pythonpath = ["."]
 # `manager` carries its own test module alongside the code it covers; naming both
 # roots keeps a bare `pytest` equivalent to what CI runs.
-testpaths = ["tests", "manager"]
+testpaths = ["tests", "manager", "conformance/manager"]
 markers = [
     "fuse: needs /dev/fuse, fusermount3, and the [fuse] extra (real kernel mount)",
 ]
