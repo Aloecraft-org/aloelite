@@ -196,6 +196,41 @@ def test_what_the_host_said_about_mounting_is_in_the_mount_dialogs_only():
         assert lists in _dialog(dialog), f"{dialog} does not show the notes"
     assert _TEMPLATE.count(lists) == 2
     assert "preflightWarnings" not in _TEMPLATE, "a warning is on the page itself"
+    # the status bar words them under Mounts, and its line takes no colour
+    # from them
+    rows = re.search(r"get statusRows\(\) \{(.*?)\n    \},", _SCRIPT, re.S)
+    assert rows and "this.mountNotes.map" in rows.group(1)
+    line = re.search(r"get statusLine\(\) \{(.*?)\n    \},", _SCRIPT, re.S)
+    assert line and "mountNotes" not in line.group(1)
+    assert "preflightWarnings" not in line.group(1)
+
+
+def test_the_status_bar_has_the_line_and_the_rows_the_spec_names():
+    """status: each state of the line and each row is in the script under
+    the spec's words, and the bar asks the route the spec names."""
+    spec = _SPEC["status"]
+    line = re.search(r"get statusLine\(\) \{(.*?)\n    \},", _SCRIPT, re.S)
+    assert line, "admin.js no longer has statusLine"
+    assert re.findall(r"state: '([^']+)'", line.group(1)) == [
+        "Not reachable",
+        "Connecting",
+        "Restarted",
+        "Running",
+    ]
+    assert set(spec["line"]) == set(re.findall(r"state: '([^']+)'", line.group(1)))
+    rows = re.search(r"get statusRows\(\) \{(.*?)\n    \},", _SCRIPT, re.S)
+    assert rows, "admin.js no longer has statusRows"
+    labels = re.findall(r"(?:label: |sw\()'([^']+)'", rows.group(1))
+    assert labels == spec["rows"]
+    assert "'GET', '/health/status'" in _SCRIPT
+    assert "aloe_status" in _SCRIPT, "the open rows are not remembered"
+    bar = re.search(
+        r'<div class="rail-status" id="railStatus">(.*?)</aside>', _TEMPLATE, re.S
+    )
+    assert bar, "the status bar is not the last thing in the rail"
+    assert 'x-for="row in statusRows"' in bar.group(1)
+    assert '@click="location.reload()"' in bar.group(1)
+    assert 'x-show="statusRestarted"' in bar.group(1)
 
 
 def test_a_new_drive_is_made_with_a_table_of_its_volumes():

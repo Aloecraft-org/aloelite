@@ -28,6 +28,31 @@ def _version() -> str:
         return "unknown (not installed)"
 
 
+def _checkout() -> dict | None:
+    """The branch and commit the drive manager runs from, when it runs from
+    a git checkout (an editable install), else None. Asked once at start."""
+    import subprocess
+
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if not os.path.exists(os.path.join(top, ".git")):
+        return None
+    found = {}
+    for key, args in (
+        ("commit", ["rev-parse", "--short", "HEAD"]),
+        ("branch", ["rev-parse", "--abbrev-ref", "HEAD"]),
+    ):
+        try:
+            out = subprocess.run(
+                ["git", "-C", top, *args], capture_output=True, text=True, timeout=5
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if out.returncode != 0 or not out.stdout.strip():
+            return None
+        found[key] = out.stdout.strip()
+    return found
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         prog="aloelite-web",

@@ -40,6 +40,20 @@ function app() {
       'allow_other permitted': { label: 'Other users', value: 'May not see the mount' },
     },
 
+    // The status bar at the foot of the rail: the drive manager's running
+    // state (GET /health/status), asked again every _STATUS_EVERY ms. null
+    // until it has answered. statusDown is since when it has not answered;
+    // statusRestarted, that it answered with another start than the one
+    // this page was loaded from, so the page is older than what serves it.
+    status: null, statusOpen: false, statusDown: null, statusRestarted: false,
+    _statusStarted: null, _statusTimer: null,
+    _STATUS_EVERY: 15000,
+    // What a row says for a switch of the host's.
+    _STATUS_ON: { true: { value: 'On', cls: 'on' }, false: { value: 'Off', cls: 'off' } },
+    // How the address row describes the connection, by GET /health/status's
+    // address.tls; without TLS it is `local` that decides.
+    _STATUS_TLS: { 'certificate': 'HTTPS', 'self-signed': 'HTTPS, self-signed' },
+
     // The New drive dialog: the drive's name and the volumes it starts
     // with, each {key, name, enc, pin, pin2}.
     ndName: '', ndVols: [], ndChunk: 0, ndAdv: false, ndErr: '', ndBusy: false,
@@ -254,8 +268,10 @@ function app() {
         for (const k of Object.keys(this.railOpen)) if (open[k] === false) this.railOpen[k] = false;
       } catch {}
       try { if (localStorage.getItem('aloe_util') === 'paste') this.utilMode = 'paste'; } catch {}
+      try { this.statusOpen = localStorage.getItem('aloe_status') === 'open'; } catch {}
       await this.loadSession();
       if (!this.needSignIn) await this._start();
+      this.statusWatch();
     },
 
     // Everything that needs the API to answer: run at load, and again after
@@ -275,6 +291,87 @@ function app() {
         const h = await this.api('GET', '/health');
         if (h.ok) this.preflightWarnings = h.data.warnings || [];
       } catch {}
+    },
+
+    // -- status bar ----------------------------------------------------------
+    // Started with the page and kept going through a sign-in: a tab left in
+    // the background does not ask.
+    statusWatch() {
+      if (this._statusTimer) return;
+      this.loadStatus();
+      this._statusTimer = setInterval(
+        () => { if (!document.hidden) this.loadStatus(); }, this._STATUS_EVERY);
+    },
+    async loadStatus() {
+      if (this.needSignIn) return;
+      let r = null;
+      try { r = await this.api('GET', '/health/status'); } catch {}
+      if (!r || !r.ok || !r.data) {
+        // signed out is not down: the sign-in pane says so
+        if (!(r && r.status === 401) && !this.statusDown) this.statusDown = new Date();
+        return;
+      }
+      this.statusDown = null;
+      if (this._statusStarted === null) this._statusStarted = r.data.started;
+      else if (r.data.started !== this._statusStarted) this.statusRestarted = true;
+      this.status = r.data;
+    },
+    statusToggle() {
+      this.statusOpen = !this.statusOpen;
+      try { localStorage.setItem('aloe_status', this.statusOpen ? 'open' : ''); } catch {}
+    },
+    // "main 1a2b3c4" for a drive manager run from a checkout, else ''.
+    get statusCheckout() {
+      const c = this.status?.checkout;
+      return c ? `${c.branch} ${c.commit}` : '';
+    },
+    // The line that is always there: a dot, a state and what follows it.
+    get statusLine() {
+      const s = this.status;
+      if (this.statusDown) {
+        const at = this.statusDown.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        return { dot: 'down', state: 'Not reachable', parts: ['since ' + at] };
+      }
+      if (!s) return { dot: '', state: 'Connecting', parts: [] };
+      if (this.statusRestarted) {
+        // the commit alone: a branch's name can take the whole line
+        return { dot: 'warn', state: 'Restarted', parts: [s.checkout?.commit || s.version] };
+      }
+      return { dot: 'ok', state: 'Running',
+               parts: [s.version, s.mounts.on ? 'Mounts on' : 'Mounts off'] };
+    },
+    // The rows a click opens: {label, value, cls, notes: [{text, cls}]}. A
+    // row is an entry here. One the server keeps for an admin (the address,
+    // the data folder) is absent for anyone else.
+    get statusRows() {
+      const s = this.status;
+      if (!s) return [];
+      const note = (text, cls = '') => ({ text, cls });
+      const sw = (label, on, notes = []) => ({ label, ...this._STATUS_ON[!!on], notes });
+      const rows = [
+        { label: 'Version', value: s.version, cls: '',
+          notes: this.statusCheckout ? [note(this.statusCheckout)] : [] },
+        sw('Mounts', s.mounts.on, s.mounts.on
+          ? [...(s.mounts.dir ? [note(s.mounts.dir, 'mono')] : []),
+             // what the host said at its start that bears on a mount
+             ...this.mountNotes.map(n => note(`${n.label}: ${n.value}`, 'warn'))]
+          // the reason, without the part the row's label already says
+          : [note((s.mounts.missing || '').replace(/^.*: /, ''))]),
+        sw('WebDAV', s.webdav.on, s.webdav.on ? [note('/dav', 'mono')] : []),
+        sw('S3', s.s3.on),
+        sw('Sign-in', s.sign_in.on,
+          this.me ? [note(this.me.name + (this.me.admin ? ', admin' : ''))] : []),
+      ];
+      if (s.address) {
+        const a = s.address;
+        const how = this._STATUS_TLS[a.tls] || (a.local ? 'This computer only' : 'HTTP');
+        rows.push({ label: 'Address', value: `${a.host}:${a.port}`, cls: '',
+                    notes: [note(how, a.tls || a.local ? '' : 'warn')] });
+      }
+      if (s.data_dir) {
+        rows.push({ label: 'Data folder', value: s.data_dir, cls: 'mono', notes: [] });
+      }
+      return rows;
     },
 
     // -- host policy --------------------------------------------------------
@@ -339,6 +436,7 @@ function app() {
           this.me = r.data.user; this.usersOn = true; this.needSignIn = false;
           this.siPass = '';
           await this._start();
+          this.loadStatus();
         } else {
           this.siErr = r.data?.error || `Could not sign in (${r.status}).`;
         }

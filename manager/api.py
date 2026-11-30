@@ -271,6 +271,15 @@ def create_app(
     if webdav is None:
         webdav = os.environ.get("ALOELITE_WEBDAV", "") not in ("", "0")
     app.config["WEBDAV"] = bool(webdav)
+    # What GET /health/status says of this process: when it started (a page that
+    # sees another time has outlived a restart), what it runs, and where it
+    # listens, which only the entrypoint knows (manager/__main__.py).
+    from .web import _checkout, _version
+
+    app.config["STARTED"] = time.time()
+    app.config["VERSION"] = _version()
+    app.config["CHECKOUT"] = _checkout()
+    app.config.setdefault("LISTEN", None)
     # "cookie" (default): the auth gate IS encryption. An unencrypted volume
     # is open to every client exactly as before -- no cookie, no CSRF header,
     # existing scripts and workflows unchanged. An ENCRYPTED volume is
@@ -2437,6 +2446,31 @@ def create_app(
         missing = _NO_SUPERVISOR if supervisor is None else supervisor.fuse_missing()
         out["host_mount"] = {"allowed": missing is None, "missing": missing}
         return jsonify(out), 200
+
+    @app.get("/health/status")
+    def status():
+        """The drive manager's running state, for a person to read: what
+        runs, since when, and which of its ways in are on. Nothing is set
+        here. Where things are on the host (`data_dir`, `mounts.dir`,
+        `address`) is for an admin once sign-in is on, and null for anyone
+        else. `started` changes when the drive manager is started again."""
+        missing = _NO_SUPERVISOR if supervisor is None else supervisor.fuse_missing()
+        admin = not users.enabled or bool(g.get("user") and g.user.admin)
+        return jsonify(
+            version=app.config["VERSION"],
+            checkout=app.config["CHECKOUT"],
+            started=app.config["STARTED"],
+            mounts={
+                "on": missing is None,
+                "missing": missing,
+                "dir": host_mnt_prefix if missing is None and admin else None,
+            },
+            webdav={"on": app.config["WEBDAV"]},
+            s3={"on": s3_frontend is not None},
+            sign_in={"on": users.enabled},
+            address=app.config["LISTEN"] if admin else None,
+            data_dir=os.path.abspath(aloelite_root) if admin else None,
+        ), 200
 
     @app.get("/health")
     def health():

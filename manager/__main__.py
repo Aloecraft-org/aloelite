@@ -26,6 +26,8 @@ from .engine.store import JsonVolumeStore
 from .engine.supervisor import MountSupervisor
 
 VOLUMES_JSON = os.path.join(ALOELITE_ROOT, "volumes.json")
+# What the mount routes answer in direct-only mode, and the status bar shows.
+MOUNTS_OFF = "FUSE mounts are off: start with --mount-dir PATH"
 
 
 def load_host_config():
@@ -60,11 +62,15 @@ def build(store=None, supervisor=None, registry=None, config=None, state=None):
     # lets this user ask for it. In the container: /mnt, seen by the host
     # under HOST_MNT_PREFIX.
     host_mnt = host_mount_dir()
+    direct_only = os.environ.get("ALOELITE_DIRECT_ONLY", "") not in ("", "0")
     supervisor = supervisor or MountSupervisor(
         store,
         aloelite_root=ALOELITE_ROOT,
         mnt_dir=host_mnt or MANAGER_MNT,
         allow_other=allow_other_usable() if host_mnt else True,
+        # direct-only is the drive manager told not to mount: the mount
+        # routes say so (503) instead of trying under the container's /mnt
+        fuse_check=(lambda: MOUNTS_OFF) if direct_only else None,
     )
     registry = registry or DirectSessionRegistry()
     app = create_app(
@@ -80,6 +86,13 @@ def build(store=None, supervisor=None, registry=None, config=None, state=None):
 
 
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def _tls_kind() -> str:
+    """Which certificate HTTPS is served with, for GET /health/status."""
+    if os.environ.get("ALOELITE_TLS_CERT", ""):
+        return "certificate"
+    return "self-signed"
 
 
 def _tls_context(host: str, users: bool = False):
@@ -218,6 +231,12 @@ def main() -> int:
     ssl_context = _tls_context(host, users=users_on)
     scheme = "https" if ssl_context else "http"
 
+    app.config["LISTEN"] = {
+        "host": host,
+        "port": port,
+        "tls": _tls_kind() if ssl_context else None,
+        "local": host in _LOOPBACK,
+    }
     display_host = "localhost" if host in ("127.0.0.1", "::1") else host
     print(f"aloelite drive manager: {scheme}://{display_host}:{port}/")
     print(f"  data root: {ALOELITE_ROOT}")

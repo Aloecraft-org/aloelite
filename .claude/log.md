@@ -2017,3 +2017,29 @@ Done:
 
 Choices of mine the owner has not agreed to: the flag's name; that `--fuse`
 alone still means the container's layout rather than picking a folder.
+
+After the owner's "Status bar looks good" (01:27 UTC):
+- 4: the status bar. `GET /health/status` (under /health so that S3 loses no
+  further volume name; it wants a session, unlike /health) says the version,
+  a checkout's branch and commit, when the process started, and which of
+  mounts, WebDAV, S3 and sign-in are on; the address and the data folder
+  are for an admin once sign-in is on. The page asks it every 15 seconds,
+  shows one line and the rows a click opens, says "Not reachable" while
+  there is no answer and "Restarted" with a Reload button when `started`
+  changed. script/status_check.py runs its own drive manager through a stop
+  and a start, and is in CI's manager-browser job.
+- One thing not as the mock-up drew it: the mock-up's dot turned amber
+  while the host had a note about mounts. On a host run by an ordinary user
+  that note is nearly always there, and a page that always looks warned is
+  what the owner first complained of. The note is amber in the opened rows
+  and the line stays green.
+- Direct-only mode now refuses a FUSE mount (503, "start with --mount-dir
+  PATH") instead of trying one under the container's /mnt, so the bar's
+  "Mounts off" is true of what the routes do.
+- script/dev-manager.sh runs as one function, so that a pull that changes
+  the script does not change it under bash.
+
+Checked: pytest manager (551), ruff, the changelog and technoproj checks;
+in a browser status_check.py, browser_check.py, webdav_check.py,
+drives_check.py, ui_check.py and info_check.py; and the bar on a drive
+manager run by an ordinary user with a drive really mounted.
