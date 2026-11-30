@@ -40,6 +40,7 @@ def test_a_reference_is_printed_without_its_password():
     )
     assert printable("/var/lib/a:b@c.fs") == "/var/lib/a:b@c.fs"
     assert printable("postgresql://me@db/x") == "postgresql://me@db/x"
+    assert printable("mariadb://me:s3cret@db:3306/x") == "mariadb://me:***@db:3306/x"
 
 
 def test_only_a_file_reference_is_a_file():
@@ -63,11 +64,20 @@ def test_every_registered_backend_loads_or_names_the_extra_it_needs():
         assert backend.name in BACKENDS
 
 
-def test_a_backend_without_its_driver_says_which_extra_installs_it(monkeypatch):
-    monkeypatch.setitem(sys.modules, "psycopg", None)  # import psycopg now fails
-    monkeypatch.delitem(sys.modules, "aloelite.backends.postgres", raising=False)
-    with pytest.raises(Unsupported, match=r"aloelite\[postgres\]"):
-        backend_for("postgresql://host/db")
+@pytest.mark.parametrize(
+    "driver, module, extra, ref",
+    [
+        ("psycopg", "postgres", "postgres", "postgresql://host/db"),
+        ("pymysql", "mariadb", "mariadb", "mariadb://host/db"),
+    ],
+)
+def test_a_backend_without_its_driver_says_which_extra_installs_it(
+    monkeypatch, driver, module, extra, ref
+):
+    monkeypatch.setitem(sys.modules, driver, None)  # importing it now fails
+    monkeypatch.delitem(sys.modules, f"aloelite.backends.{module}", raising=False)
+    with pytest.raises(Unsupported, match=rf"aloelite\[{extra}\]"):
+        backend_for(ref)
 
 
 def test_a_dialect_override_wins_only_for_its_backend(tmp_path):

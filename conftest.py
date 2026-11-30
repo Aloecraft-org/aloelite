@@ -3,12 +3,14 @@
 Runs the test suite against a storage backend other than SQLite.
 
     ALOELITE_TEST_STORE=postgresql://user@host/db pytest
+    ALOELITE_TEST_STORE=mariadb://user:password@host/db pytest
 
 With the variable set, every store a test opens by a SQLite reference
-(":memory:" or a file path) is opened in a schema of its own on that server
-instead: a new one per ":memory:", the same one for the same path, so a test
-that closes a file and opens it again finds its data. The schemas are
-dropped when the test ends. Unset, nothing here does anything.
+(":memory:" or a file path) is opened in a store of its own on that server
+instead (a schema on PostgreSQL, a database on MariaDB): a new one per
+":memory:", the same one for the same path, so a test that closes a file and
+opens it again finds its data. The stores are dropped when the test ends.
+Unset, nothing here does anything.
 
 Tests that are about SQLite itself are marked `sqlite_only` and skipped.
 """
@@ -18,6 +20,7 @@ import os
 import threading
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
@@ -39,20 +42,83 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip)
 
 
+class _Postgres:
+    """Each store is a schema of the server's database."""
+
+    schema_file = "schema.postgres.sql"
+
+    def _admin(self):
+        import psycopg
+
+        return psycopg.connect(STORE, autocommit=True)
+
+    def create(self, name):
+        with self._admin() as admin:
+            admin.execute(f'CREATE SCHEMA IF NOT EXISTS "{name}"')
+
+    def drop(self, names):
+        with self._admin() as admin:
+            for name in names:
+                admin.execute(f'DROP SCHEMA IF EXISTS "{name}" CASCADE')
+
+    def ref(self, name):
+        joiner = "&" if "?" in STORE else "?"
+        return f"{STORE}{joiner}options=-csearch_path%3D{name}"
+
+    def qmark(self, conn, sql, params):
+        return conn.execute(sql.replace("%", "%%").replace("?", "%s"), params or None)
+
+
+class _Mariadb:
+    """Each store is a database of the server; the one STORE names is only
+    where the tests connect to make the others."""
+
+    schema_file = "schema.mariadb.sql"
+
+    def _admin(self):
+        from aloelite.backends import backend_for
+
+        return backend_for(STORE).connect(STORE)
+
+    def create(self, name):
+        admin = self._admin()
+        admin.execute(f"CREATE DATABASE IF NOT EXISTS `{name}`")
+        admin.close()
+
+    def drop(self, names):
+        admin = self._admin()
+        for name in names:
+            admin.execute(f"DROP DATABASE IF EXISTS `{name}`")
+        admin.close()
+
+    def ref(self, name):
+        url = urlsplit(STORE)
+        return urlunsplit(url._replace(path="/" + name))
+
+    def qmark(self, conn, sql, params):
+        from aloelite.backends.mariadb import _binds
+
+        return conn.execute(
+            _binds(sql)[0].replace("?", "%s"), tuple(params) if params else None
+        )
+
+
+_SERVERS = {"postgresql": _Postgres, "postgres": _Postgres, "mariadb": _Mariadb}
+SERVER = _SERVERS[STORE.split("://")[0]]() if STORE else None
+
+
 class _Qmark:
-    """A psycopg connection whose execute() takes sqlite3's "?" binds."""
+    """A server connection whose execute() takes sqlite3's "?" binds."""
 
     def __init__(self, conn):
         self._conn = conn
 
     def execute(self, sql, params=()):
         if isinstance(params, dict):
-            from aloelite.backends.postgres import PostgresBackend
+            from aloelite.backends import backend_for
 
-            return PostgresBackend().execute(self._conn, sql, params)
-        return self._conn.execute(
-            sql.replace("%", "%%").replace("?", "%s"), params or None
-        )
+            return backend_for(STORE).execute(self._conn, sql, params)
+        return SERVER.qmark(self._conn, sql, params)
 
     def __getattr__(self, name):
         return getattr(self._conn, name)
@@ -63,8 +129,6 @@ def _store_under_test(monkeypatch):
     if not STORE:
         yield
         return
-    import psycopg
-
     from aloelite import aloelite as facade
     from aloelite.backends import backend_for
     from aloelite.db import Db
@@ -83,16 +147,14 @@ def _store_under_test(monkeypatch):
             )
         with making:
             if name not in made:
-                with psycopg.connect(STORE, autocommit=True) as admin:
-                    admin.execute(f'CREATE SCHEMA IF NOT EXISTS "{name}"')
+                SERVER.create(name)
                 made.append(name)
         return name
 
     def remap(ref: object) -> str:
         if "://" in str(ref):
             return str(ref)
-        joiner = "&" if "?" in STORE else "?"
-        return f"{STORE}{joiner}options=-csearch_path%3D{schema_for(ref)}"
+        return SERVER.ref(schema_for(ref))
 
     def open_remapped(cls, db_ref, templates_path, *, schema_path=None, **kw):
         ref = remap(db_ref)
@@ -112,10 +174,9 @@ def _store_under_test(monkeypatch):
         facade,
         "_default_schema",
         lambda path: facade._spec(
-            "sql/schema.postgres.sql", "../sql/schema.postgres.sql"
+            f"sql/{SERVER.schema_file}", f"../sql/{SERVER.schema_file}"
         ),
     )
     yield
-    with psycopg.connect(STORE, autocommit=True) as admin:
-        for name in made:
-            admin.execute(f'DROP SCHEMA IF EXISTS "{name}" CASCADE')
+    if made:
+        SERVER.drop(made)
