@@ -272,8 +272,8 @@ the source. Snapshots of unencrypted volumes are near-free (shared
 chunks dedup); snapshots of encrypted volumes are a full copy, because
 chunk encryption is domain-separated per volume.
 
-Open `http://localhost:8080`. **New volume** creates a file, a volume
-inside it, and opens the explorer in one step — drag files in, preview
+Open `http://localhost:8080`. **New drive** creates a file with a volume
+inside it and opens the explorer — drag files in, preview
 them, and **Download** the `.sqlite` from its card whenever you want to
 take everything with you. Data lives in `~/.aloelite` by default; run
 `aloelite-web --help` for port, bind, and root options. The server binds

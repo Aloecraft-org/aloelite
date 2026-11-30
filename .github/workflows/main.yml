@@ -257,6 +257,12 @@ jobs:
     - name: WebDAV settings in the page, with a WebDAV client
       run: python script/webdav_check.py
 
+    # Drives on the page: one made with its volumes, the tree and the
+    # breadcrumb in each place, the folder bar, Pinned and Recent, and the
+    # two deletions. It makes a drive of its own and deletes it.
+    - name: A drive from New drive to Delete the drive
+      run: python script/drives_check.py
+
   # The Rust port (rust/). Two things this job exists to enforce, from before
   # the first line of engine code (doc/DECISIONS.md D-7):
   #   1. aloelite-core builds for ALL THREE targets — native, wasm32-wasip2,

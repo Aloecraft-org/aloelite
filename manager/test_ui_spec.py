@@ -83,6 +83,13 @@ def _sentences_in_script() -> list[str]:
     return out
 
 
+def _dialog(dialog_id: str) -> str:
+    """The markup of one dialog: from its opening tag to the next dialog's."""
+    start = _TEMPLATE.index(f'<div class="modal fade" id="{dialog_id}"')
+    end = _TEMPLATE.find('<div class="modal fade"', start + 1)
+    return _TEMPLATE[start : end if end != -1 else len(_TEMPLATE)]
+
+
 def _event_phrases() -> list[str]:
     """The Events page prints these as the server sends them."""
     return [text for kind in _EVENT_KINDS.values() for text in (kind.label, kind.text)]
@@ -155,11 +162,18 @@ def test_a_drive_is_mounted_and_unmounted_from_its_menu():
     that does it, and the rail says where a mounted drive is."""
     actions = _SPEC["drive_mount"]["actions"]
     for call, label in (
-        ("mountFs(f)", actions["mount"]),
+        ("mountAsk(f)", actions["mount"]),
         ("unmountFs(f)", actions["unmount"]),
     ):
         item = re.search(rf'@click\.prevent="{re.escape(call)}">([^<]*)</a>', _TEMPLATE)
         assert item and item.group(1) == label, f"{label!r} is not in a drive's menu"
+    # "Mount the drive" asks in its dialog first, whose button mounts
+    dialog = _SPEC["drive_mount"]["dialog"]
+    body = _dialog(dialog["id"])
+    assert f">{dialog['name']} <" in body
+    button = re.search(r'@click="dmMount\(\)"[^>]*>\s*<span x-text="([^"]*)"', body)
+    assert button and f"'{dialog['button']}'" in button.group(1)
+    assert "this.mountFs(this.dmTarget)" in _SCRIPT
     for call, route in (("mountFs", "'POST'"), ("unmountFs", "'DELETE'")):
         body = re.search(rf"async {call}\(f\) \{{(.*?)\n    \}},", _SCRIPT, re.S)
         assert body, f"admin.js has no {call}"
@@ -167,6 +181,86 @@ def test_a_drive_is_mounted_and_unmounted_from_its_menu():
     assert "f.mount.host_path" in _TEMPLATE, "the rail does not say where"
     # a volume of a mounted drive takes no mount name of its own
     assert 'x-show="!driveMount(mountTarget)"' in _TEMPLATE
+
+
+def test_what_the_host_said_about_mounting_is_in_the_mount_dialogs_only():
+    """drive_mount.notes: each note the spec words is worded so in the
+    script, both Mount dialogs list the notes, and nothing outside a dialog
+    does."""
+    table = re.search(r"_MOUNT_NOTES: \{(.*?)\n    \},", _SCRIPT, re.S)
+    assert table, "admin.js no longer declares _MOUNT_NOTES"
+    for name, (label, value) in _SPEC["drive_mount"]["notes"].items():
+        assert f"'{name}': {{ label: '{label}', value: '{value}' }}" in table.group(1)
+    lists = 'x-for="n in mountNotes"'
+    for dialog in (_SPEC["drive_mount"]["dialog"]["id"], "mountModal"):
+        assert lists in _dialog(dialog), f"{dialog} does not show the notes"
+    assert _TEMPLATE.count(lists) == 2
+    assert "preflightWarnings" not in _TEMPLATE, "a warning is on the page itself"
+
+
+def test_a_new_drive_is_made_with_a_table_of_its_volumes():
+    """drives.create and the New drive dialog: the table starts with the
+    volume the spec names, its Encrypted column is a padlock with that
+    tooltip, and "Create drive" needs a volume."""
+    body = _dialog("driveModal")
+    header = re.search(r'<th scope="col" class="vt-enc"[^>]*>', body)
+    assert header and 'title="Encrypted"' in header.group(0)
+    assert 'data-bs-toggle="tooltip"' in header.group(0)
+    create = re.search(
+        r'<button[^>]*id="ndCreate"[^>]*>\s*<span x-text="([^"]*)"', body
+    )
+    assert create and "'Create drive'" in create.group(1)
+    assert "!ndVols.length" in create.group(0), (
+        "Create drive is offered without a volume"
+    )
+    assert "_FIRST_VOLUME: 'main'" in _SCRIPT
+    assert "'POST', '/filesystems'" in _SCRIPT
+    assert 'id="ndChunk"' in body and "</span> Advanced</button>" in body
+    # the New volume dialog adds to a drive and never makes one
+    assert "'Drive is required.'" in _SCRIPT
+
+
+def test_a_drive_is_deleted_from_its_menu_and_a_volume_alone_never_takes_it():
+    item = re.search(r'@click\.prevent="deleteFs\(f\)">([^<]*)</a>', _TEMPLATE)
+    assert item and item.group(1) == "Delete the drive"
+    assert "'DELETE', `/filesystems/${f.id}`" in _SCRIPT
+    assert "Its drive stays." in _dialog("delModal")
+
+
+def test_the_page_is_in_one_place_and_the_address_says_which():
+    """location and urls: the three places are the script's scopes, and a
+    drive's address is written and read back."""
+    places = [k for k in _SPEC["location"] if k != "rules"]
+    scope = re.search(r"get scope\(\) \{(.*?)\n    \},", _SCRIPT, re.S)
+    assert scope, "admin.js no longer has scope"
+    assert sorted(re.findall(r"'(\w+)'", scope.group(1))) == sorted(places)
+    assert "#/d/<drive id>" in _SPEC["urls"]
+    assert "'#/d/' + this.curDrive.id" in _SCRIPT
+    assert "match(/^#\\/d\\/([^/]+)$/)" in _SCRIPT
+
+
+def test_pinned_and_recent_are_the_two_lists_the_spec_names():
+    groups = re.search(r"_SHORTCUT_GROUPS: \[(.*?)\n    \],", _SCRIPT, re.S)
+    assert groups, "admin.js no longer declares _SHORTCUT_GROUPS"
+    assert (
+        re.findall(r"label: '(\w+)'", groups.group(1)) == _SPEC["shortcuts"]["groups"]
+    )
+    assert "'GET', '/shortcuts'" in _SCRIPT
+    assert "aloe_rail" in _SCRIPT, "the folded headings are not remembered"
+
+
+def test_a_placeholder_is_a_label_and_never_an_example():
+    """rules.no_example_values: no field for a name has a placeholder, no
+    placeholder reads as an example, and all are drawn lighter than a value."""
+    fields = re.findall(r"<(?:input|textarea)\b[^>]*>", _TEMPLATE, re.S)
+    for tag in fields:
+        shown = re.search(r'\splaceholder="([^"]*)"', tag)
+        if shown:
+            assert not re.search(r"\bmy-|e\.g\.|example", shown.group(1)), tag
+    for name in ("ndName", "newName", "mountPath", "dmName"):
+        tag = next((t for t in fields if f'x-model="{name}"' in t), None)
+        assert tag and "placeholder" not in tag, f"{name}: {tag}"
+    assert "::placeholder { color: var(--bs-tertiary-color); }" in _TEMPLATE
 
 
 def test_the_info_card_shows_s3_and_sets_nothing():

@@ -482,16 +482,45 @@ def test_deleting_a_volume_ends_a_mount_a_crashed_session_left(host):
     assert _in_the_drive(host, keep) == ["keep"]
 
 
-def test_deleting_a_drives_last_volume_removes_the_drives_file(host):
+def test_deleting_a_drives_last_volume_leaves_the_drive_empty(host):
+    """The drive stays, and the engine has taken the volume out of its file:
+    the name is free again, in the same drive."""
     client = host().test_client()
     keep = _volume(client, "keep")
     gone = _second(client, keep, "gone")
     path = host.store.sqlite_path_of(host.store.get(keep))
+    drive = _info(client, keep)["drive"]["id"]
 
     assert client.delete(f"/volumes/{gone}", headers=_H).status_code == 204
-    assert os.path.exists(path) and len(client.get("/filesystems").json) == 1
     assert client.delete(f"/volumes/{keep}", headers=_H).status_code == 204
-    assert not os.path.exists(path) and client.get("/filesystems").json == []
+
+    assert os.path.exists(path)
+    (listed,) = client.get("/filesystems").json
+    assert (listed["id"], listed["volumes"]) == (drive, [])
+    r = client.post("/volumes", json={"name": "keep", "fs_id": drive}, headers=_H)
+    assert r.status_code == 201, r.json
+    assert _in_the_drive(host, r.json["id"]) == ["keep"]
+
+
+def test_a_drive_is_deleted_with_its_volumes_and_its_file(host):
+    client = host().test_client()
+    keep = _volume(client, "keep")
+    _second(client, keep, "other")
+    path = host.store.sqlite_path_of(host.store.get(keep))
+    drive = _info(client, keep)["drive"]["id"]
+    # attached: the drive goes all the same, and the session with it
+    assert (
+        client.post(
+            f"/volumes/{keep}/mount", json={"mode": "direct"}, headers=_H
+        ).status_code
+        == 200
+    )
+
+    assert client.delete(f"/filesystems/{drive}", headers=_H).status_code == 204
+
+    assert not os.path.exists(path)
+    assert client.get("/filesystems").json == [] and client.get("/volumes").json == []
+    assert client.delete(f"/filesystems/{drive}", headers=_H).status_code == 404
 
 
 def test_a_name_the_drive_holds_without_a_record_is_refused_with_a_reason(host):

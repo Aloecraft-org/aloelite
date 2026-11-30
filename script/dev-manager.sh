@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Run the drive manager from this checkout, and keep it on the newest commit
+# of a branch: when the branch moves on origin, pull it and restart.
+#
+#   script/dev-manager.sh                    # follow the branch checked out
+#   BRANCH=dev PORT=8090 script/dev-manager.sh
+#
+# What a person may set:
+#   BRANCH  the branch to follow (default: the one that is checked out)
+#   PORT    where the page is served (default 8080)
+#   ROOT    the data directory (default ~/.aloelite-dev, so the drives in
+#           ~/.aloelite are left alone)
+#   EVERY   seconds between two looks at origin (default 15)
+#   PYTHON  the interpreter the virtual environment is made with (python3)
+#
+# Anything after the script's name goes to the drive manager as it is
+# (--webdav, --config PATH, ...). The first run makes .venv and installs the
+# checkout into it; a pull that changes pyproject.toml installs it again. A
+# pull that cannot fast-forward (local commits, edited files) is said and
+# skipped, and the drive manager keeps running what is there. Reload the
+# page after an update: the browser does not know.
+set -euo pipefail
+
+BRANCH="${BRANCH:-}"
+PORT="${PORT:-8080}"
+ROOT="${ROOT:-$HOME/.aloelite-dev}"
+EVERY="${EVERY:-15}"
+PYTHON="${PYTHON:-python3}"
+
+cd "$(dirname "$0")/.."
+[ -n "$BRANCH" ] || BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+VENV=.venv
+SERVER=""
+
+say() { printf '[dev-manager %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+
+install() {
+  [ -x "$VENV/bin/python" ] || "$PYTHON" -m venv "$VENV"
+  "$VENV/bin/python" -m pip install --quiet --editable .
+}
+
+start() {
+  mkdir -p "$ROOT"
+  "$VENV/bin/python" -m manager.web --root "$ROOT" --port "$PORT" "$@" &
+  SERVER=$!
+  say "$(git log -1 --format='%h %s') at http://127.0.0.1:$PORT (data in $ROOT)"
+}
+
+stop() {
+  [ -n "$SERVER" ] || return 0
+  kill "$SERVER" 2>/dev/null || true
+  wait "$SERVER" 2>/dev/null || true
+  SERVER=""
+}
+
+# depth: one look at origin. Returns 0 when the checkout moved.
+pull() {
+  git fetch --quiet origin "$BRANCH" || { say "origin not reached"; return 1; }
+  [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ] || return 1
+  local before
+  before="$(git rev-parse HEAD)"
+  if ! git merge --quiet --ff-only FETCH_HEAD 2>/dev/null; then
+    say "origin/$BRANCH moved and this checkout cannot fast-forward to it: left as it is"
+    return 1
+  fi
+  git diff --quiet "$before" HEAD -- pyproject.toml || install
+  return 0
+}
+
+trap 'stop; exit 0' INT TERM
+trap stop EXIT
+
+[ "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" ] || git checkout "$BRANCH"
+[ -x "$VENV/bin/python" ] || { say "first run: making $VENV"; install; }
+pull || true
+start "$@"
+while sleep "$EVERY"; do
+  if pull; then
+    stop
+    start "$@"
+  elif ! kill -0 "$SERVER" 2>/dev/null; then
+    say "the drive manager stopped: starting it again"
+    start "$@"
+  fi
+done

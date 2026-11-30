@@ -1882,3 +1882,83 @@ Not done, and why:
 Checks: ruff 0.15.8 check and format, pytest (981), the suite at smoke
 scale four times, technoproj check, technoproj-changelog check and
 consistency. No Rust file changed.
+
+## 2026-11-29 drive manager: drives first (the owner's first-run feedback on 0.5.0)
+
+Asked by the owner in the project thread "Collect 0.5.0 feedback", from a
+fresh 0.5.0 install: the page opened on a warning, "New volume" made a
+drive nobody asked for and showed it where the button had been, "No
+volumes" filled a page that had no drive, and there was no way to make a
+drive. He was shown four mock-ups first (A to L, in
+/mnt/project-files/feedback-0-5-0/) and answered each; at 23:20 UTC he
+asked for the whole of it in one turn. Not a roadmap iteration (I0 Seed is
+still open): done on his word. Branch claude/project-thread-73gog9, from
+dev.
+
+Plan:
+1. Server: POST /filesystems (a drive with its volumes, all or none),
+   DELETE /filesystems/<fid>, DELETE /volumes/<vid> keeps the drive,
+   pinned and recent (manager/shortcuts.py, a table in the state DB).
+2. Page: the place the page is in (all, drive, volume) drives the tree, the
+   breadcrumb and the main area; New drive dialog; folder bar; Pinned and
+   Recent in the rail; the host's FUSE note in the Mount dialogs.
+3. api-spec.yaml and ui-spec.yaml with their tests; unit tests for the
+   routes; the browser checks.
+4. Changelog, README and GETTING_STARTED where they said "New volume
+   creates a filesystem file", a script for the owner's pull-and-restart
+   loop, the pull request into dev.
+
+Done:
+- 1 to 4 as planned. New files: manager/shortcuts.py,
+  manager/test_drives.py, manager/test_shortcuts.py,
+  script/drives_check.py, script/dev-manager.sh.
+- "Mount the drive" now opens a dialog (name, notes) where it used to mount
+  at once. The preflight warning is no longer on the page.
+- CI's manager-browser job runs script/drives_check.py after the other two.
+
+Found on the way:
+- AdminLTE focuses the first focusable element of a dialog on
+  shown.bs.modal, after any handler on the dialog itself, so a field is
+  given the focus with `autofocus`, not with a handler.
+- Alpine's <template> elements sit between Bootstrap's breadcrumb items, so
+  its `+` divider never matches: the breadcrumb draws its own.
+- "+ New" lists the drive, the volume and the import before the file
+  entries now, so "the first file input in the menu" is the import, not
+  the upload. script/policy_check.py asks for the one with `multiple`.
+
+Not done, and why:
+- The changelog bullets are under `planned`: 0.5.0 is released in
+  CHANGELOG.yaml and no 0.5.1 entry is open. Opening one is a version bump,
+  which is release preparation and not this pull request's.
+- On a phone the rail still opens by itself while no volume is open, over
+  the new drives pane. Left as it was; the pane has a button for the rail.
+- Recent does not record a download: thumbnails download. It records a
+  preview, an open for editing and a save, as the page reports them.
+- `POST /volumes` without `fs_id` still creates a drive, for clients of the
+  API. The page no longer sends it.
+- The Mount dialog was looked at with a host note put in by hand: this
+  container has no FUSE, so no mount was made through it here.
+- The whole pytest suite and the Rust checks were not run here: nothing
+  under aloelite/, conformance/ or rust/ changed. CI runs them.
+
+Limits: authority.yaml gives a run 60 minutes. This one took longer, at
+the owner's word to do it in one turn.
+
+Checks: pytest manager, ruff 0.15.8, technoproj check, technoproj-changelog
+check and consistency (technoproj v0.4.1), and in a browser
+script/browser_check.py, webdav_check.py and drives_check.py one after the
+other on one manager as CI runs them, then ui_check.py, info_check.py,
+policy_check.py, users_check.py, events_check.py and s3_check.py, each
+against its own host.
+
+After the pull request opened (#61):
+- CI's manager-browser job failed once, on "a list folds" in the new
+  script/drives_check.py: the check read the list in the instant it clicked
+  the heading. The check now waits for what a click changes (51fc0e5).
+- The Benchmarks smoke job failed once on that commit, in the postgres
+  suite on rust-fuse/plain: `pg_ctl stop` got "could not open PID file
+  .../postmaster.pid: Input/output error" (run 46326648787, attempt 1). The
+  one re-run passed. Nothing the bench runs is in this pull request; the
+  fault is the Rust daemon's or the suite's and is not looked into here.
+- dev moved twice (#56 to #58, then #60). Both merges conflicted only in
+  this file, which every run appends to.

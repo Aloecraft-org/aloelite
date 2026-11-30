@@ -495,8 +495,9 @@ environment variables are honored when a flag is absent.
 The manager API has no authentication — keep the default loopback bind
 and put a reverse proxy with auth in front if you need remote access.
 
-Open `http://localhost:8080`: **New volume** creates a filesystem file,
-a volume inside it, and opens the file explorer in one step. Drag files
+Open `http://localhost:8080`: **New drive** creates a filesystem file
+with the volumes you list (one, `main`, unless you change it) and opens
+it. Drag files
 in (with upload progress), preview images, PDFs, and text in place,
 rename/move/copy from each row, **Download** the `.sqlite` file from its
 card to take it with you, and **Import** any Aloelite file to pick up
@@ -526,7 +527,7 @@ docker run -d --privileged \
 |---|---|---|
 | `POST` | `/volumes` | Create a volume (`fs_id` adds it to an existing file; omitted creates a new file) |
 | `GET` | `/volumes` | List all volumes |
-| `DELETE` | `/volumes/<id>` | Delete a volume and everything in it (detaches and unmounts first; the drive's file goes with its last volume) |
+| `DELETE` | `/volumes/<id>` | Delete a volume and everything in it (detaches and unmounts first; the drive stays, also without volumes) |
 | `POST` | `/volumes/<id>/mount` | Mount a volume (`{"mode": "direct"}` opens a direct session instead of FUSE) |
 | `DELETE` | `/volumes/<id>/mount` | Unmount a volume |
 | `GET` | `/volumes/<id>/mount` | Mount status |
@@ -545,6 +546,8 @@ docker run -d --privileged \
 | `DELETE` | `/volumes/<id>/files?path=/f` | Delete a file or directory (recursive) |
 | `POST` | `/volumes/<id>/files/transfer` | Rename, move, or copy (`{"op": "move"\|"copy", "src", "dst"}`) |
 | `GET` | `/filesystems` | List filesystem files with their volumes (nested) |
+| `POST` | `/filesystems` | Create a filesystem file with the volumes it starts with (`display_name`, `volumes`, `chunk_size`) |
+| `DELETE` | `/filesystems/<id>` | Delete a filesystem file and every volume in it |
 | `PATCH` | `/filesystems/<id>` | Rename a filesystem file (`display_name`) |
 | `GET` | `/filesystems/<id>/export` | Checkpoint + stream the file, named by `display_name` |
 | `POST` | `/filesystems/import` | Upload an Aloelite `.sqlite` file and register its volumes (multipart field `file`) |

@@ -105,6 +105,7 @@ RESERVED_BUCKETS = frozenset(
         "policy",
         "s3",
         "session",
+        "shortcuts",
         "static",
         "users",
         "volumes",
