@@ -2262,3 +2262,14 @@ Slice 4 (branch claude/project-thread-1cwqmz-4, stacked on -3):
   (the killed-daemon FUSE test passed too); events_check, policy_check
   on Rust pass and join the manager-rust job. users_check needs WebDAV.
 - Not ported: WebDAV's own failure count (BASIC) waits for slice 5.
+
+Slice 5 (branch claude/project-thread-1cwqmz-5, stacked on -4), run
+started 14:50 UTC on the coordinator's word that Michael's "run
+autonomously" stands. Plan:
+1. conformance/manager/test_dav.py: the WebDAV protocol and settings
+   tests from manager/test_dav.py and test_webdav_settings.py, as HTTP
+   against a server started with --webdav. Green on Python first.
+2. rust/aloelite-web: dav.rs (verbs, properties, conditionals),
+   davlock.rs (class 2 locks, the If: header), Basic auth (PIN cache for
+   encrypted volumes, users' Basic check with its own failure count).
+3. Suite and users_check.py green on Rust; then the PR, stacked on #70.
