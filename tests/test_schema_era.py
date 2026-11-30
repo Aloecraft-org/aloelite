@@ -28,6 +28,9 @@ from aloelite import Db, errors
 from aloelite import operations as ops
 from aloelite.db import SCHEMA_ERA
 
+# the era stamp, the migrations and the era refresh of a SQLite file
+pytestmark = pytest.mark.sqlite_only
+
 
 def _open(path) -> Db:
     return Db.open(path, TEMPLATES, schema_path=SCHEMA)

@@ -18,7 +18,6 @@ import pytest
 
 from aloelite import Db, errors
 from aloelite import operations as ops
-from aloelite._sqlite import sqlite3
 from aloelite.aloelite import Aloelite
 from aloelite.crypto import IdentityCipher
 
@@ -231,8 +230,8 @@ def test_delete_volume_on_a_damaged_file_is_corrupt_and_changes_nothing(db, two)
     # damage: a mount of `keep` anchored on a node that belongs to `gone`
     db.connection.execute(
         "INSERT INTO mount (mount_id, volume_id, mount_point, state, created_at, N_m) "
-        "VALUES ('stray', :keep, :point, 'unmounted', 0, x'00')",
-        {"keep": keep.id, "point": gone.root},
+        "VALUES ('stray', :keep, :point, 'unmounted', 0, :nonce)",
+        {"keep": keep.id, "point": gone.root, "nonce": b"\x00"},
     )
     before = {
         table: _count(db, f"SELECT count(*) FROM {table}")
@@ -241,11 +240,11 @@ def test_delete_volume_on_a_damaged_file_is_corrupt_and_changes_nothing(db, two)
 
     with pytest.raises(errors.Corrupt) as caught:
         ops.delete_volume(db, gone.id)
-    assert isinstance(caught.value.__cause__, sqlite3.IntegrityError)
+    assert isinstance(caught.value.__cause__, db.backend.IntegrityError)
 
     after = {table: _count(db, f"SELECT count(*) FROM {table}") for table in before}
     assert after == before
-    assert not db.connection.in_transaction
+    assert not db.backend.in_transaction(db.connection)
 
 
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
