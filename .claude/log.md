@@ -2130,3 +2130,27 @@ making an invisible twin looks like an engine bug worth its own look).
 Found: retention_on_delete defaults to 1, not -1 as one might read from
 api-spec.yaml's "-1 every one, 0 nothing"; the spec does not state the
 default, so nothing is wrong, only easy to misread.
+
+Done in slice 1 (branch claude/project-thread-1cwqmz-1, stacked on #67):
+- rust/aloelite-web: config, store (volumes.json), state
+  (drive-manager.db), registry (one SQLite connection per attached
+  client, so no cipher save and restore), app, routes, service, drives,
+  files, main. axum 0.8 on a two-worker tokio runtime; engine calls on
+  the blocking pool. The page and its assets embedded by build.rs.
+- The suite: 83 of 83 on Rust, first run after it compiled. Browser
+  checks against it: browser_check.py (two profiles, PIN sessions,
+  ranges), drives_check.py, status_check.py (restarted with no switch:
+  ALOELITE_STATUS_SWITCH, since WebDAV is not ported). So encrypted
+  volumes and PIN sessions already work; slice 2 is adding them to the
+  HTTP suite.
+- `aloelite web ...` in the Rust CLI runs the aloelite-web beside it,
+  else on PATH (exec on Unix); cli.yaml's delegations note says so.
+- CI: a manager-rust job runs the suite and the three checks through
+  `aloelite web`. Not added to .github/rulesets/dev.json's required
+  checks: that is a repo setting for the owner.
+- Refused at start, not ignored: --fuse, --mount-dir, --webdav, TLS
+  flags, --hash-password, ALOELITE_MNT/WEBDAV/S3/TLS*, a configured admin.
+
+Seen, not mine: aloelite-fuse's a_killed_daemons_mount_does_not_block_a_remount
+fails in this container (fusermount3 -u of the dead mount) with no
+change to aloelite-fuse.

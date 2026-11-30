@@ -206,8 +206,9 @@ The Python library, CLI, and WebUI (`aloelite-web`, direct mode) run
 anywhere Python does. FUSE is Linux-only. The manager's FUSE-provisioning
 mode targets Linux containers (Docker/Podman).
 
-The Rust build (`rust/`) adds a native `aloelite` and `aloelite-fuse` for
-Linux and macOS — `aloelite-fuse` is Linux-only, as the Python one is — and
+The Rust build (`rust/`) adds a native `aloelite`, `aloelite-fuse` and
+`aloelite-web` for Linux and macOS — `aloelite-fuse` is Linux-only, as the
+Python one is; `aloelite-web` serves direct mode only so far — and
 a browser build that runs the engine over OPFS in a Dedicated Worker.
 
 ### There are two implementations. Which do I use?

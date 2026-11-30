@@ -69,6 +69,7 @@ rust/
   aloelite-extism/        the Extism plug-in: the Mount API over MessagePack, in
                           a sandbox, from any language. wasm32-wasip1
   aloelite-cli/           the aloelite command. native + wasm32-wasip2
+  aloelite-web/           the drive manager's server (`aloelite web`). native only
 ```
 
 Each crate's `README`/`lib.rs` states its contract and target set.

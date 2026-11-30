@@ -97,6 +97,12 @@ manager's server rewritten in Rust as `aloelite-web`, beside
   `api-spec.yaml` says and as a FUSE mount already did. On an
   attached volume the moved file used to land beside the one in the
   way and could not be seen, while the request answered 200.
+- **`aloelite-web` in Rust serves the page, drives, volumes,
+  encrypted volumes with their PIN sessions, files, export and
+  import**, over the same data folder, and passes the HTTP suite and
+  the page's browser checks. `aloelite web` in the Rust build runs
+  it. FUSE mounts, sign-in, WebDAV, S3 and TLS are refused at start
+  until they are ported; the Python drive manager serves them.
 
 ## [0.5.0] - 2026-11-29
 

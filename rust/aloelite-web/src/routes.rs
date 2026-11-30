@@ -1,0 +1,116 @@
+//! The route table: every path the server answers, and which function
+//! answers it. `manager/api-spec.yaml` describes each one; the HTTP suite in
+//! `conformance/manager/` holds this server to it.
+//!
+//! Entry points:
+//!   router(app)   the whole server as one axum Router
+//!
+//! Fan-out: the table below. A route is one line here and one function in
+//! the module that owns its part of the API:
+//!   service   the page, its assets, health, status, policy, session, S3
+//!             status, the history, Pinned and Recent
+//!   drives    drives and volumes: make, list, rename, delete, export,
+//!             import, attach and mount, a volume's own settings
+//!   files     the files inside an attached volume
+
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Query};
+use axum::http::request::Parts;
+use axum::routing::{delete, get, post, put};
+
+use crate::app::{Req, Shared};
+use crate::{drives, files, service};
+
+pub fn router(app: Shared) -> Router {
+    Router::new()
+        // the page and the service
+        .route("/", get(service::index))
+        .route("/admin", get(service::admin))
+        .route("/static/{*path}", get(service::asset))
+        .route("/health", get(service::health))
+        .route("/health/status", get(service::status))
+        .route("/policy", get(service::policy))
+        .route(
+            "/session",
+            get(service::session_state)
+                .post(service::sign_in)
+                .delete(service::sign_out),
+        )
+        .route("/s3", get(service::s3_status))
+        .route("/events", get(service::events))
+        .route("/shortcuts", get(service::shortcuts))
+        .route(
+            "/shortcuts/pinned",
+            put(service::pin).delete(service::unpin),
+        )
+        .route("/shortcuts/recent", post(service::recent))
+        // drives
+        .route(
+            "/filesystems",
+            get(drives::list_filesystems).post(drives::create_filesystem),
+        )
+        .route("/filesystems/import", post(drives::import_filesystem))
+        .route(
+            "/filesystems/{fid}",
+            delete(drives::delete_filesystem).patch(drives::rename_filesystem),
+        )
+        .route(
+            "/filesystems/{fid}/mount",
+            post(drives::mount_filesystem).delete(drives::unmount_filesystem),
+        )
+        .route("/filesystems/{fid}/webdav", put(drives::set_drive_webdav))
+        .route("/filesystems/{fid}/export", get(drives::export_filesystem))
+        // volumes
+        .route(
+            "/volumes",
+            get(drives::list_volumes).post(drives::create_volume),
+        )
+        .route("/volumes/{vid}", delete(drives::delete_volume))
+        .route(
+            "/volumes/{vid}/mount",
+            post(drives::mount_volume)
+                .delete(drives::unmount_volume)
+                .get(drives::mount_status),
+        )
+        .route("/volumes/{vid}/mounts", get(drives::list_engine_mounts))
+        .route(
+            "/volumes/{vid}/info",
+            get(drives::volume_info).patch(drives::change_volume_info),
+        )
+        .route("/volumes/{vid}/prune", post(drives::prune_volume))
+        .route("/volumes/{vid}/pin", post(drives::change_volume_pin))
+        .route("/volumes/{vid}/webdav", put(drives::set_volume_webdav))
+        .route("/volumes/{vid}/stat", get(drives::stat_volume))
+        .route("/volumes/{vid}/checkpoint", post(drives::checkpoint_volume))
+        .route("/volumes/{vid}/export", get(drives::export_volume))
+        // files
+        .route(
+            "/volumes/{vid}/files",
+            get(files::list).delete(files::remove),
+        )
+        .route("/volumes/{vid}/files/download", get(files::download))
+        .route("/volumes/{vid}/files/upload", post(files::upload))
+        .route("/volumes/{vid}/files/mkdir", post(files::mkdir))
+        .route("/volumes/{vid}/files/transfer", post(files::transfer))
+        .layer(DefaultBodyLimit::disable())
+        .with_state(app)
+}
+
+// depth: the request extractor every route takes
+
+impl<S: Send + Sync> FromRequestParts<S> for Req {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let query =
+            Query::<std::collections::HashMap<String, String>>::from_request_parts(parts, state)
+                .await
+                .map(|q| q.0)
+                .unwrap_or_default();
+        Ok(Req {
+            method: parts.method.clone(),
+            headers: parts.headers.clone(),
+            query,
+        })
+    }
+}

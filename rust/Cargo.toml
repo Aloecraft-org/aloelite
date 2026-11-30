@@ -1,6 +1,6 @@
 # aloelite-rs — the Rust implementation of the Aloelite Mount API.
 #
-# One workspace, eight crates, four targets. The crates split along the line
+# One workspace, nine crates, four targets. The crates split along the line
 # that keeps WebAssembly first-class rather than aspirational: aloelite-core
 # compiles to every target with zero `cfg`, and anything that cannot is by
 # definition a different crate. CI enforces that from the first commit
@@ -8,7 +8,7 @@
 # later" from becoming a decision nobody made.
 #
 #   target                   crates
-#   x86_64 / aarch64 native  all eight
+#   x86_64 / aarch64 native  all nine
 #   wasm32-wasip1            core, api, extism        (the Extism plug-in)
 #   wasm32-wasip2            core, api, store, conformance, cli
 #   wasm32-unknown-unknown   core, api, store, conformance, wasm
@@ -26,6 +26,7 @@ members = [
     "aloelite-wasm",
     "aloelite-extism",
     "aloelite-cli",
+    "aloelite-web",
 ]
 # The Extism host harness: a separate crate on purpose, because the host SDK
 # brings wasmtime and `cargo test` on the engine should not build a
@@ -137,6 +138,16 @@ web-sys = "0.3"
 # integer (timestamps are nanoseconds and overflow a double), Uint8Array for
 # bytes.
 serde-wasm-bindgen = "0.6"
+
+# --- the drive manager's server (aloelite-web; native only) ---
+# One HTTP stack for the page, the JSON API and, later, WebDAV and S3.
+# tokio runs it on a couple of worker threads; engine calls are blocking and
+# go to tokio's blocking pool, the way Flask's threads ran them.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "sync", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+# The inline (preview) download's Content-Type, as Python's mimetypes gives it.
+mime_guess = "2"
 
 # --- shared ---
 thiserror = "2"

@@ -4,6 +4,12 @@ It starts its own drive manager, because it stops it and starts it again:
 
     python script/status_check.py       # CHROMIUM=/path/to/chrome to override
 
+ALOELITE_WEB names another server program to start instead of the Python
+one (CI sets it to the Rust aloelite-web), as conformance/manager does.
+ALOELITE_STATUS_SWITCH is the flag the restart turns on (default --webdav);
+empty restarts with no switch and leaves out the check that reads it back,
+for a server that does not serve WebDAV.
+
 It checks the line that is always there, the rows a click opens and that the
 browser remembers them open, what the bar says while the drive manager does
 not answer, and that a page older than the drive manager serving it says
@@ -13,6 +19,7 @@ Exit status is 0 only if every check passes.
 """
 
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -25,6 +32,8 @@ PORT = int(os.environ.get("ALOELITE_STATUS_PORT", "8439"))
 BASE = f"http://127.0.0.1:{PORT}"
 CHROMIUM = os.environ.get("CHROMIUM")
 SHOTS = os.environ.get("ALOELITE_SHOTS")  # a directory: also save screenshots
+SERVER = shlex.split(os.environ.get("ALOELITE_WEB", "")) or [sys.executable, "-m", "manager.web"]
+SWITCH = os.environ.get("ALOELITE_STATUS_SWITCH", "--webdav")
 ROWS = ["Version", "Mounts", "WebDAV", "S3", "Sign-in", "Address", "Data folder"]
 failures = []
 page_errors = []
@@ -59,7 +68,7 @@ class Manager:
     def start(self, *flags):
         env = {k: v for k, v in os.environ.items() if not k.startswith("ALOELITE_")}
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "manager.web", "--root", self.root]
+            [*SERVER, "--root", self.root]
             + ["-p", str(PORT), *flags],
             env=env,
             stdout=subprocess.DEVNULL,
@@ -147,7 +156,7 @@ def run(page, manager):
     shot(page, "status-down.png")
 
     # -- and is started again, with another switch on --------------------------
-    manager.start("--webdav")
+    manager.start(*([SWITCH] if SWITCH else []))
     ask_now(page)
     check("a page older than the drive manager says it restarted", settles(
         page, "document.querySelector('#statusToggle').innerText.includes('Restarted')"
@@ -159,7 +168,8 @@ def run(page, manager):
     check("after the reload it runs", line(page).startswith("Running "))
     check("no reload is offered any more", not page.locator("#statusReload").is_visible())
     settles(page, "document.querySelectorAll('#statusRows .rs-row').length > 0")
-    check("WebDAV, now on, says so and where", rows(page).get("WebDAV") == "On /dav")
+    if SWITCH == "--webdav":
+        check("WebDAV, now on, says so and where", rows(page).get("WebDAV") == "On /dav")
 
 
 def run_phone(page):
