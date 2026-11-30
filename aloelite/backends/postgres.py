@@ -23,7 +23,7 @@ import re
 from typing import Any, Mapping
 
 from ..errors import Unsupported
-from . import Backend
+from . import Backend, Row, row_type
 
 try:
     import psycopg
@@ -123,26 +123,6 @@ class PostgresBackend(Backend):
         conn.execute("VACUUM")
 
 
-class Row(tuple):
-    """A result row that answers `row[0]`, `row["column"]` and `.keys()`,
-    as sqlite3.Row does. PostgreSQL folds an unquoted column name to lower
-    case, so a name is looked up as written and then folded."""
-
-    __slots__ = ()
-    _index: dict[str, int] = {}
-
-    def __getitem__(self, key: Any) -> Any:
-        if isinstance(key, str):
-            index = self._index.get(key)
-            if index is None:
-                index = self._index[key.lower()]
-            return tuple.__getitem__(self, index)
-        return tuple.__getitem__(self, key)
-
-    def keys(self) -> list[str]:
-        return list(self._index)
-
-
 # ---------------------------------------------------------------------------
 # depth: rows
 # ---------------------------------------------------------------------------
@@ -150,13 +130,7 @@ class Row(tuple):
 
 def _row_factory(cursor: Any) -> Any:
     """psycopg calls this once per result set and the maker once per row."""
-    columns = cursor.description or ()
-    row_type = type(
-        "Row",
-        (Row,),
-        {"__slots__": (), "_index": {c.name: i for i, c in enumerate(columns)}},
-    )
-    return row_type
+    return row_type([column.name for column in cursor.description or ()])
 
 
 # ---------------------------------------------------------------------------

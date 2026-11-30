@@ -22,9 +22,10 @@ DIALECTS = sorted(p.name for p in SQL.glob("schema.*.sql"))
 
 # Indexes a dialect adds for its own planner are its own business; the
 # reference's must all be there.
-_TABLE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\n\)", re.S)
-_VIEW = re.compile(r"CREATE VIEW (?:IF NOT EXISTS )?(\w+) AS")
-_INDEX = re.compile(r"CREATE INDEX IF NOT EXISTS (\w+)\s+ON (\w+) \(([^)]*)\)")
+# A dialect may have to quote a name that is a reserved word to it.
+_TABLE = re.compile(r"CREATE TABLE IF NOT EXISTS `?(\w+)`? \((.*?)\n\)", re.S)
+_VIEW = re.compile(r"CREATE (?:OR REPLACE )?VIEW (?:IF NOT EXISTS )?(\w+) AS")
+_INDEX = re.compile(r"CREATE INDEX IF NOT EXISTS (\w+)\s+ON `?(\w+)`? \(([^)]*)\)")
 _CONSTRAINT = ("PRIMARY", "UNIQUE", "CHECK", "FOREIGN", "CONSTRAINT")
 
 
