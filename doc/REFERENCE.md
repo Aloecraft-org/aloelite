@@ -24,6 +24,7 @@ tour.
 - [Mount API](#mount-api)
 - [Command Line](#command-line)
 - [FUSE](#fuse)
+- [PostgreSQL](#postgresql)
 - [WebDAV](#webdav)
 - [Drive Manager](#drive-manager)
     + [API](#api)
@@ -327,6 +328,28 @@ work; `doc/COMPATIBILITY.md` has the full table and the tests behind it.
 One limit remains: file locks and shared mappings are arbitrated per
 mount. Programs that share a database, or any other file they lock or
 map, must all reach it through the same mount.
+
+## PostgreSQL
+
+The Python engine can keep a volume store in a PostgreSQL database
+(14 or later) instead of a file. Give a `postgresql://` URL wherever a
+file path goes:
+
+```bash
+pip install 'aloelite[postgres]'
+aloelite -f postgresql://user@host/dbname volume create photos
+aloelite-admin -f photos.sqlite -v photos export postgresql://user@host/dbname
+```
+
+```python
+with Aloelite("postgresql://user@host/dbname") as fs:
+    ...
+```
+
+The store is the same tables in the same schema era, so `export` moves a
+volume between a file and a database in either direction. Writers take
+turns, as they do on a file. The drive manager, the Rust build and the
+install script work on files only.
 
 ## WebDAV
 

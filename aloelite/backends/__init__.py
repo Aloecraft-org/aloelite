@@ -23,12 +23,21 @@ from typing import Any, Mapping
 # surface
 # ---------------------------------------------------------------------------
 
-__all__ = ["BACKENDS", "DEFAULT_BACKEND", "Backend", "backend_for"]
+__all__ = [
+    "BACKENDS",
+    "DEFAULT_BACKEND",
+    "Backend",
+    "backend_for",
+    "is_file",
+    "printable",
+]
 
 # Scheme -> "module:class". Named, not imported: a backend's driver is an
 # optional dependency and is loaded only when a reference asks for it.
 BACKENDS: dict[str, str] = {
     "sqlite": "aloelite.backends.sqlite:SqliteBackend",
+    "postgresql": "aloelite.backends.postgres:PostgresBackend",
+    "postgres": "aloelite.backends.postgres:PostgresBackend",
 }
 
 # What a reference with no scheme means: a path to a file, or ":memory:".
@@ -45,6 +54,18 @@ def backend_for(db_ref: object) -> "Backend":
             f"no storage backend for {scheme!r} (known: {', '.join(sorted(BACKENDS))})"
         ) from None
     return getattr(import_module(module), cls)()
+
+
+def is_file(db_ref: object) -> bool:
+    """Whether the reference names a file on this host, which a caller may
+    look for before opening. Any other store exists once it is reachable."""
+    return _scheme_of(str(db_ref)) == DEFAULT_BACKEND and str(db_ref) != ":memory:"
+
+
+def printable(db_ref: object) -> str:
+    """The reference as it may be shown or logged: a URL without its
+    password."""
+    return _PASSWORD.sub(r"\1***", str(db_ref))
 
 
 class Backend:
@@ -110,6 +131,10 @@ class Backend:
 
 # Two letters at least, so a Windows drive ("C:\...") is a path.
 _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]+)://")
+
+
+# "user:secret@" in the authority, or "password=secret" in the query.
+_PASSWORD = re.compile(r"(://[^:/?#@]*:|[?&]password=)[^@&#]*")
 
 
 def _scheme_of(db_ref: str) -> str:
