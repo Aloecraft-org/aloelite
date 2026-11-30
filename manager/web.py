@@ -5,9 +5,10 @@ manager.web — the `aloelite-web` console entrypoint.
 
 `aloelite-web` with no arguments is the lowest-commitment path: direct
 (browser) mode, loopback bind, ~/.aloelite root, no sudo, no FUSE
-preflight. FUSE provisioning is opt-in with ALOELITE_DIRECT_ONLY=0
-(the container's `python3 -m manager` is unaffected — it defaults to
-the full FUSE mode as before).
+preflight. FUSE mounts on the host itself are opt-in with --mount-dir
+(ALOELITE_MNT): the same loopback bind and root, no sudo, mounts under a
+folder of the user's. --fuse (ALOELITE_DIRECT_ONLY=0) is the container's
+layout, which `python3 -m manager` defaults to as before.
 
 The env default must land before manager.api is imported, because
 ALOELITE_ROOT is resolved at import time — hence this wrapper module
@@ -33,7 +34,7 @@ def main() -> int:
         description="Aloelite web manager — browse, upload, and download "
         "files in aloelite filesystems from a browser.",
         epilog="Environment variables ALOELITE_API_PORT, ALOELITE_API_HOST, "
-        "ALOELITE_ROOT, ALOELITE_DIRECT_ONLY, ALOELITE_WEBDAV, "
+        "ALOELITE_ROOT, ALOELITE_DIRECT_ONLY, ALOELITE_MNT, ALOELITE_WEBDAV, "
         "ALOELITE_CONFIG, ALOELITE_TLS_CERT, ALOELITE_TLS_KEY, "
         "ALOELITE_TLS_SELF_SIGNED, and ALOELITE_INSECURE are honored when the "
         "corresponding flag is absent.",
@@ -76,7 +77,18 @@ def main() -> int:
     ap.add_argument(
         "--fuse",
         action="store_true",
-        help="enable FUSE provisioning mode (container-grade preflight)",
+        help="make FUSE mounts, in the container's layout: under /mnt, which "
+        "the host shares, with CAP_SYS_ADMIN. On a host itself use "
+        "--mount-dir instead.",
+    )
+    ap.add_argument(
+        "--mount-dir",
+        metavar="PATH",
+        help="make FUSE mounts on this host, under PATH: a folder the user "
+        "running this can write, made if it is not there. Needs fuse3 and "
+        "the [fuse] extra, and no root. A drive is mounted at PATH/<name>. "
+        "Other users see a mount only where /etc/fuse.conf has "
+        "user_allow_other.",
     )
     ap.add_argument(
         "--webdav",
@@ -161,6 +173,11 @@ def main() -> int:
     if args.auth:
         os.environ["ALOELITE_AUTH"] = args.auth
     if args.fuse:
+        os.environ["ALOELITE_DIRECT_ONLY"] = "0"
+    if args.mount_dir:
+        os.environ["ALOELITE_MNT"] = os.path.abspath(os.path.expanduser(args.mount_dir))
+    if os.environ.get("ALOELITE_MNT"):
+        # mounting is what the folder is for
         os.environ["ALOELITE_DIRECT_ONLY"] = "0"
     if args.webdav:
         os.environ["ALOELITE_WEBDAV"] = "1"

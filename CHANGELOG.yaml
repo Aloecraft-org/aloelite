@@ -99,6 +99,14 @@ planned:
         the mount's name.
       - **No example values in fields.** The name fields are empty, and a
         placeholder is drawn lighter than typed text.
+      - **FUSE mounts on a host, without root.** `aloelite-web --mount-dir
+        PATH` (`ALOELITE_MNT`) makes mounts under a folder the user running
+        it can write, and shows them at that path. It keeps the loopback
+        bind and `~/.aloelite`, asks for fuse3 and the `[fuse]` extra, and
+        asks for neither CAP_SYS_ADMIN nor a shared `/mnt`. A mount made by
+        anyone but root is theirs alone unless `/etc/fuse.conf` has
+        `user_allow_other`. `--fuse` is the container's layout, as before:
+        on a host it stopped at its start checks.
 
 releases:
   - version: "0.5.0"

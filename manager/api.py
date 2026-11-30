@@ -80,6 +80,7 @@ from .engine.direct import (
     drop_unwritten,
     mounts_of_others,
 )
+from .engine.preflight import MNT_ENV
 from .engine.store import (
     FilesystemRecord,
     VolumeRecord,
@@ -102,6 +103,8 @@ def _default_root() -> str:
     if os.environ.get("ALOELITE_ROOT"):
         return os.environ["ALOELITE_ROOT"]
     if os.environ.get("ALOELITE_DIRECT_ONLY", "") not in ("", "0"):
+        return os.path.expanduser("~/.aloelite")
+    if os.environ.get(MNT_ENV):  # on the host itself, with FUSE
         return os.path.expanduser("~/.aloelite")
     return "/aloelite-root"
 
