@@ -1,0 +1,322 @@
+//! The page and what is not about one drive: health, the running state,
+//! the host's policy, sign-in's state, S3's status, the history, and each
+//! person's Pinned and Recent lists.
+//!
+//! Entry points (routes.rs maps the paths):
+//!   index, admin, asset          GET /, GET /admin, GET /static/<path>
+//!   health, status               GET /health, GET /health/status
+//!   policy                       GET /policy
+//!   session_state, sign_in, sign_out   /session
+//!   s3_status                    GET /s3
+//!   events                       GET /events
+//!   shortcuts, pin, unpin, recent   /shortcuts and below
+//!
+//! Configurable values:
+//!   PAGE        the page, rendered at build time (build.rs)
+//!   STATIC      the page's assets, embedded at build time
+//!   VERSION     what GET /health/status reports
+//!   LOOPBACK    the addresses status calls local
+//!
+//! Fan-out: none.
+
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, State};
+use axum::http::{HeaderValue, header};
+use axum::response::Response;
+use serde_json::{Map, Value, json};
+
+use crate::app::{Req, Shared, error, field, json};
+use crate::config::chunk_size_range;
+use crate::state::{self, KINDS, PAGE_DEFAULT, norm_path};
+
+pub const PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/admin.html"));
+include!(concat!(env!("OUT_DIR"), "/static_files.rs"));
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const LOOPBACK: &[&str] = &["127.0.0.1", "localhost", "::1"];
+
+// ---------------------------------------------------------------------------
+// depth: the page
+// ---------------------------------------------------------------------------
+
+pub async fn index() -> Response {
+    let mut r = Response::new(Body::from(PAGE));
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    r
+}
+
+pub async fn admin() -> Response {
+    let mut r = Response::new(Body::empty());
+    *r.status_mut() = axum::http::StatusCode::FOUND;
+    r.headers_mut()
+        .insert(header::LOCATION, HeaderValue::from_static("/"));
+    r
+}
+
+pub async fn asset(Path(path): Path<String>) -> Response {
+    let Some((_, bytes)) = STATIC.iter().find(|(name, _)| *name == path) else {
+        return error(404, "not found");
+    };
+    let mime = mime_guess::from_path(&path).first_or_octet_stream();
+    let mut kind = mime.essence_str().to_owned();
+    if kind.starts_with("text/") || kind == "application/javascript" {
+        kind.push_str("; charset=utf-8");
+    }
+    let mut r = Response::new(Body::from(*bytes));
+    if let Ok(v) = HeaderValue::from_str(&kind) {
+        r.headers_mut().insert(header::CONTENT_TYPE, v);
+    }
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r
+}
+
+// ---------------------------------------------------------------------------
+// depth: the service's state
+// ---------------------------------------------------------------------------
+
+pub async fn health(State(app): State<Shared>) -> Response {
+    let store = app.store.readable();
+    let fatal = app
+        .preflight
+        .iter()
+        .any(|r| r["ok"] == false && r["fatal"] == true);
+    let warnings: Vec<Value> = app
+        .preflight
+        .iter()
+        .filter(|r| r["ok"] == false && r["fatal"] == false)
+        .cloned()
+        .collect();
+    let ok = store && !fatal;
+    json(
+        if ok { 200 } else { 503 },
+        json!({
+            "ok": ok,
+            "checks": {"templates": true, "store": store},
+            "preflight": app.preflight,
+            "warnings": warnings,
+        }),
+    )
+}
+
+pub async fn status(State(app): State<Shared>, req: Req) -> Response {
+    let admin = true; // until sign-in: everyone sees what an admin sees
+    let _ = &req;
+    let address = app.listen.as_ref().map(|l| {
+        json!({
+            "host": l.host,
+            "port": l.port,
+            "tls": l.tls,
+            "local": LOOPBACK.contains(&l.host.as_str()),
+        })
+    });
+    json(
+        200,
+        json!({
+            "version": VERSION,
+            "checkout": Value::Null,
+            "started": app.started,
+            "mounts": {"on": false, "missing": crate::app::MOUNTS_OFF, "dir": Value::Null},
+            "webdav": {"on": app.webdav},
+            "s3": {"on": false},
+            "sign_in": {"on": false},
+            "address": if admin { address.unwrap_or(Value::Null) } else { Value::Null },
+            "data_dir": if admin { json!(app.root.to_string_lossy()) } else { Value::Null },
+        }),
+    )
+}
+
+pub async fn policy(State(app): State<Shared>, req: Req) -> Response {
+    let mut out = Map::new();
+    for (name, _) in crate::app::POLICY_WHO {
+        out.insert(
+            name.split_once('.').unwrap().1.to_owned(),
+            json!({"who": app.config.str(name), "allowed": app.may(&req, name)}),
+        );
+    }
+    let nonzero = |n: i64| if n > 0 { json!(n) } else { Value::Null };
+    out.insert(
+        "max_upload_size".into(),
+        nonzero(app.config.int("policy.max_upload_size")),
+    );
+    out.insert(
+        "max_drive_size".into(),
+        nonzero(app.config.int("policy.max_drive_size")),
+    );
+    let (low, high, default) = chunk_size_range(&app.config);
+    out.insert(
+        "chunk_size".into(),
+        json!({"min": low, "max": high, "default": default}),
+    );
+    out.insert(
+        "host_mount".into(),
+        json!({"allowed": false, "missing": crate::app::MOUNTS_OFF}),
+    );
+    json(200, Value::Object(out))
+}
+
+pub async fn session_state() -> Response {
+    json(200, json!({"users": false, "user": null}))
+}
+
+pub async fn sign_in(req: Req) -> Response {
+    let _ = req;
+    error(409, "sign-in is not enabled on this drive manager")
+}
+
+pub async fn sign_out(req: Req) -> Response {
+    if !req.has_custom_header() {
+        return error(403, "missing X-Aloelite header");
+    }
+    json(200, json!({"users": false, "user": null}))
+}
+
+pub async fn s3_status() -> Response {
+    json(200, json!({"enabled": false}))
+}
+
+// ---------------------------------------------------------------------------
+// depth: the history
+// ---------------------------------------------------------------------------
+
+pub async fn events(State(app): State<Shared>, req: Req) -> Response {
+    let whole = |key: &str| -> Result<Option<i64>, ()> {
+        match req.arg(key).filter(|v| !v.is_empty()) {
+            None => Ok(None),
+            Some(v) => v.trim().parse::<i64>().map(Some).map_err(|_| ()),
+        }
+    };
+    let (Ok(before), Ok(limit)) = (whole("before"), whole("limit")) else {
+        return error(400, "before and limit must be whole numbers");
+    };
+    let kind = req.arg("kind").filter(|k| !k.is_empty()).map(str::to_owned);
+    if let Some(k) = &kind
+        && !KINDS.iter().any(|x| x.0 == k)
+    {
+        return error(400, format!("unknown kind '{k}'"));
+    }
+    let filters = [
+        ("kind", kind),
+        ("volume", req.arg("volume").map(str::to_owned)),
+        ("drive", req.arg("drive").map(str::to_owned)),
+        ("user", req.arg("user").map(str::to_owned)),
+    ];
+    let limit = limit.unwrap_or(PAGE_DEFAULT);
+    let page = crate::app::blocking(move || app.state.events_page(before, limit, &filters)).await;
+    let Ok((rows, next)) = page else {
+        return error(500, "the history could not be read");
+    };
+    let kinds: Map<String, Value> = KINDS
+        .iter()
+        .map(|(k, label, _)| ((*k).to_owned(), json!(label)))
+        .collect();
+    json(200, json!({"events": rows, "next": next, "kinds": kinds}))
+}
+
+// ---------------------------------------------------------------------------
+// depth: Pinned and Recent
+// ---------------------------------------------------------------------------
+
+fn shortcut_user(app: &Shared, req: &Req) -> String {
+    app.principal(req).unwrap_or_default()
+}
+
+fn shortcuts_body(app: &Shared, req: &Req) -> Value {
+    let mut out = Map::new();
+    out.insert("pinned".into(), json!([]));
+    out.insert("recent".into(), json!([]));
+    for (kind, row) in app
+        .state
+        .listing(&shortcut_user(app, req))
+        .unwrap_or_default()
+    {
+        let Some(rec) = app.store.get(row["volume"].as_str().unwrap_or("")) else {
+            continue;
+        };
+        if app.gated(&rec) && !app.attached(req, &rec) {
+            continue;
+        }
+        let fsr = app.store.get_fs(&rec.fs_id);
+        let path = row["path"].as_str().unwrap_or("");
+        let leaf = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        let mut item = row.clone();
+        item["name"] = json!(if leaf.is_empty() {
+            rec.name.as_str()
+        } else {
+            leaf
+        });
+        item["volume_name"] = json!(rec.name);
+        item["drive"] = json!(rec.fs_id);
+        item["drive_name"] = json!(fsr.map(|f| f.display_name));
+        if let Some(Value::Array(list)) = out.get_mut(&kind) {
+            list.push(item);
+        }
+    }
+    Value::Object(out)
+}
+
+/// The volume and path a request names, or the refusal.
+fn shortcut_wanted(
+    app: &Shared,
+    req: &Req,
+    body: &Value,
+) -> Result<(crate::store::VolumeRecord, String), Response> {
+    let vid = field(body, "volume").as_str().unwrap_or("");
+    let rec = app
+        .store
+        .get(vid)
+        .ok_or_else(|| error(404, "no such volume"))?;
+    let path = norm_path(field(body, "path").as_str())
+        .ok_or_else(|| error(400, "path is a path in the volume"))?;
+    if app.gated(&rec) && !app.attached(req, &rec) {
+        return Err(error(401, "attach required (no session for this client)"));
+    }
+    Ok((rec, path))
+}
+
+pub async fn shortcuts(State(app): State<Shared>, req: Req) -> Response {
+    json(200, shortcuts_body(&app, &req))
+}
+
+pub async fn pin(State(app): State<Shared>, req: Req, body: Bytes) -> Response {
+    let body = crate::app::body_json(&body);
+    let (rec, path) = match shortcut_wanted(&app, &req, &body) {
+        Ok(w) => w,
+        Err(e) => return e,
+    };
+    let is_dir = field(&body, "type").as_str() == Some("dir");
+    if app
+        .state
+        .pin(&shortcut_user(&app, &req), &rec.id, &path, is_dir)
+        .is_err()
+    {
+        return error(409, format!("{} pins at most", state::PINNED_MAX));
+    }
+    json(200, shortcuts_body(&app, &req))
+}
+
+pub async fn unpin(State(app): State<Shared>, req: Req) -> Response {
+    let Some(path) = norm_path(req.arg("path")) else {
+        return error(400, "path is a path in the volume");
+    };
+    app.state.unpin(
+        &shortcut_user(&app, &req),
+        req.arg("volume").unwrap_or(""),
+        &path,
+    );
+    json(200, shortcuts_body(&app, &req))
+}
+
+pub async fn recent(State(app): State<Shared>, req: Req, body: Bytes) -> Response {
+    let body = crate::app::body_json(&body);
+    let (rec, path) = match shortcut_wanted(&app, &req, &body) {
+        Ok(w) => w,
+        Err(e) => return e,
+    };
+    let is_dir = field(&body, "type").as_str() == Some("dir");
+    app.state
+        .opened(&shortcut_user(&app, &req), &rec.id, &path, is_dir);
+    json(200, shortcuts_body(&app, &req))
+}

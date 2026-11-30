@@ -2295,3 +2295,43 @@ Not done, and why:
 - Seen, not changed: `aloelite-admin export` does not carry xattrs,
   file to file included.
 - Rust: step 4. SQL Server: the owner's decision, after this.
+
+Done in slice 1 (branch claude/project-thread-1cwqmz-1, stacked on #67):
+- rust/aloelite-web: config, store (volumes.json), state
+  (drive-manager.db), registry (one SQLite connection per attached
+  client, so no cipher save and restore), app, routes, service, drives,
+  files, main. axum 0.8 on a two-worker tokio runtime; engine calls on
+  the blocking pool. The page and its assets embedded by build.rs.
+- The suite: 83 of 83 on Rust, first run after it compiled. Browser
+  checks against it: browser_check.py (two profiles, PIN sessions,
+  ranges), drives_check.py, status_check.py (restarted with no switch:
+  ALOELITE_STATUS_SWITCH, since WebDAV is not ported). So encrypted
+  volumes and PIN sessions already work; slice 2 is adding them to the
+  HTTP suite.
+- `aloelite web ...` in the Rust CLI runs the aloelite-web beside it,
+  else on PATH (exec on Unix); cli.yaml's delegations note says so.
+- CI: a manager-rust job runs the suite and the three checks through
+  `aloelite web`. Not added to .github/rulesets/dev.json's required
+  checks: that is a repo setting for the owner.
+- Refused at start, not ignored: --fuse, --mount-dir, --webdav, TLS
+  flags, --hash-password, ALOELITE_MNT/WEBDAV/S3/TLS*, a configured admin.
+
+Seen, not mine: aloelite-fuse's a_killed_daemons_mount_does_not_block_a_remount
+fails in this container (fusermount3 -u of the dead mount) with no
+change to aloelite-fuse.
+
+Done in slice 2 (branch claude/project-thread-1cwqmz-2, stacked on -1):
+- conformance/manager/test_encrypted.py, 11 tests: pin required with
+  encryption and refused without; the PIN admits a client, token in the
+  body and as an HttpOnly, SameSite=Lax cookie on /volumes; plain volumes
+  get none; files, download, mkdir, checkpoint and export answer 401
+  without a session; a wrong token is none, the right bearer is; a cookie
+  alone needs X-Aloelite for writes and settings; two clients, two
+  sessions, the same files; detach ends one session (200 locked:false,
+  cookie cleared), the last one locks (204), a stranger gets 401, a
+  cookie-only detach needs the header, ?all=1 locks for everyone; the PIN
+  change (its refusals, sessions kept, the next attach needs the new
+  PIN, one event); --auth off makes an unlocked volume everyone's.
+- Green on Python and on Rust as they were: the Rust server needed no
+  change. Once a volume is locked its files routes answer 409 (not
+  attached), not 401; the tests say so.

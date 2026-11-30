@@ -351,6 +351,68 @@ jobs:
     - name: The status bar, through a restart
       run: python script/status_check.py
 
+  # The Rust drive manager (rust/aloelite-web) held to the same HTTP suite
+  # and browser checks as the Python one. It is started through `aloelite
+  # web`, so the hand-off from the CLI is exercised too. WebDAV, FUSE mounts,
+  # sign-in, S3 and TLS are not in it yet, so webdav_check.py is not run and
+  # status_check.py restarts it with no switch on.
+  manager-rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: dtolnay/rust-toolchain@stable
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: rust
+
+    - name: System deps (aloelite-web links aloelite-fuse, which links libfuse3)
+      run: sudo apt-get update && sudo apt-get install -y libfuse3-dev pkg-config
+
+    - name: Build aloelite and aloelite-web
+      working-directory: rust
+      run: cargo build -p aloelite-cli -p aloelite-web
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e .[test]
+        pip install playwright
+        playwright install --with-deps chromium
+
+    - name: The HTTP suite against aloelite-web
+      run: ALOELITE_WEB="$PWD/rust/target/debug/aloelite web" pytest conformance/manager
+
+    - name: aloelite web, with an encrypted volume to unlock
+      run: |
+        ALOELITE_ROOT="$RUNNER_TEMP/checkroot" ALOELITE_API_PORT=8437 \
+          ALOELITE_AUTH=cookie rust/target/debug/aloelite web &
+        for i in $(seq 1 30); do
+          curl -sf http://127.0.0.1:8437/volumes >/dev/null && break || sleep 1
+        done
+        curl -sf -X POST http://127.0.0.1:8437/volumes \
+          -H 'Content-Type: application/json' -H 'X-Aloelite: 1' \
+          -d '{"name":"vault","encrypted":true,"pin":"s3cret"}'
+
+    - name: Two browser profiles against the page
+      run: python script/browser_check.py
+
+    - name: A drive from New drive to Delete drive
+      run: python script/drives_check.py
+
+    - name: The status bar, through a restart
+      run: |
+        ALOELITE_WEB="$PWD/rust/target/debug/aloelite web" ALOELITE_STATUS_SWITCH= \
+          python script/status_check.py
+
   # The Rust port (rust/). Two things this job exists to enforce, from before
   # the first line of engine code (doc/DECISIONS.md D-7):
   #   1. aloelite-core builds for ALL THREE targets — native, wasm32-wasip2,
