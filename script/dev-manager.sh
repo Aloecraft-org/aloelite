@@ -11,14 +11,18 @@
 #   ROOT    the data directory (default ~/.aloelite-dev, so the drives in
 #           ~/.aloelite are left alone)
 #   EVERY   seconds between two looks at origin (default 15)
-#   PYTHON  the interpreter the virtual environment is made with (python3)
+#   VENV    the virtual environment the drive manager runs in (default
+#           .venv in the checkout)
+#   PYTHON  the interpreter that environment is made with (python3)
 #
 # Anything after the script's name goes to the drive manager as it is
-# (--webdav, --config PATH, ...). The first run makes .venv and installs the
-# checkout into it; a pull that changes pyproject.toml installs it again. A
-# pull that cannot fast-forward (local commits, edited files) is said and
-# skipped, and the drive manager keeps running what is there. Reload the
-# page after an update: the browser does not know.
+# (--webdav, --config PATH, ...). The checkout is installed into the
+# environment, which is made if it is not there, whenever the drive manager
+# cannot be imported from it: on the first run, and in an environment that
+# was there already without it. A pull that changes pyproject.toml installs
+# it again. A pull that cannot fast-forward (local commits, edited files) is
+# said and skipped, and the drive manager keeps running what is there.
+# Reload the page after an update: the browser does not know.
 set -euo pipefail
 
 BRANCH="${BRANCH:-}"
@@ -29,7 +33,7 @@ PYTHON="${PYTHON:-python3}"
 
 cd "$(dirname "$0")/.."
 [ -n "$BRANCH" ] || BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-VENV=.venv
+VENV="${VENV:-.venv}"
 SERVER=""
 
 say() { printf '[dev-manager %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
@@ -37,6 +41,16 @@ say() { printf '[dev-manager %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 install() {
   [ -x "$VENV/bin/python" ] || "$PYTHON" -m venv "$VENV"
   "$VENV/bin/python" -m pip install --quiet --editable .
+}
+
+# Whether the checkout is installed in the environment and the drive manager
+# can be imported. An environment that exists says nothing about what is
+# installed in it, and the checkout's own folders import without any of it.
+ready() {
+  [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -c '
+import importlib.metadata
+importlib.metadata.version("aloelite")
+import manager.api' 2>/dev/null
 }
 
 start() {
@@ -71,7 +85,8 @@ trap 'stop; exit 0' INT TERM
 trap stop EXIT
 
 [ "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" ] || git checkout "$BRANCH"
-[ -x "$VENV/bin/python" ] || { say "first run: making $VENV"; install; }
+ready || { say "installing this checkout into $VENV"; install; }
+ready || { say "the drive manager cannot be imported from $VENV after installing: see above"; exit 1; }
 pull || true
 start "$@"
 while sleep "$EVERY"; do
