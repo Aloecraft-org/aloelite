@@ -109,8 +109,14 @@ def ensure_fixtures():
 
 
 # ---------------------------------------------------------------------------
+def folders(page):
+    """The names in the folder bar above the files."""
+    return page.evaluate("""() => [...document.querySelectorAll('#expFolders .exp-name')]
+        .filter(e => e.offsetParent !== null).map(e => e.innerText.trim())""")
+
+
 def names(page):
-    """Visible entry names in the listing (the cell also holds an emoji)."""
+    """Visible file names in the listing (the cell also holds an emoji)."""
     return page.evaluate("""() => [...document.querySelectorAll('#explorer tbody tr')]
         .filter(tr => tr.offsetParent !== null)
         .map(tr => { const s = tr.querySelector('.exp-name'); return s ? s.innerText.trim() : ''; })
@@ -157,7 +163,8 @@ def run(page):
     # -- explorer ------------------------------------------------------------
     card.locator(".rail-vol-open").click()
     page.wait_for_timeout(1600)
-    check("listing is not empty", len(names(page)) > 0)
+    check("the folder bar lists the volume's folders", FOLDER in folders(page))
+    check("a folder is not also a row among the files", names(page) == [])
     page.get_by_role("link", name=FOLDER).first.click()
     page.wait_for_timeout(1300)
 
@@ -184,7 +191,7 @@ def run(page):
     page.wait_for_timeout(600)
     check("filter narrows the listing", names(page) == ["item-1.txt"])
     check("summary reports filtered vs total",
-          f"(of {N_FILES})" in page.locator("#explorer").inner_text())
+          f"(of {N_FILES})" in page.locator("#locBar").inner_text())
     page.locator("#expFilter").fill("no-such-thing")
     page.wait_for_timeout(500)
     check("empty filter result explains itself",

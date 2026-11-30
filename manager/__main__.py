@@ -16,11 +16,18 @@ import signal
 import sys
 
 from .api import ALOELITE_ROOT, HOST_MNT_PREFIX, create_app
-from .engine.preflight import MANAGER_MNT, run_preflight
+from .engine.preflight import (
+    MANAGER_MNT,
+    allow_other_usable,
+    host_mount_dir,
+    run_preflight,
+)
 from .engine.store import JsonVolumeStore
 from .engine.supervisor import MountSupervisor
 
 VOLUMES_JSON = os.path.join(ALOELITE_ROOT, "volumes.json")
+# What the mount routes answer in direct-only mode, and the status bar shows.
+MOUNTS_OFF = "FUSE mounts are off: start with --mount-dir PATH"
 
 
 def load_host_config():
@@ -50,8 +57,20 @@ def build(store=None, supervisor=None, registry=None, config=None, state=None):
     state = state or open_state(state_path(ALOELITE_ROOT))
 
     store = store or JsonVolumeStore(VOLUMES_JSON)
+    # On the host itself mounts are made under a folder of the user's, which
+    # is also where a person finds them; allow_other only where the host
+    # lets this user ask for it. In the container: /mnt, seen by the host
+    # under HOST_MNT_PREFIX.
+    host_mnt = host_mount_dir()
+    direct_only = os.environ.get("ALOELITE_DIRECT_ONLY", "") not in ("", "0")
     supervisor = supervisor or MountSupervisor(
-        store, aloelite_root=ALOELITE_ROOT, mnt_dir=MANAGER_MNT
+        store,
+        aloelite_root=ALOELITE_ROOT,
+        mnt_dir=host_mnt or MANAGER_MNT,
+        allow_other=allow_other_usable() if host_mnt else True,
+        # direct-only is the drive manager told not to mount: the mount
+        # routes say so (503) instead of trying under the container's /mnt
+        fuse_check=(lambda: MOUNTS_OFF) if direct_only else None,
     )
     registry = registry or DirectSessionRegistry()
     app = create_app(
@@ -59,7 +78,7 @@ def build(store=None, supervisor=None, registry=None, config=None, state=None):
         supervisor,
         registry=registry,
         aloelite_root=ALOELITE_ROOT,
-        host_mnt_prefix=HOST_MNT_PREFIX,
+        host_mnt_prefix=host_mnt or HOST_MNT_PREFIX,
         config=config,
         state=state,
     )
@@ -67,6 +86,13 @@ def build(store=None, supervisor=None, registry=None, config=None, state=None):
 
 
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def _tls_kind() -> str:
+    """Which certificate HTTPS is served with, for GET /health/status."""
+    if os.environ.get("ALOELITE_TLS_CERT", ""):
+        return "certificate"
+    return "self-signed"
 
 
 def _tls_context(host: str, users: bool = False):
@@ -159,7 +185,13 @@ def main() -> int:
         return 0
     os.makedirs(ALOELITE_ROOT, exist_ok=True)
     store, supervisor, app = build()
-    results = run_preflight(store, aloelite_root=ALOELITE_ROOT, mnt=MANAGER_MNT)
+    host_mnt = host_mount_dir()
+    results = run_preflight(
+        store,
+        aloelite_root=ALOELITE_ROOT,
+        mnt=host_mnt or MANAGER_MNT,
+        host=host_mnt is not None,
+    )
     app.config["PREFLIGHT_RESULTS"] = [
         {"name": r.name, "ok": r.ok, "fatal": r.fatal, "detail": r.detail}
         for r in results
@@ -178,15 +210,17 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
 
-    # Without a configured admin the manager has no authentication. In
-    # direct-only mode (the local, no-container on-ramp) bind loopback unless
+    # Without a configured admin the manager has no authentication. On the
+    # host itself (direct-only mode, or --mount-dir) bind loopback unless
     # explicitly overridden; the container/provisioner deployment keeps the
     # 0.0.0.0 default.
     users_on = app.config["USERS"].enabled
     direct_only = os.environ.get("ALOELITE_DIRECT_ONLY", "") not in ("", "0")
-    default_host = "127.0.0.1" if direct_only else "0.0.0.0"
+    # on the host itself (direct-only, or FUSE under a folder of the user's)
+    local = direct_only or host_mnt is not None
+    default_host = "127.0.0.1" if local else "0.0.0.0"
     host = os.environ.get("ALOELITE_API_HOST", default_host)
-    if direct_only and not users_on and host not in ("127.0.0.1", "localhost", "::1"):
+    if local and not users_on and host not in ("127.0.0.1", "localhost", "::1"):
         app.logger.warning(
             "binding %s: the manager API has no authentication — anyone who "
             "can reach this address can read and write every volume",
@@ -197,6 +231,12 @@ def main() -> int:
     ssl_context = _tls_context(host, users=users_on)
     scheme = "https" if ssl_context else "http"
 
+    app.config["LISTEN"] = {
+        "host": host,
+        "port": port,
+        "tls": _tls_kind() if ssl_context else None,
+        "local": host in _LOOPBACK,
+    }
     display_host = "localhost" if host in ("127.0.0.1", "::1") else host
     print(f"aloelite drive manager: {scheme}://{display_host}:{port}/")
     print(f"  data root: {ALOELITE_ROOT}")

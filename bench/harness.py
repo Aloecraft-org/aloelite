@@ -80,6 +80,10 @@ SCALES: dict[str, dict[str, Any]] = {
         "pg_seconds": 5,
         "pg_kill_rounds": 1,
         "pg_modes": ("plain",),
+        "sqlite_writers": 3,
+        "sqlite_readers": 2,
+        "sqlite_commits": 300,
+        "sqlite_modes": ("plain",),
     },
     "ci": {
         "rounds": 3,
@@ -103,6 +107,10 @@ SCALES: dict[str, dict[str, Any]] = {
         "pg_seconds": 30,
         "pg_kill_rounds": 3,
         "pg_modes": ("plain", "convergent"),
+        "sqlite_writers": 4,
+        "sqlite_readers": 2,
+        "sqlite_commits": 2_000,
+        "sqlite_modes": ("plain", "convergent"),
     },
     "full": {
         "rounds": 5,
@@ -126,6 +134,10 @@ SCALES: dict[str, dict[str, Any]] = {
         "pg_seconds": 300,
         "pg_kill_rounds": 10,
         "pg_modes": ("plain", "convergent"),
+        "sqlite_writers": 8,
+        "sqlite_readers": 4,
+        "sqlite_commits": 10_000,
+        "sqlite_modes": ("plain", "convergent"),
     },
 }
 

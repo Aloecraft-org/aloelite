@@ -232,8 +232,8 @@ aloelite-fuse -f vault.fs ~/vault --pin          # bare --pin: prompts
 
 Large sequential copies stream with bounded memory, and random-access
 programs work too — writes are committed in atomic batches. Symlinks
-are supported, and SQLite databases run in rollback-journal mode (see
-Troubleshooting for the recipe).
+are supported, and SQLite databases run in WAL and rollback-journal
+mode (see Troubleshooting for the settings a database wants).
 
 ---
 
@@ -272,10 +272,10 @@ the source. Snapshots of unencrypted volumes are near-free (shared
 chunks dedup); snapshots of encrypted volumes are a full copy, because
 chunk encryption is domain-separated per volume.
 
-Open `http://localhost:8080`. **New volume** creates a file, a volume
-inside it, and opens the explorer in one step — drag files in, preview
-them, and **Download** the `.sqlite` from its card whenever you want to
-take everything with you. Data lives in `~/.aloelite` by default; run
+Open `http://localhost:8080`. **New drive** creates a file with a volume
+inside it and opens the explorer — drag files in, preview
+them, and **Export drive** from the drive's menu whenever you want to
+take its `.sqlite` file with you. Data lives in `~/.aloelite` by default; run
 `aloelite-web --help` for port, bind, and root options. The server binds
 loopback and has no authentication — front it with a reverse proxy if it
 must be reachable remotely.
@@ -349,7 +349,7 @@ poll `GET /volumes/<id>/stat`, and export when `mtime` changes.
 
 ## Where to go next
 
-- **README.md** — the full API surface, design discussion, and security
+- **REFERENCE.md** — the full API surface, design discussion, and security
   notes (what's encrypted and what isn't).
 - **TROUBLESHOOTING.md** — FUSE-in-container checklists, common errors,
   and what to do when a mount misbehaves.

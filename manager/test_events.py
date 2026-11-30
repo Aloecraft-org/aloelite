@@ -240,6 +240,8 @@ def test_a_volume_s_life_is_recorded_with_who_did_each_step(app):
     )
     c.get(f"/filesystems/{fid}/export").close()
     assert c.delete(f"/volumes/{vid}", headers=_H).status_code == 204
+    # the drive outlives its last volume, and goes when it is asked to
+    assert c.delete(f"/filesystems/{fid}", headers=_H).status_code == 204
 
     assert _told(c) == [
         ("root", "signed in"),

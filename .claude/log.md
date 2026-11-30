@@ -1799,6 +1799,302 @@ file changed and cargo was not run here; CI runs it. No changelog
 bullet: nothing a user can see changed, and 0.5.0 is the newest entry
 and is marked released.
 
+## 2026-11-29 SQLite WAL on a mount: the docs were stale, the Rust daemon untested
+
+Plan: the owner quoted the README ("SQLite in WAL mode can't run on an
+aloelite mount: no shared-writable mmap") and asked for it addressed.
+Find why both daemons lack shared mmap, then fix it properly. Branch
+from dev, pull request into dev.
+
+Found: nothing is missing. Both daemons leave the kernel page cache on
+(no direct_io), so MAP_SHARED and the -shm wal-index work within one
+mount. doc/COMPATIBILITY.md already said so and tests/test_posix_surface.py
+holds it for the Python daemon. The README, FAQ, Getting Started and
+Troubleshooting still carried the pre-era-2 statement (and "hard links
+unsupported", equally stale). The Rust daemon had no test of its own:
+mount.rs listed sqlite and mmap as "not ported".
+
+Measured on real mounts (x86_64 cloud box, 3 writer and 2 reader
+processes, 900 one-row commits, WAL): integrity ok on both daemons, no
+reader saw the count go backwards. Rust daemon 209 commits/s and a
+468 MiB volume file at the default 1M chunk, 745/s and 34 MiB at
+--chunk-size 64K. Python daemon 124/s at 1M. ext4 3,255/s. The Rust CLI
+making an aloelite file on a Rust mount leaves it in WAL (header bytes
+18,19 = 2,2).
+
+Done: the four documents now say WAL works, name the one-mount limit and
+point a database at a small chunk size and retention. mount.rs gains
+shared-mapping and sqlite tests (rollback and WAL, WAL across two
+processes) against the daemon binary in its own process.
+
+Learned: a test that maps a file on the mount (sqlite does, for -shm)
+deadlocks if the daemon runs in the test's own process, which is how
+`Mounted` runs it. Three such tests hung until moved to a spawned
+daemon. That is likely why they were never ported.
+
+Not done, and why:
+- No changelog bullet: 0.5.0 is released and CHANGELOG.yaml has no
+  unreleased entry; opening 0.5.1 is release preparation.
+- Two mounts of one volume still do not share locks or mappings
+  (doc/COMPATIBILITY.md, D-4). A WAL database opened through both is
+  not safe. Not measured here.
+- The default chunk size is still 1M, which is what makes a database on
+  a default volume slow and large. Owner's call (noted on 2026-11-28).
+- Not run on ARM or on a 512 MB box.
+
+Checks: cargo fmt, clippy, cargo test -p aloelite-fuse; pytest
+tests/test_posix_surface.py with pyfuse3; technoproj check,
+technoproj-changelog check and consistency.
+
+## 2026-11-29 Benchmarks: a SQLite database on a mount
+
+Plan: the owner asked whether the WAL numbers in #58 had benchmarks.
+They did not (a one-off probe). He picked "Add a SQLite suite" on the
+card. One suite beside `postgres`, its own pull request into dev after
+#58, since #58 was already reviewed and queued.
+
+Done: `bench/suites/sqlitedb.py:sqlite`, in the `apps` group. Writer
+processes commit one row at a time while reader processes count rows,
+WAL and rollback journal (TRUNCATE), synchronous=FULL, ext4 baseline,
+both daemons, one mount per cell. Rows: commit tps with latencies, read
+qps with a `backwards` count, integrity, host bytes per database byte
+and per commit. Chunk size comes from $ALOELITE_BENCH_FUSE_ARGS as it
+does for `postgres`. Scale keys in harness.SCALES, section and columns
+in report.py, and a section in doc/BENCHMARKS.md.
+
+Measured (smoke, one run per column, 4-vCPU x86_64 cloud box, sqlite
+3.53.1): WAL tps rust-fuse 218 / 778 / 837 at 1M / 64K / 16K, fuse
+116 / 347 / 356, ext4 2,933. Rollback rust-fuse 189 / 190 / 203, fuse
+113 / 113 / 135, ext4 880. Every cell integrity ok, no reader went
+backwards. A second 1M run after merging dev: 215 and 109.
+
+Not done, and why:
+- `--retention 1 --prune-every 5` was tried at 64K and 16K and changed
+  nothing for WAL: a smoke run ends before a prune lands. Not written up
+  as a result.
+- The WAL read rate differs 15 to 50x between the daemons (rust-fuse
+  about 400,000 queries/s, fuse 8,000 to 30,000). Not investigated.
+- Slowest single commit was 1.5 to 5 s on a mount and 0.2 to 0.6 s on
+  ext4, at p99 under 30 ms. Likely sqlite's busy backoff among three
+  writers; not investigated.
+- Not run at ci or full scale, on ARM, or on a 512 MB box.
+
+Checks: ruff 0.15.8 check and format, pytest (981), the suite at smoke
+scale four times, technoproj check, technoproj-changelog check and
+consistency. No Rust file changed.
+
+## 2026-11-29 drive manager: drives first (the owner's first-run feedback on 0.5.0)
+
+Asked by the owner in the project thread "Collect 0.5.0 feedback", from a
+fresh 0.5.0 install: the page opened on a warning, "New volume" made a
+drive nobody asked for and showed it where the button had been, "No
+volumes" filled a page that had no drive, and there was no way to make a
+drive. He was shown four mock-ups first (A to L, in
+/mnt/project-files/feedback-0-5-0/) and answered each; at 23:20 UTC he
+asked for the whole of it in one turn. Not a roadmap iteration (I0 Seed is
+still open): done on his word. Branch claude/project-thread-73gog9, from
+dev.
+
+Plan:
+1. Server: POST /filesystems (a drive with its volumes, all or none),
+   DELETE /filesystems/<fid>, DELETE /volumes/<vid> keeps the drive,
+   pinned and recent (manager/shortcuts.py, a table in the state DB).
+2. Page: the place the page is in (all, drive, volume) drives the tree, the
+   breadcrumb and the main area; New drive dialog; folder bar; Pinned and
+   Recent in the rail; the host's FUSE note in the Mount dialogs.
+3. api-spec.yaml and ui-spec.yaml with their tests; unit tests for the
+   routes; the browser checks.
+4. Changelog, README and GETTING_STARTED where they said "New volume
+   creates a filesystem file", a script for the owner's pull-and-restart
+   loop, the pull request into dev.
+
+Done:
+- 1 to 4 as planned. New files: manager/shortcuts.py,
+  manager/test_drives.py, manager/test_shortcuts.py,
+  script/drives_check.py, script/dev-manager.sh.
+- "Mount the drive" now opens a dialog (name, notes) where it used to mount
+  at once. The preflight warning is no longer on the page.
+- CI's manager-browser job runs script/drives_check.py after the other two.
+
+Found on the way:
+- AdminLTE focuses the first focusable element of a dialog on
+  shown.bs.modal, after any handler on the dialog itself, so a field is
+  given the focus with `autofocus`, not with a handler.
+- Alpine's <template> elements sit between Bootstrap's breadcrumb items, so
+  its `+` divider never matches: the breadcrumb draws its own.
+- "+ New" lists the drive, the volume and the import before the file
+  entries now, so "the first file input in the menu" is the import, not
+  the upload. script/policy_check.py asks for the one with `multiple`.
+
+Not done, and why:
+- The changelog bullets are under `planned`: 0.5.0 is released in
+  CHANGELOG.yaml and no 0.5.1 entry is open. Opening one is a version bump,
+  which is release preparation and not this pull request's.
+- On a phone the rail still opens by itself while no volume is open, over
+  the new drives pane. Left as it was; the pane has a button for the rail.
+- Recent does not record a download: thumbnails download. It records a
+  preview, an open for editing and a save, as the page reports them.
+- `POST /volumes` without `fs_id` still creates a drive, for clients of the
+  API. The page no longer sends it.
+- The Mount dialog was looked at with a host note put in by hand: this
+  container has no FUSE, so no mount was made through it here.
+- The whole pytest suite and the Rust checks were not run here: nothing
+  under aloelite/, conformance/ or rust/ changed. CI runs them.
+
+Limits: authority.yaml gives a run 60 minutes. This one took longer, at
+the owner's word to do it in one turn.
+
+Checks: pytest manager, ruff 0.15.8, technoproj check, technoproj-changelog
+check and consistency (technoproj v0.4.1), and in a browser
+script/browser_check.py, webdav_check.py and drives_check.py one after the
+other on one manager as CI runs them, then ui_check.py, info_check.py,
+policy_check.py, users_check.py, events_check.py and s3_check.py, each
+against its own host.
+
+After the pull request opened (#61):
+- CI's manager-browser job failed once, on "a list folds" in the new
+  script/drives_check.py: the check read the list in the instant it clicked
+  the heading. The check now waits for what a click changes (51fc0e5).
+- The Benchmarks smoke job failed once on that commit, in the postgres
+  suite on rust-fuse/plain: `pg_ctl stop` got "could not open PID file
+  .../postmaster.pid: Input/output error" (run 46326648787, attempt 1). The
+  one re-run passed. Nothing the bench runs is in this pull request; the
+  fault is the Rust daemon's or the suite's and is not looked into here.
+- dev moved twice (#56 to #58, then #60). Both merges conflicted only in
+  this file, which every run appends to.
+
+## 2026-11-30 dev-manager.sh took an existing .venv as ready
+
+The owner ran `BRANCH=dev script/dev-manager.sh` in his checkout at 00:56
+UTC and the drive manager died on "No module named 'flask'": he had a .venv
+already, and the script installed only when there was none. I had tried it
+in a fresh clone only.
+
+Plan: the script asks the environment whether aloelite is installed in it
+and the drive manager imports, and installs if not. One pull request into
+dev.
+
+Done: `ready()` in script/dev-manager.sh; `VENV` names another environment.
+Tried in a clone with an empty .venv made beforehand (the owner's case):
+it installs, then serves. Nothing else changed.
+
+## 2026-11-30 0.5.0 feedback, round two: menu wording, FUSE on a host
+
+The owner, 01:05 to 01:15 UTC: three drive menu items read wrong ("Download
+the drive" should be "Export drive", and "Rename" and "Delete" lose their
+article); he wants a status bar at the bottom of the side panel; and
+`script/dev-manager.sh --fuse` died at the start checks on his laptop
+(first under sudo, which asked him to trust github.com as root; then as
+himself, on CAP_SYS_ADMIN and "/mnt rshared").
+
+Plan, on the pull request already open from this branch (#62):
+1. The three renames.
+2. A mock-up of the status bar, sent before anything is built (his rule).
+3. FUSE mounts on a host as an ordinary user: `--fuse` is the container's
+   layout (mounts under /mnt, shared from the host, CAP_SYS_ADMIN, the host
+   path /mnt/aloelite), and nothing names another folder.
+4. The status bar, once he has answered the mock-up.
+
+Done:
+- 1: 07cf385.
+- 2: /mnt/project-files/feedback-0-5-0/mockup-4-status-bar.png, sent 01:11.
+- 3: `aloelite-web --mount-dir PATH` (ALOELITE_MNT). Mounts are made under
+  PATH and shown there; the start checks ask for a writable PATH and for
+  fusermount3 (root: its own CAP_SYS_ADMIN) in place of the share and the
+  capability; allow_other is asked for only where the host lets this user
+  ask, since fusermount3 refuses the whole mount otherwise; loopback and
+  ~/.aloelite as in direct mode. `--fuse` and `python -m manager` are as
+  they were. script/dev-manager.sh installs the FUSE extra when it is
+  asked to mount, and no longer restarts a drive manager that stops right
+  after its start.
+  Checked against real FUSE as an ordinary user in this session: a drive
+  with a plain and an encrypted volume mounted through the route, files
+  written and read through the mount, unmounted through the route, and
+  again unmounted by stopping the drive manager. /dev/fuse here is 0600
+  root; I opened it to 0666 for the check, as distributions ship it.
+  Not checked: as root on a host (only reasoned: root needs no fuse.conf
+  line), and the owner's own laptop.
+
+Choices of mine the owner has not agreed to: the flag's name; that `--fuse`
+alone still means the container's layout rather than picking a folder.
+
+After the owner's "Status bar looks good" (01:27 UTC):
+- 4: the status bar. `GET /health/status` (under /health so that S3 loses no
+  further volume name; it wants a session, unlike /health) says the version,
+  a checkout's branch and commit, when the process started, and which of
+  mounts, WebDAV, S3 and sign-in are on; the address and the data folder
+  are for an admin once sign-in is on. The page asks it every 15 seconds,
+  shows one line and the rows a click opens, says "Not reachable" while
+  there is no answer and "Restarted" with a Reload button when `started`
+  changed. script/status_check.py runs its own drive manager through a stop
+  and a start, and is in CI's manager-browser job.
+- One thing not as the mock-up drew it: the mock-up's dot turned amber
+  while the host had a note about mounts. On a host run by an ordinary user
+  that note is nearly always there, and a page that always looks warned is
+  what the owner first complained of. The note is amber in the opened rows
+  and the line stays green.
+- Direct-only mode now refuses a FUSE mount (503, "start with --mount-dir
+  PATH") instead of trying one under the container's /mnt, so the bar's
+  "Mounts off" is true of what the routes do.
+- script/dev-manager.sh runs as one function, so that a pull that changes
+  the script does not change it under bash.
+
+Checked: pytest manager (551), ruff, the changelog and technoproj checks;
+in a browser status_check.py, browser_check.py, webdav_check.py,
+drives_check.py, ui_check.py and info_check.py; and the bar on a drive
+manager run by an ordinary user with a drive really mounted.
+
+## 2026-11-30 A shorter README
+
+Plan: the owner read a from-scratch README draft in the thread "Compare
+similar projects' READMEs and docs", wrote "readme looks good, get it in
+and use this as screenshot", and attached the drive manager screenshot
+the 0.5.0 feedback thread made. Replace README.md with the draft, commit
+the screenshot as doc/drive-manager.png, and lose none of the reference
+the old README carried. Branch from #62's head, because the screenshot
+shows #62's status bar and #62 edits README.md: a draft pull request
+based on that branch, to move to dev when #62 merges.
+
+Done:
+- README.md is the draft (146 lines, 719 words; it was 723 lines on #62's
+  head). Changes from what the owner read: a Reference link in the header
+  and the documentation table, the screenshot's alt text, and "Apache
+  2.0." without a link, because the repo has no LICENSE file to link to.
+- doc/drive-manager.png is the owner's upload, byte for byte the file at
+  /mnt/project-files/readme-screenshot/drive-manager.png (2400x1320).
+  The README names it by its raw URL on main, as it does the logo, so it
+  shows on GitHub and PyPI once this reaches main.
+- doc/REFERENCE.md (new) is the old README from "Implementation Status"
+  to "Design Background", word for word as it stood on #62's head, so it
+  carries #62's "Export drive" and `--mount-dir` text. Only the header,
+  a contents list and one heading level (Python API) are new.
+- doc/GETTING_STARTED.md points at REFERENCE.md where it said the README
+  has the full API surface.
+- CHANGELOG.yaml: a `planned` entry.
+
+Run for real against this tree: the quick start's commands and its
+Python lines, and the first line `aloelite-web` prints. The output in
+the README is theirs with the hint lines left out. Not run: the
+`aloelite-fuse` line (no /dev/fuse in the session).
+
+Found and not fixed:
+- The repo has no LICENSE file. pyproject.toml and the README say Apache
+  2.0. Adding the text is the owner's call.
+- "Versioned" is not in the README's first line: earlier versions are
+  kept until pruned, and nothing reads one back (manager/ui-spec.yaml
+  lists version history as not here yet).
+- doc/REFERENCE.md is a new documentation file. human-surfaces.md wants
+  the owner's ask for one; the owner was asked in the thread, and the
+  pull request stays a draft meanwhile. It is also far past one screen,
+  as the README was. Splitting it by topic into the pages that exist
+  (WEBDAV.md, ENCRYPTION.md, BENCHMARKS.md, volume_manager.md) is later
+  work.
+- The README is about two and a half screens rendered, not one.
+
+Checks: ruff 0.15.8, technoproj check, technoproj-changelog check and
+consistency, technoproj release check-workflow; pytest (1008 passed, 6
+skipped). No Rust file changed and cargo was not run here; CI runs it.
+
 ## 2026-11-29 Storage backends, step 2: PostgreSQL in the Python engine
 
 Plan: the owner chose "Python first, Rust follows" on the card. Step 2
@@ -1876,3 +2172,8 @@ one. On SQLite, full `pytest`: 952 passed, 16 skipped. `cargo test
 `a_killed_daemons_mount_does_not_block_a_remount`, which needs
 fusermount3 (absent here, installed in CI). ruff 0.15.8, technoproj
 check, changelog check and consistency, release check-workflow.
+
+Merged dev into this branch on 2026-11-30 (dev had moved: #58, #60 to #63). Two
+conflicts: this log, kept in both sides' order with this entry last, and
+README.md, which dev rewrote as a short front page. The PostgreSQL section
+went to doc/REFERENCE.md, where the old README's reference content now is.
