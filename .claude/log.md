@@ -1962,3 +1962,18 @@ After the pull request opened (#61):
   fault is the Rust daemon's or the suite's and is not looked into here.
 - dev moved twice (#56 to #58, then #60). Both merges conflicted only in
   this file, which every run appends to.
+
+## 2026-11-30 dev-manager.sh took an existing .venv as ready
+
+The owner ran `BRANCH=dev script/dev-manager.sh` in his checkout at 00:56
+UTC and the drive manager died on "No module named 'flask'": he had a .venv
+already, and the script installed only when there was none. I had tried it
+in a fresh clone only.
+
+Plan: the script asks the environment whether aloelite is installed in it
+and the drive manager imports, and installs if not. One pull request into
+dev.
+
+Done: `ready()` in script/dev-manager.sh; `VENV` names another environment.
+Tried in a clone with an empty .venv made beforehand (the owner's case):
+it installs, then serves. Nothing else changed.
