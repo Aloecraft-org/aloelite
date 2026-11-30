@@ -120,9 +120,7 @@ def test_verify(tmp_path):
             rep = m.verify(deep=True)
             assert rep.ok and rep.entries_checked == 1 and rep.chunks_checked == 1
         # flip one ciphertext byte in the pool
-        import sqlite3
-
-        c = sqlite3.connect(p)
+        c = fs.db.connection
         (h, data) = c.execute(
             "SELECT chunk_hash, data FROM content_chunk LIMIT 1"
         ).fetchone()
@@ -130,8 +128,6 @@ def test_verify(tmp_path):
             "UPDATE content_chunk SET data = ? WHERE chunk_hash = ?",
             (bytes([data[0] ^ 1]) + data[1:], h),
         )
-        c.commit()
-        c.close()
         with fs.mount(v.id, pin=b"pw") as m:
             assert m.verify().ok  # shallow can't see bitrot
             rep = m.verify(deep=True)

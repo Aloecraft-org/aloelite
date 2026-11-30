@@ -33,6 +33,10 @@
 #                  for a template it cannot run as written. `sql` stays the
 #                  statement of every backend not named. Same params, same
 #                  result shape (aloelite/backends/ lists the names).
+#                  postgres: a statement over the `subtree` view walks from
+#                  :root itself. PostgreSQL does not carry "root_id = :root"
+#                  into a recursive view, and would build the closure of
+#                  every node in the store to keep one subtree of it.
 #   params       - bind name -> meaning (mark optional/nullable)
 #   returns      - row shape, or 'rowcount' / 'none'
 #   consumed_by  - Mount API operations that use it
@@ -96,6 +100,32 @@ resolution:
       )
       SELECT idx, seg, parent_id, node_id, node_type
       FROM walk WHERE idx > 0 ORDER BY idx
+    dialects:
+      postgres: |
+        WITH RECURSIVE walk(idx, seg, parent_id, node_id, node_type, rest) AS (
+          SELECT 0, CAST(NULL AS text) COLLATE "C", CAST(NULL AS text) COLLATE "C",
+                 CAST(:root AS text) COLLATE "C", CAST('container' AS text) COLLATE "C",
+                 (CAST(:path AS text) || '/') COLLATE "C"
+          UNION ALL
+          SELECT
+            w.idx + 1,
+            substr(w.rest, 1, strpos(w.rest, '/') - 1),
+            w.node_id,
+            hit.node_id,
+            hit.type,
+            substr(w.rest, strpos(w.rest, '/') + 1)
+          FROM walk w
+          LEFT JOIN node hit ON hit.node_id = (
+            SELECT max(n.node_id)
+            FROM active_edge ae
+            JOIN node n ON n.node_id = ae.to_id
+            WHERE ae.from_id = w.node_id
+              AND ae.name = substr(w.rest, 1, strpos(w.rest, '/') - 1)
+          )
+          WHERE w.rest <> '' AND w.node_id IS NOT NULL AND w.node_type = 'container'
+        )
+        SELECT idx, seg, parent_id, node_id, node_type
+        FROM walk WHERE idx > 0 ORDER BY idx
     params:
       root: "NodeId to start from (the mount's mount_point)"
       path: "mount-relative path, already normalized to 'a/b/c' — no leading,
@@ -145,6 +175,18 @@ resolution:
       FROM node n
       LEFT JOIN content c ON c.node_id = n.node_id
       WHERE n.node_id = :node
+    dialects:
+      postgres: |
+        SELECT n.node_id, n.type, n.name, n.created_at,
+               coalesce(n.modified_at, n.created_at) AS modified_at, n.volume_id,
+               c.size as size, c.version AS version, CAST(n.metadata AS text) AS metadata,
+               n.uid, n.gid, n.mode,
+               coalesce(n.atime, n.modified_at, n.created_at) AS atime,
+               coalesce(n.ctime, n.modified_at, n.created_at) AS ctime,
+               (SELECT count(*) FROM active_edge ae WHERE ae.to_id = n.node_id) AS nlink
+        FROM node n
+        LEFT JOIN content c ON c.node_id = n.node_id
+        WHERE n.node_id = :node
     params: { node: "NodeId" }
     returns: "NodeInfo row or empty"
     consumed_by: [stat, "stat_by_id", "type checks"]
@@ -202,6 +244,18 @@ resolution:
         WHERE cv.content_id = :node AND cv.chunk_index = pos.i
           AND cv.version <= :version
         ORDER BY cv.version DESC LIMIT 1)
+    dialects:
+      postgres: |
+        SELECT pos.i AS chunk_index, cc.data, cc.N_c, cc.enc_tag
+        FROM content_commit k
+        CROSS JOIN LATERAL generate_series(0, k.chunks - 1) AS pos(i)
+        JOIN content_chunk cc ON cc.chunk_hash = (
+          SELECT cv.chunk_hash FROM content_version cv
+          WHERE cv.content_id = :node AND cv.chunk_index = pos.i
+            AND cv.version <= :version
+          ORDER BY cv.version DESC LIMIT 1)
+        WHERE k.content_id = :node AND k.version = :version
+        ORDER BY pos.i
     params:
       node:    "NodeId of an entry"
       version: "the version to reassemble (typically the committed version)"
@@ -233,6 +287,18 @@ resolution:
         WHERE cv.content_id = :node AND cv.chunk_index = pos.i
           AND cv.version <= :version
         ORDER BY cv.version DESC LIMIT 1)
+    dialects:
+      postgres: |
+        SELECT pos.i AS chunk_index, cc.data, cc.N_c, cc.enc_tag
+        FROM content_commit k
+        CROSS JOIN LATERAL generate_series(CAST(:lo AS bigint), least(k.chunks - 1, CAST(:hi AS bigint))) AS pos(i)
+        JOIN content_chunk cc ON cc.chunk_hash = (
+          SELECT cv.chunk_hash FROM content_version cv
+          WHERE cv.content_id = :node AND cv.chunk_index = pos.i
+            AND cv.version <= :version
+          ORDER BY cv.version DESC LIMIT 1)
+        WHERE k.content_id = :node AND k.version = :version
+        ORDER BY pos.i
     params:
       node:    "NodeId of an entry"
       version: "version to read from"
@@ -305,7 +371,8 @@ resolution:
                 WHERE ae.to_id = n.node_id
                 ORDER BY ae.edge_id DESC LIMIT 1),
                0,
-               EXISTS (SELECT 1 FROM volume v WHERE v.root_node_id = n.node_id)
+               CASE WHEN EXISTS (SELECT 1 FROM volume v WHERE v.root_node_id = n.node_id)
+                    THEN 1 ELSE 0 END
         FROM node n
         WHERE n.node_id = :node
         UNION ALL
@@ -317,7 +384,8 @@ resolution:
                 WHERE ae.to_id = p.node_id
                 ORDER BY ae.edge_id DESC LIMIT 1),
                up.depth + 1,
-               EXISTS (SELECT 1 FROM volume v WHERE v.root_node_id = p.node_id)
+               CASE WHEN EXISTS (SELECT 1 FROM volume v WHERE v.root_node_id = p.node_id)
+                    THEN 1 ELSE 0 END
         FROM up
         JOIN node p ON p.node_id = up.parent_id
         WHERE up.is_root = 0 AND up.depth < 256
@@ -373,7 +441,7 @@ resolution:
       SELECT mount_id, volume_id, mount_point, state, expires_at, created_at, holder
       FROM mount
       WHERE (:volume IS NULL OR volume_id = :volume)
-        AND (:include_unmounted OR state <> 'unmounted')
+        AND (:include_unmounted <> 0 OR state <> 'unmounted')
       ORDER BY created_at, mount_id
     params:
       volume: "VolumeId to filter by, or NULL for all volumes"
@@ -444,6 +512,10 @@ mutation:
     sql: |
       INSERT INTO node (node_id, type, name, created_at, modified_at, volume_id, metadata)
       VALUES (:id, :type, :name, :created_at, coalesce(:modified_at, :created_at), :volume, jsonb(:metadata))
+    dialects:
+      postgres: |
+        INSERT INTO node (node_id, type, name, created_at, modified_at, volume_id, metadata)
+        VALUES (:id, :type, :name, :created_at, coalesce(:modified_at, :created_at), :volume, CAST(:metadata AS jsonb))
     params:
       id:          "NodeId minted by the host (D-1: MonotonicMint for in-volume, stateless for import)"
       type:        "'container' | 'entry'"
@@ -555,6 +627,15 @@ mutation:
           AND cv.version <= :src_version
         ORDER BY cv.version DESC LIMIT 1)
       FROM pos
+    dialects:
+      postgres: |
+        INSERT INTO content_version (content_id, version, chunk_index, chunk_hash)
+        SELECT :node, :dst_version, pos.i, (
+          SELECT cv.chunk_hash FROM content_version cv
+          WHERE cv.content_id = :node AND cv.chunk_index = pos.i
+            AND cv.version <= :src_version
+          ORDER BY cv.version DESC LIMIT 1)
+        FROM generate_series(CAST(:lo AS bigint), CAST(:hi AS bigint)) AS pos(i)
     params:
       node:        "NodeId (same node — re-reference one of its own versions)"
       dst_version: "the version being staged"
@@ -589,6 +670,11 @@ mutation:
       SELECT max(4611686018427387904,
                  coalesce((SELECT max(version) FROM content_version
                            WHERE content_id = :node), 0)) + 1 AS next
+    dialects:
+      postgres: |
+        SELECT greatest(4611686018427387904,
+                   coalesce((SELECT max(version) FROM content_version
+                             WHERE content_id = :node), 0)) + 1 AS next
     params: { node: "NodeId" }
     returns: "{ next }"
     consumed_by: ["open_write (streaming)"]
@@ -790,6 +876,9 @@ mutation:
   set_metadata:
     sql: |
       UPDATE node SET metadata = jsonb(:metadata) WHERE node_id = :node
+    dialects:
+      postgres: |
+        UPDATE node SET metadata = CAST(:metadata AS jsonb) WHERE node_id = :node
     params:
       node:     "NodeId (container or entry)"
       metadata: "JSON string of a shallow {string:string} map, or NULL for empty"
@@ -1094,6 +1183,21 @@ validation:
       WHERE mount_id <> :mount
         AND node_id IN (SELECT node_id FROM subtree WHERE root_id = :root)
       LIMIT 1
+    dialects:
+      postgres: |
+        WITH RECURSIVE walk (node_id, parent_id, edge_id, depth) AS (
+          SELECT n.node_id, CAST(NULL AS text) COLLATE "C", CAST(NULL AS text) COLLATE "C", 0
+          FROM node n WHERE n.node_id = :root
+          UNION ALL
+          SELECT np.node_id, np.parent_id, np.edge_id, w.depth + 1
+          FROM walk w JOIN node_parent np ON np.parent_id = w.node_id
+          WHERE w.depth < 256
+        )
+        SELECT node_id
+        FROM valid_lock
+        WHERE mount_id <> :mount
+          AND node_id IN (SELECT node_id FROM walk)
+        LIMIT 1
     params: { root: "NodeId at the top of the subtree", mount: "the requesting MountId" }
     returns: "{ node_id } of one locked member, or empty when none is locked"
     consumed_by: [remove_recursive]
@@ -1121,6 +1225,22 @@ recursive:
       LEFT JOIN edge e ON e.edge_id = s.edge_id
       WHERE s.root_id = :root
       ORDER BY s.depth, s.edge_id, s.node_id
+    dialects:
+      postgres: |
+        WITH RECURSIVE walk (node_id, parent_id, edge_id, depth) AS (
+          SELECT n.node_id, CAST(NULL AS text) COLLATE "C", CAST(NULL AS text) COLLATE "C", 0
+          FROM node n WHERE n.node_id = :root
+          UNION ALL
+          SELECT np.node_id, np.parent_id, np.edge_id, w.depth + 1
+          FROM walk w JOIN node_parent np ON np.parent_id = w.node_id
+          WHERE w.depth < 256
+        )
+        SELECT s.node_id, s.parent_id, s.edge_id, s.depth,
+               coalesce(e.name, n.name) AS name
+        FROM walk s
+        JOIN node n ON n.node_id = s.node_id
+        LEFT JOIN edge e ON e.edge_id = s.edge_id
+        ORDER BY s.depth, s.edge_id, s.node_id
     params: { root: "NodeId at the top of the subtree (depth 0 = root itself)" }
     returns: "[{ node_id, parent_id, edge_id, depth, name }] top-down canonical order"
     consumed_by: [copy, pack, "remove_recursive (alternative to set archive)"]
@@ -1149,6 +1269,19 @@ recursive:
       UPDATE edge SET archived = 1
       WHERE archived = 0
         AND to_id IN (SELECT node_id FROM subtree WHERE root_id = :root)
+    dialects:
+      postgres: |
+        WITH RECURSIVE walk (node_id, parent_id, edge_id, depth) AS (
+          SELECT n.node_id, CAST(NULL AS text) COLLATE "C", CAST(NULL AS text) COLLATE "C", 0
+          FROM node n WHERE n.node_id = :root
+          UNION ALL
+          SELECT np.node_id, np.parent_id, np.edge_id, w.depth + 1
+          FROM walk w JOIN node_parent np ON np.parent_id = w.node_id
+          WHERE w.depth < 256
+        )
+        UPDATE edge SET archived = 1
+        WHERE archived = 0
+          AND to_id IN (SELECT node_id FROM walk)
     params: { root: "NodeId at the top of the subtree" }
     returns: rowcount
     consumed_by: [remove_recursive]
@@ -1223,6 +1356,38 @@ maintenance:
         AND content_id NOT IN (SELECT node_id FROM valid_lock)
         AND (:volume IS NULL
              OR content_id IN (SELECT node_id FROM node WHERE volume_id = :volume))
+    dialects:
+      postgres: |
+        DELETE FROM content_version
+        WHERE ctid IN (
+                SELECT cv.ctid
+                FROM retention_floor f
+                JOIN content_commit fk
+                  ON fk.content_id = f.content_id AND fk.version = f.floor
+                JOIN content_version cv
+                  ON cv.content_id = f.content_id AND cv.version < f.floor
+                WHERE EXISTS (
+                        SELECT 1 FROM content_commit o
+                        WHERE o.content_id = f.content_id AND o.version < f.floor)
+                  AND (cv.chunk_index >= fk.chunks
+                       OR EXISTS (
+                            SELECT 1 FROM content_version x
+                            WHERE x.content_id = cv.content_id
+                              AND x.chunk_index = cv.chunk_index
+                              AND x.version > cv.version AND x.version <= f.floor))
+                UNION ALL
+                SELECT cv.ctid
+                FROM content c
+                JOIN content_version cv
+                  ON cv.content_id = c.node_id AND cv.version > c.version
+                UNION ALL
+                SELECT cv.ctid
+                FROM effective_retention er
+                JOIN content_version cv ON cv.content_id = er.node_id
+                WHERE er.keep = 0)
+          AND content_id NOT IN (SELECT node_id FROM valid_lock)
+          AND (:volume IS NULL
+               OR content_id IN (SELECT node_id FROM node WHERE volume_id = :volume))
     params: { volume: "VolumeId to scope the sweep, or NULL for all" }
     returns: rowcount
     consumed_by: [prune_content]
@@ -1268,6 +1433,22 @@ maintenance:
         AND content_id NOT IN (SELECT node_id FROM valid_lock)
         AND (:volume IS NULL
              OR content_id IN (SELECT node_id FROM node WHERE volume_id = :volume))
+    dialects:
+      postgres: |
+        DELETE FROM content_commit
+        WHERE ctid IN (
+                SELECT k.ctid
+                FROM retention_floor f
+                JOIN content_commit k
+                  ON k.content_id = f.content_id AND k.version < f.floor
+                UNION ALL
+                SELECT k.ctid
+                FROM effective_retention er
+                JOIN content_commit k ON k.content_id = er.node_id
+                WHERE er.keep = 0)
+          AND content_id NOT IN (SELECT node_id FROM valid_lock)
+          AND (:volume IS NULL
+               OR content_id IN (SELECT node_id FROM node WHERE volume_id = :volume))
     params: { volume: "VolumeId to scope the sweep, or NULL for all" }
     returns: rowcount
     consumed_by: [prune_content]
