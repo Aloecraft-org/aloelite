@@ -48,6 +48,12 @@ bundled-sqlite = [
 postgres = [
     "psycopg[binary]>=3.2",
 ]
+# A volume store in a MariaDB database (aloelite/backends/mariadb.py):
+# Aloelite("mariadb://..."). Loaded only when such a reference is opened.
+# PyMySQL is pure Python: nothing to compile on a small host.
+mariadb = [
+    "PyMySQL>=1.1",
+]
 test = [
     "pytest",
     # Drives manager/test_s3.py as a REAL S3 client. The S3 frontend exists so
