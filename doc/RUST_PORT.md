@@ -202,9 +202,11 @@ same.
    down and asserted from both sides on the way (D-7).
 
 Postgres and MariaDB are not in this sequence. The Python engine runs on
-both (`aloelite/backends/`). Here the seam exists and SQLite is the one
-backend behind it: `aloelite-core/src/backend.rs` is the trait, and a
-server backend is a native-only crate that implements it.
+both (`aloelite/backends/`). Here `aloelite-core/src/backend.rs` is the
+trait, SQLite is the backend in core, and a server backend is a
+native-only crate that implements the trait: `aloelite-postgres` is the
+first, the twin of `backends/postgres.py` on the same store. MariaDB has
+no crate yet.
 
 ## Standing
 
@@ -342,4 +344,5 @@ preopened host directory; CI builds and drives it there.
 **The eight crates are done.** What the port leaves as recorded follow-ups,
 not as missing pieces: the cross-mount POSIX lock upgrade (D-4), the pack
 concealment gap (D-8's finding), the era-1 migration policy (above), and the
-Postgres and MariaDB dialects, which were never in this sequence.
+MariaDB dialect, which was never in this sequence (PostgreSQL has its
+crate, `aloelite-postgres`).

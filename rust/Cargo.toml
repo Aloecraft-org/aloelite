@@ -21,6 +21,9 @@ members = [
     "aloelite-core",
     "aloelite-api",
     "aloelite-store",
+    # A server backend: native only, and outside the eight above. Nothing
+    # that builds for a wasm target depends on it.
+    "aloelite-postgres",
     "aloelite-conformance",
     "aloelite-fuse",
     "aloelite-wasm",
@@ -103,6 +106,10 @@ serde_json = "1"
 serde_norway = "0.9"
 base64 = "0.22"
 hex = "0.4"
+
+# --- server backends (native only; never in a wasm build) ---
+# The synchronous PostgreSQL client, for aloelite-postgres.
+postgres = "0.19"
 
 # --- native frontends ---
 fuser = "0.19"

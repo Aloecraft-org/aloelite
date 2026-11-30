@@ -2541,3 +2541,66 @@ Not done: `FsError` has no variant for a server's error and the wire
 code for one is not decided (`sqlite` is in the API's EXTRA_CODES);
 that comes with 4b, where it is first needed. `delete_volume` still
 recognises a constraint failure by rusqlite's code.
+
+## 2026-11-30 Storage backends, step 4b: PostgreSQL in the Rust engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"), not from the roadmap.
+
+Plan:
+1. A crate, `rust/aloelite-postgres`, that implements `Backend` on the
+   sync `postgres` driver and keeps the store `backends/postgres.py`
+   keeps: same tables, same stamp in `aloelite_meta`, same advisory lock.
+2. Hold it to the conformance scenarios on a real server.
+3. `aloelite -f postgresql://...` in the Rust CLI.
+4. CI: the crate's tests on PostgreSQL 14 and 17, and one store used by
+   both engines in turn.
+
+Design decisions:
+- Binds are declared from the value's storage class (`prepare_typed`:
+  bigint, float8, text, bytea). A NULL is written into the statement as
+  the literal, because a NULL parameter has no type and `$1 IS NULL`
+  cannot then be planned. Statements are prepared once per (text, shape).
+- Results are read into SQLite's five classes by one `FromSql` that
+  accepts any column type: a boolean is 0 or 1, jsonb is its text, a
+  numeric (sum over bigint) is decoded from the wire form into an
+  integer.
+- The overrides come from `dialects.postgres` in sql-templates.yaml by
+  the crate's own build script, looked up by template name. Core holds
+  none of it.
+- `FsError::Store { backend, message, constraint }` is the error of a
+  store that is not SQLite, and `FsError::is_constraint()` is how
+  `delete_volume` now recognises a refused delete on either.
+- The CLI has one module that tells a file from a URL
+  (`aloelite-cli/src/store.rs`); the server arm is compiled out on wasm.
+
+Done:
+- `rust/aloelite-postgres`: `open`, `open_with`, `PostgresBackend`,
+  `binds::rewrite`, the era gate and schema install.
+- Tests: bind rewriting and numeric decoding (no server); all 108
+  conformance scenarios and four open-time tests (era gate, stamp,
+  constraint flag) on a server named by `ALOELITE_TEST_STORE`.
+  `harness::open_stores_with` lets a backend crate run the scenarios on
+  its own store.
+- Rust CLI: every verb takes a `postgresql://` reference; a password in
+  the URL is masked wherever the reference is printed.
+- Python CLI: bare `aloelite -f postgresql://...` on an existing store
+  no longer fails on `os.path.getsize`, and masks the password too.
+- `script/test-shared-store.sh` and CI job `rust-postgres` (14, 17).
+- doc/REFERENCE.md, doc/RUST_PORT.md, rust/README.md.
+
+Checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D
+warnings`, `cargo test --workspace` (the one FUSE test that needs
+fusermount3 fails here, as before), the crate's tests and the shared
+store script on PostgreSQL 16, `ruff`, `pytest tests -k cli` on SQLite
+and PostgreSQL. The wasm targets are not installed here; CI builds them.
+
+Not done:
+- TLS. The crate links no TLS library, so a server that requires it
+  refuses the connection.
+- A wire code for `FsError::Store` in aloelite-api; it reports as
+  `internal` there. No frontend that uses the API opens a server store.
+- `aloelite-fuse` on a server store. It opens files only.
+- The native `aloelite` binary now links the driver; its size was not
+  measured.
+- MariaDB for Rust (4c).
