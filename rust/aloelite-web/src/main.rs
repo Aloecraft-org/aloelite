@@ -38,7 +38,9 @@ mod mounted_files;
 mod mounts;
 mod registry;
 mod routes;
+mod s3;
 mod service;
+mod sigv4;
 mod state;
 mod store;
 mod users;
@@ -83,7 +85,7 @@ Environment variables ALOELITE_API_PORT, ALOELITE_API_HOST, ALOELITE_ROOT,
 ALOELITE_CONFIG, ALOELITE_AUTH and ALOELITE_MNT are honored when the
 corresponding flag is absent.
 
-Not in this build yet: the container's mounts (--fuse), S3 and TLS. Each
+Not in this build yet: the container's mounts (--fuse) and TLS. Each
 one is refused at start rather than ignored.
 ";
 
@@ -106,7 +108,6 @@ pub const NOT_YET: &[(&str, &str)] = &[
     ("--tls-self-signed", "TLS"),
 ];
 pub const NOT_YET_ENV: &[(&str, &str)] = &[
-    ("ALOELITE_S3", "S3"),
     ("ALOELITE_TLS_CERT", "TLS"),
     ("ALOELITE_TLS_SELF_SIGNED", "TLS"),
 ];
@@ -177,6 +178,7 @@ fn run() -> Result<(), String> {
             ));
         }
     }
+    let s3 = s3::S3::from_env()?;
     let setting = |flag: &str| -> Option<String> {
         given.get(flag).cloned().or_else(|| {
             let var = FLAGS.iter().find(|x| x.0 == flag)?.1;
@@ -289,6 +291,7 @@ fn run() -> Result<(), String> {
         cookie_auth: auth == "cookie",
         webdav,
         dav: dav::Dav::new(),
+        s3,
         preflight,
         users,
         mounts,

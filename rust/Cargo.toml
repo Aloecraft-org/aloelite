@@ -153,6 +153,7 @@ mime_guess = "2"
 # it switches servers. No features: only the raw KDF.
 scrypt = { version = "0.12", default-features = false }
 roxmltree = "0.20"
+hmac = "0.13"
 httpdate = "1"
 percent-encoding = "2"
 

@@ -133,7 +133,7 @@ pub async fn status(State(app): State<Shared>, req: Req) -> Response {
                 },
             },
             "webdav": {"on": app.webdav},
-            "s3": {"on": false},
+            "s3": {"on": app.s3.is_some()},
             "sign_in": {"on": app.users.enabled()},
             "address": if admin { address.unwrap_or(Value::Null) } else { Value::Null },
             "data_dir": if admin { json!(app.root.to_string_lossy()) } else { Value::Null },
@@ -441,8 +441,11 @@ pub async fn remove_user(
     }
 }
 
-pub async fn s3_status() -> Response {
-    json(200, json!({"enabled": false}))
+pub async fn s3_status(State(app): State<Shared>) -> Response {
+    match &app.s3 {
+        Some(s3) => json(200, s3.status(&app)),
+        None => json(200, json!({"enabled": false})),
+    }
 }
 
 // ---------------------------------------------------------------------------
