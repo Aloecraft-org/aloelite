@@ -16,6 +16,7 @@ import sys
 
 from . import errors
 from .aloelite import Aloelite
+from .backends import is_file, printable
 from .cli import (
     _fail,
     _mount,
@@ -114,7 +115,9 @@ def _cmd_export(fs: Aloelite, args) -> int:
         dest_pin=_dest_pin(args),
         dest_name=args.rename,
     )
-    print(f"exported {c} containers, {e} entries -> {args.dest} volume {vid}")
+    print(
+        f"exported {c} containers, {e} entries -> {printable(args.dest)} volume {vid}"
+    )
     return 0
 
 
@@ -163,13 +166,17 @@ def _cmd_health(fs: Aloelite, args) -> int:
 
 
 def _cmd_info(fs: Aloelite, args) -> int:
-    size = os.path.getsize(args.file)
+    # a size on disk is a file's; another store's is its server's to report
+    size = os.path.getsize(args.file) if is_file(args.file) else None
     wal = args.file + "-wal"
-    wal_sz = os.path.getsize(wal) if os.path.exists(wal) else 0
+    wal_sz = os.path.getsize(wal) if size is not None and os.path.exists(wal) else 0
     vols = fs.list_volumes()
     mounts = fs.list_mounts(include_unmounted=True)
     active = [m for m in mounts if getattr(m.state, "value", m.state) == "active"]
-    print(f"{args.file}: {size} bytes" + (f" (+{wal_sz} WAL)" if wal_sz else ""))
+    if size is None:
+        print(f"{printable(args.file)}: {fs.db.backend.name}")
+    else:
+        print(f"{args.file}: {size} bytes" + (f" (+{wal_sz} WAL)" if wal_sz else ""))
     print(f"volumes: {len(vols)}")
     for v in vols:
         print("  " + _volume_line(fs, v))
@@ -257,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if not args.file:
         return _fail("no file given: pass -f or set ALOELITE_FILE")
-    if not os.path.exists(args.file):
+    if is_file(args.file) and not os.path.exists(args.file):
         return _fail(f"{args.file}: no such file")
     try:
         with Aloelite(args.file) as fs:

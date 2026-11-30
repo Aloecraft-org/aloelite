@@ -2095,6 +2095,125 @@ Checks: ruff 0.15.8, technoproj check, technoproj-changelog check and
 consistency, technoproj release check-workflow; pytest (1008 passed, 6
 skipped). No Rust file changed and cargo was not run here; CI runs it.
 
+## 2026-11-29 Storage backends, step 2: PostgreSQL in the Python engine
+
+Plan: the owner chose "Python first, Rust follows" on the card. Step 2
+is PostgreSQL on the Python engine, on top of step 1 (#57, which the
+owner merged into dev while this was being built; the branch was
+restarted from dev and this is its own pull request).
+Order: the schema in PostgreSQL's dialect; the backend (driver, binds,
+era stamp, write lock); run the existing tests against it and add a
+template override only where a statement fails; then CI, the extra and
+the README. The bar is the conformance suite passing on PostgreSQL.
+
+Done:
+- `aloelite/sql/schema.postgres.sql`: the same 10 tables and 16 views.
+  text COLLATE "C", bigint, bytea; node.metadata is jsonb; guards are
+  plpgsql raising the reference messages as SQLSTATE 23000; the clock is
+  `aloelite_now_ns()`. `tests/test_schema_parity.py` holds every
+  `schema.*.sql` to schema.sql (tables, columns in order, views, the
+  reference's indexes), from the text, no server needed.
+- `aloelite/backends/postgres.py` (psycopg 3, the new `postgres` extra):
+  `:name` binds rewritten to psycopg's, a None written as the literal
+  NULL (a NULL parameter has no type and "$1 IS NULL" cannot be
+  planned), unused values dropped, str sent as text. A transaction takes
+  one advisory lock per store (schema), so writers take turns as on a
+  file. Era and the script's hash are in `aloelite_meta`; an open of a
+  current store runs no DDL.
+- 13 templates carry a `postgres:` override: jsonb casts (3), greatest
+  (1), strpos and collations in resolve_path, generate_series in place
+  of the position walks (3), ctid for rowid and JOIN for CROSS JOIN ..
+  ON (2), and the three statements over the `subtree` view, which walk
+  from :root (PostgreSQL does not push the filter into a recursive view:
+  EXPLAIN showed 6,134 rows built to keep one subtree of a 2,040 node
+  store).
+- Two base statements made portable, same result on SQLite: path_of's
+  `is_root` is CASE WHEN EXISTS .. THEN 1 ELSE 0, list_mounts tests
+  `:include_unmounted <> 0`. These reach the Rust engine through
+  build.rs.
+- CLI, admin and the FUSE daemon skip the "no such file" check for a
+  reference that is not a file; `aloelite-admin info` prints the backend
+  for one and never a URL's password (`backends.printable`).
+- `conftest.py`: with ALOELITE_TEST_STORE set, every store a test opens
+  by a SQLite reference opens in a schema of its own on that server.
+  Tests about SQLite itself are marked `sqlite_only` (schema era file
+  migrations, the page-limit "disk full" tests, the drive manager's
+  request cycle). Four tests were made backend-neutral instead.
+- CI job `postgres` (14 and 17): `pytest tests` with the variable set.
+- README: a PostgreSQL section.
+
+Measured, this container, PostgreSQL 16 over a unix socket against a
+SQLite file, one run: 2,040 creates 6.0 s against 1.8 s; 200 stats
+114 ms against 8 ms; 8 MiB write 144 ms against 84 ms; read 46 ms
+against 10 ms. Each statement is a round trip.
+
+Not done, and why:
+- The drive manager on a PostgreSQL store. It opens SQLite files by
+  path in many places (limits, export, state). `manager/` tests are not
+  part of the PostgreSQL run.
+- FUSE on a PostgreSQL store: the daemon accepts the URL and nothing
+  has mounted one. Untested.
+- The Rust engine: step 4.
+- A lost connection is not retried; the error is psycopg's.
+- A writer that waits past 5 s gets psycopg's LockNotAvailable where
+  SQLite gives "database is locked". Neither is mapped to an FsError.
+- No migration exists for a PostgreSQL store (it starts at era 5). Era
+  6 (#46) has to add its table to both schema files and a step to both
+  backends' `_MIGRATIONS`; the parity test fails until the files agree.
+- No changelog bullet. 0.5.0 is the newest entry and is released, and
+  opening the 0.5.1 entry is release preparation. The bullet is in the
+  pull request for whoever opens it.
+- PostgreSQL 14 has only run in CI, not here.
+
+Checks: with ALOELITE_TEST_STORE on PostgreSQL 16, `pytest tests`: 465
+passed, 20 skipped, on a C-locale database and again on an en-US (ICU)
+one. On SQLite, full `pytest`: 952 passed, 16 skipped. `cargo test
+--workspace --no-fail-fast`: every target passes except
+`a_killed_daemons_mount_does_not_block_a_remount`, which needs
+fusermount3 (absent here, installed in CI). ruff 0.15.8, technoproj
+check, changelog check and consistency, release check-workflow.
+
+Merged dev into this branch on 2026-11-30 (dev had moved: #58, #60 to #63). Two
+conflicts: this log, kept in both sides' order with this entry last, and
+README.md, which dev rewrote as a short front page. The PostgreSQL section
+went to doc/REFERENCE.md, where the old README's reference content now is.
+
+## 2026-11-30 The drive manager in Rust: step 0, the HTTP suite
+
+Plan (the owner's word, 13:46 UTC, in the thread "Collect 0.5.0
+feedback": a separate `aloelite-web` beside `aloelite-fuse`, started by
+`aloelite web`; keep or retire the Python manager once Rust passes; this
+is 0.5.1; run autonomously). One pull request per step, each into `dev`,
+stacked where one needs the one before:
+- Step 0 (branch claude/project-thread-1cwqmz): a black-box HTTP suite
+  in conformance/manager/, green against the Python server.
+- Slice 1, on top of it: the `aloelite-web` crate with the page, health
+  and status, policy, drives, volumes, attach, files, export and import,
+  shortcuts and events; the suite and the browser checks green on it.
+- Slices 2 to 6 after it: encrypted volumes and PIN sessions; mounts
+  through aloelite-fuse; sign-in and users; WebDAV; S3 and TLS.
+
+Done in step 0:
+- conformance/manager/: server.py starts a server as a process
+  (`ALOELITE_WEB` names a program, unset is `python -m manager.web`) and
+  speaks plain http.client; 83 tests over the page and its assets, health
+  and status, policy and the settings file, drives and volumes, attach,
+  every files route (ranges, If-Range, inline types), info, prune, stat,
+  checkpoint, mounts, export and import, shortcuts and events. 12 s.
+- pyproject.toml: the directory is a testpath, so `pytest` runs it.
+
+Found and fixed: on an attached volume, POST /files/transfer onto a
+name in use answered 200 and the moved (or copied) file landed beside
+the one in the way as a second entry of that name, the one nobody sees.
+Both engines' move and copy do this; the direct branch now refuses with
+409 as the spec and the FUSE branch do, after a 404 for a missing
+source. Not changed: the engines themselves (a move onto a name in use
+making an invisible twin looks like an engine bug worth its own look).
+
+Found: retention_on_delete defaults to 1, not -1 as one might read from
+api-spec.yaml's "-1 every one, 0 nothing"; the spec does not state the
+default, so nothing is wrong, only easy to misread.
+
 ## 2026-11-30 keep pull requests into dev current
 
 Plan: #59 went stale with conflicts while #60 to #63 merged into `dev`, and

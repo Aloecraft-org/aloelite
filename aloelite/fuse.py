@@ -62,6 +62,7 @@ import trio
 
 import aloelite.errors as aloe_errors
 from aloelite.aloelite import Aloelite
+from aloelite.backends import is_file
 from aloelite.holder import identity, retire_dead
 from aloelite.types import NodeType, Whence, WriteMode
 
@@ -1162,7 +1163,7 @@ A bare --pin (no SECRET) prompts on your terminal; place it last.
     if not args.db:
         print("aloefuse: no file given: pass -f or set ALOELITE_FILE", file=sys.stderr)
         sys.exit(1)
-    if not os.path.exists(args.db) and not args.create:
+    if is_file(args.db) and not os.path.exists(args.db) and not args.create:
         print(
             f"aloefuse: {args.db}: no such file (pass --create with -v "
             "NAME to bootstrap one)",

@@ -19,7 +19,6 @@ from __future__ import annotations
 import threading
 import time
 
-from aloelite._sqlite import sqlite3
 from aloelite.aloelite import Aloelite
 
 _HOLD_S = 0.3
@@ -27,14 +26,10 @@ _HOLD_S = 0.3
 
 def _hold_write_lock(path: str, started: threading.Event) -> None:
     """Another writer: take the write lock, commit a change after a pause."""
-    con = sqlite3.connect(path, timeout=5.0)
-    con.isolation_level = None
-    con.execute("BEGIN IMMEDIATE")
-    con.execute("UPDATE volume SET name = name")
-    started.set()
-    time.sleep(_HOLD_S)
-    con.execute("COMMIT")
-    con.close()
+    with Aloelite(path) as other, other.db.txn():
+        other.db.connection.execute("UPDATE volume SET name = name")
+        started.set()
+        time.sleep(_HOLD_S)
 
 
 def test_a_write_waits_for_another_connection_s_write(tmp_path):

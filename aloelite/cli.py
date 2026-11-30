@@ -38,6 +38,7 @@ import sys
 
 from . import errors
 from .aloelite import Aloelite, Mount
+from .backends import is_file
 from .pin import PinError, add_pin_arguments, read_pin
 from .sizes import parse_keep, parse_size
 from .types import VolumeId
@@ -853,7 +854,7 @@ def main(argv: list[str] | None = None) -> int:
         volume_cmd = args.cmd == "volume" and args.volume_cmd in ("create", "set")
         if not (bare or volume_cmd):
             return _fail(_RETENTION_SCOPE)
-    if not bare and not os.path.exists(args.file):
+    if not bare and is_file(args.file) and not os.path.exists(args.file):
         return _fail(
             f"{args.file}: no such file (run 'aloelite -f {args.file}' to create it)"
         )
