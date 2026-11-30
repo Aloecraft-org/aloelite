@@ -2154,3 +2154,19 @@ Done in slice 1 (branch claude/project-thread-1cwqmz-1, stacked on #67):
 Seen, not mine: aloelite-fuse's a_killed_daemons_mount_does_not_block_a_remount
 fails in this container (fusermount3 -u of the dead mount) with no
 change to aloelite-fuse.
+
+Done in slice 2 (branch claude/project-thread-1cwqmz-2, stacked on -1):
+- conformance/manager/test_encrypted.py, 11 tests: pin required with
+  encryption and refused without; the PIN admits a client, token in the
+  body and as an HttpOnly, SameSite=Lax cookie on /volumes; plain volumes
+  get none; files, download, mkdir, checkpoint and export answer 401
+  without a session; a wrong token is none, the right bearer is; a cookie
+  alone needs X-Aloelite for writes and settings; two clients, two
+  sessions, the same files; detach ends one session (200 locked:false,
+  cookie cleared), the last one locks (204), a stranger gets 401, a
+  cookie-only detach needs the header, ?all=1 locks for everyone; the PIN
+  change (its refusals, sessions kept, the next attach needs the new
+  PIN, one event); --auth off makes an unlocked volume everyone's.
+- Green on Python and on Rust as they were: the Rust server needed no
+  change. Once a volume is locked its files routes answer 409 (not
+  attached), not 401; the tests say so.
