@@ -1962,3 +1962,84 @@ After the pull request opened (#61):
   fault is the Rust daemon's or the suite's and is not looked into here.
 - dev moved twice (#56 to #58, then #60). Both merges conflicted only in
   this file, which every run appends to.
+
+## 2026-11-30 dev-manager.sh took an existing .venv as ready
+
+The owner ran `BRANCH=dev script/dev-manager.sh` in his checkout at 00:56
+UTC and the drive manager died on "No module named 'flask'": he had a .venv
+already, and the script installed only when there was none. I had tried it
+in a fresh clone only.
+
+Plan: the script asks the environment whether aloelite is installed in it
+and the drive manager imports, and installs if not. One pull request into
+dev.
+
+Done: `ready()` in script/dev-manager.sh; `VENV` names another environment.
+Tried in a clone with an empty .venv made beforehand (the owner's case):
+it installs, then serves. Nothing else changed.
+
+## 2026-11-30 0.5.0 feedback, round two: menu wording, FUSE on a host
+
+The owner, 01:05 to 01:15 UTC: three drive menu items read wrong ("Download
+the drive" should be "Export drive", and "Rename" and "Delete" lose their
+article); he wants a status bar at the bottom of the side panel; and
+`script/dev-manager.sh --fuse` died at the start checks on his laptop
+(first under sudo, which asked him to trust github.com as root; then as
+himself, on CAP_SYS_ADMIN and "/mnt rshared").
+
+Plan, on the pull request already open from this branch (#62):
+1. The three renames.
+2. A mock-up of the status bar, sent before anything is built (his rule).
+3. FUSE mounts on a host as an ordinary user: `--fuse` is the container's
+   layout (mounts under /mnt, shared from the host, CAP_SYS_ADMIN, the host
+   path /mnt/aloelite), and nothing names another folder.
+4. The status bar, once he has answered the mock-up.
+
+Done:
+- 1: 07cf385.
+- 2: /mnt/project-files/feedback-0-5-0/mockup-4-status-bar.png, sent 01:11.
+- 3: `aloelite-web --mount-dir PATH` (ALOELITE_MNT). Mounts are made under
+  PATH and shown there; the start checks ask for a writable PATH and for
+  fusermount3 (root: its own CAP_SYS_ADMIN) in place of the share and the
+  capability; allow_other is asked for only where the host lets this user
+  ask, since fusermount3 refuses the whole mount otherwise; loopback and
+  ~/.aloelite as in direct mode. `--fuse` and `python -m manager` are as
+  they were. script/dev-manager.sh installs the FUSE extra when it is
+  asked to mount, and no longer restarts a drive manager that stops right
+  after its start.
+  Checked against real FUSE as an ordinary user in this session: a drive
+  with a plain and an encrypted volume mounted through the route, files
+  written and read through the mount, unmounted through the route, and
+  again unmounted by stopping the drive manager. /dev/fuse here is 0600
+  root; I opened it to 0666 for the check, as distributions ship it.
+  Not checked: as root on a host (only reasoned: root needs no fuse.conf
+  line), and the owner's own laptop.
+
+Choices of mine the owner has not agreed to: the flag's name; that `--fuse`
+alone still means the container's layout rather than picking a folder.
+
+After the owner's "Status bar looks good" (01:27 UTC):
+- 4: the status bar. `GET /health/status` (under /health so that S3 loses no
+  further volume name; it wants a session, unlike /health) says the version,
+  a checkout's branch and commit, when the process started, and which of
+  mounts, WebDAV, S3 and sign-in are on; the address and the data folder
+  are for an admin once sign-in is on. The page asks it every 15 seconds,
+  shows one line and the rows a click opens, says "Not reachable" while
+  there is no answer and "Restarted" with a Reload button when `started`
+  changed. script/status_check.py runs its own drive manager through a stop
+  and a start, and is in CI's manager-browser job.
+- One thing not as the mock-up drew it: the mock-up's dot turned amber
+  while the host had a note about mounts. On a host run by an ordinary user
+  that note is nearly always there, and a page that always looks warned is
+  what the owner first complained of. The note is amber in the opened rows
+  and the line stays green.
+- Direct-only mode now refuses a FUSE mount (503, "start with --mount-dir
+  PATH") instead of trying one under the container's /mnt, so the bar's
+  "Mounts off" is true of what the routes do.
+- script/dev-manager.sh runs as one function, so that a pull that changes
+  the script does not change it under bash.
+
+Checked: pytest manager (551), ruff, the changelog and technoproj checks;
+in a browser status_check.py, browser_check.py, webdav_check.py,
+drives_check.py, ui_check.py and info_check.py; and the bar on a drive
+manager run by an ordinary user with a drive really mounted.

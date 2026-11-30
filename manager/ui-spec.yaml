@@ -146,8 +146,10 @@ drive_mount:
       own, and the notes below.
   # What the host said about FUSE when the drive manager started (GET
   # /health: warnings). Shown in the two Mount dialogs, as a label and a
-  # value with the host's own detail as the hint, and nowhere else: a
-  # condition that only matters to a mount is not put on a page that works.
+  # value with the host's own detail as the hint, and under Mounts in the
+  # status bar's rows once a person opens them. Nowhere else, and never as
+  # a colour on the bar's line: a condition that only matters to a mount is
+  # not put on a page that works.
   notes:
     "allow_other permitted": [Other users, May not see the mount]
   shows: >
@@ -251,6 +253,12 @@ regions:
     what: >
       Everything that can be created, uploaded or imported: New drive, New
       volume, Import a drive, then what goes into the open folder.
+  - id: railStatus
+    name: status bar
+    where: rail, at its foot; it stays while the rest scrolls
+    what: >
+      One line that is always there, and the rows a click opens above it
+      (status, below).
   - id: railShortcuts
     name: Pinned and Recent
     where: rail, under the New menu
@@ -429,7 +437,7 @@ drives:
     Deleting a volume never deletes its drive. The last volume leaves the
     drive empty, and it is still listed.
   delete_drive: >
-    "Delete the drive" in a drive's three-dot menu, in red, deletes the
+    "Delete drive" in a drive's three-dot menu, in red, deletes the
     drive with every volume in it and asks first (DELETE /filesystems/<fid>).
 
 # ----------------------------------------------------------------------------
@@ -451,6 +459,32 @@ shortcuts:
     Entries of an encrypted volume this browser has not attached are not
     sent by the server, so they are not shown.
   fold: Each heading folds, and the browser remembers which are folded.
+
+# ----------------------------------------------------------------------------
+# The status bar: the drive manager's running state (GET /health/status),
+# asked again every 15 seconds while the tab is in front.
+# ----------------------------------------------------------------------------
+status:
+  # the line, by state: what its dot is and what follows the state
+  line:
+    Running: the version, then "Mounts on" or "Mounts off"
+    Restarted: >
+      The drive manager answering is not the one this page was loaded from
+      (its `started` changed). The commit of a checkout, else the version,
+      and a "Reload" button, which reloads the page.
+    Not reachable: since when, as a time of day
+    Connecting: before the first answer
+  # the rows a click opens, in order; the browser remembers them open
+  rows: [Version, Mounts, WebDAV, S3, Sign-in, Address, Data folder]
+  values: >
+    A switch of the host's is "On" or "Off". Under a value, smaller: a
+    checkout's branch and commit (Version); the folder mounts are made in,
+    or why there are none (Mounts); where it answers (WebDAV); who is signed
+    in (Sign-in); how the address is reached (Address).
+  admins: >
+    Address and Data folder, and the folder under Mounts, are for an admin
+    once sign-in is on: the server does not send them to anyone else, and
+    the rows are then absent.
 
 # ----------------------------------------------------------------------------
 # People. Sign-in is the host's choice (manager/config.py). The page asks
@@ -488,7 +522,8 @@ host_policy:
       "Import a drive" in the New menu, and the offer to import an aloelite
       file that was dropped into a folder.
     download_drive: >
-      "Download the drive" in a drive's three-dot menu.
+      "Export drive" in a drive's three-dot menu, which downloads the drive
+      as one file.
     volume_settings: >
       On a volume's Info card, the retention form and the PIN change.
       Retention is still shown, read-only. "Free up space" stays: it

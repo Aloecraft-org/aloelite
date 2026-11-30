@@ -109,6 +109,39 @@
     /* every drive: its volumes hang from it. Inside a drive they are the list. */
     .rail-indent { margin-left: .8rem; padding-left: .45rem; border-left: 1px solid #ced4da; }
     .rail-none { font-size: .82rem; color: #6c757d; padding: .2rem .35rem; }
+    /* The status bar: the last thing in the rail, under what scrolls. */
+    .app-sidebar { display: flex; flex-direction: column; }
+    .app-sidebar .sidebar-wrapper { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+    .rail-status { flex: 0 0 auto; border-top: 1px solid var(--bs-border-color);
+                   background: var(--bs-body-bg); font-size: .8rem; }
+    .rs-line { display: flex; align-items: center; }
+    .rs-toggle { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: .5rem;
+                 border: 0; background: none; padding: .5rem .9rem; color: #495057;
+                 text-align: left; white-space: nowrap; overflow: hidden; }
+    .rs-toggle:hover { background: rgba(0,0,0,.04); }
+    .rs-dot { flex: 0 0 auto; width: .55rem; height: .55rem; border-radius: 50%; background: #adb5bd; }
+    .rs-dot.ok { background: #198754; }
+    .rs-dot.warn { background: #fd7e14; }
+    .rs-dot.down { background: #dc3545; }
+    .rs-state { font-weight: 600; color: #212529; }
+    .rs-part { overflow: hidden; text-overflow: ellipsis; }
+    .rs-part::before { content: "·"; color: #adb5bd; margin-right: .5rem; }
+    .rs-caret { margin-left: auto; color: #6c757d; font-size: .7rem; }
+    .rs-reload { flex: 0 0 auto; margin-right: .9rem; border: 1px solid var(--bs-link-color);
+                 color: var(--bs-link-color); background: var(--bs-body-bg);
+                 border-radius: .3rem; font-size: .72rem; padding: 0 .4rem; }
+    .rs-rows { margin: 0; padding: .45rem .9rem .6rem; display: grid;
+               grid-template-columns: auto 1fr; column-gap: .75rem; row-gap: .2rem;
+               border-bottom: 1px solid var(--bs-border-color);
+               max-height: 60vh; overflow-y: auto; }
+    .rs-row { display: contents; }
+    .rs-rows dt { font-weight: 400; color: #6c757d; white-space: nowrap; }
+    .rs-rows dd { margin: 0; color: #212529; min-width: 0; overflow-wrap: anywhere; }
+    .rs-rows dd small { display: block; color: #6c757d; font-size: .72rem; }
+    .rs-rows dd small.warn { color: #b35c00; }
+    .rs-rows .on { color: #198754; font-weight: 600; }
+    .rs-rows .off { color: #6c757d; }
+    .rs-rows .mono { font-family: var(--bs-font-monospace); font-size: .74rem; }
     .rail-add { display: block; border: 0; background: none; color: var(--bs-link-color);
                 font-size: .82rem; padding: .25rem .35rem; }
     .rail-add:hover { text-decoration: underline; }
@@ -523,7 +556,7 @@
                   :aria-label="'Actions for ' + f.display_name">&#8943;</button>
           <ul class="dropdown-menu dropdown-menu-end" style="font-size:.85rem;">
             <li><a class="dropdown-item" href="#" @click.prevent="addVolume(f)">Add a volume</a></li>
-            <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename the drive</a></li>
+            <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename drive</a></li>
             <!-- only where the host can make a mount; one that is there can still be undone -->
             <li x-show="!f.mount && can('host_mount')">
               <a class="dropdown-item" href="#" @click.prevent="mountAsk(f)">Mount the drive</a></li>
@@ -536,14 +569,14 @@
               <a class="dropdown-item" href="#" @click.prevent="setDriveDav(f, false)">Turn off WebDAV</a></li>
             <li x-show="can('download_drive')">
               <a class="dropdown-item" href="#" @click.prevent="downloadFs(f)"
-                 title="Download the drive as one file — take it with you">Download the drive</a></li>
+                 title="The drive as one file">Export drive</a></li>
             <li x-show="maxDrive"><hr class="dropdown-divider"></li>
             <li x-show="maxDrive">
               <span class="dropdown-item-text text-body-secondary"
                     x-text="'Drive limit: ' + fmtBytes(maxDrive)"></span></li>
             <li><hr class="dropdown-divider"></li>
             <li><a class="dropdown-item text-danger" href="#"
-                   @click.prevent="deleteFs(f)">Delete the drive</a></li>
+                   @click.prevent="deleteFs(f)">Delete drive</a></li>
           </ul>
         </div>
       </div>
@@ -667,6 +700,36 @@
     </details>
   </template>
   </div><!-- /.sidebar-wrapper -->
+  <!-- The drive manager's running state (GET /health/status): one line that
+       is always there, and the rows a click opens above it. -->
+  <div class="rail-status" id="railStatus">
+    <dl class="rs-rows" id="statusRows" x-show="statusOpen" x-cloak>
+      <template x-for="row in statusRows" :key="row.label">
+        <div class="rs-row">
+          <dt x-text="row.label"></dt>
+          <dd>
+            <span :class="row.cls" x-text="row.value"></span>
+            <template x-for="n in row.notes" :key="n.text">
+              <small :class="n.cls" x-text="n.text"></small>
+            </template>
+          </dd>
+        </div>
+      </template>
+    </dl>
+    <div class="rs-line">
+      <button class="rs-toggle" type="button" id="statusToggle" aria-controls="statusRows"
+              :aria-expanded="statusOpen ? 'true' : 'false'" @click="statusToggle()">
+        <span class="rs-dot" :class="statusLine.dot"></span>
+        <span class="rs-state" x-text="statusLine.state"></span>
+        <template x-for="part in statusLine.parts" :key="part">
+          <span class="rs-part" x-text="part"></span>
+        </template>
+        <span class="rs-caret" aria-hidden="true" x-text="statusOpen ? '▼' : '▲'"></span>
+      </button>
+      <button class="rs-reload" type="button" id="statusReload" x-show="statusRestarted" x-cloak
+              @click="location.reload()">Reload</button>
+    </div>
+  </div>
 </aside>
 
 <main class="app-main" id="main">

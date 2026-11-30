@@ -489,9 +489,11 @@ aloelite-web
 That's the whole setup: direct mode, bound to `127.0.0.1:8080`, data in
 `~/.aloelite`. No sudo, no directories to prepare. Flags (see
 `aloelite-web --help`): `-p/--port`, `--host`, `--root`, `--webdav`,
-`--tls-self-signed` / `--tls-cert` + `--tls-key`, and `--fuse` to run the
-container-grade FUSE provisioning mode instead; the matching `ALOELITE_*`
-environment variables are honored when a flag is absent.
+`--tls-self-signed` / `--tls-cert` + `--tls-key`, `--mount-dir PATH` to
+also mount drives on this host under a folder of yours (needs fuse3 and
+`pip install 'aloelite[fuse]'`, no root), and `--fuse` for the container's
+FUSE layout; the matching `ALOELITE_*` environment variables are honored
+when a flag is absent.
 The manager API has no authentication — keep the default loopback bind
 and put a reverse proxy with auth in front if you need remote access.
 
@@ -499,8 +501,8 @@ Open `http://localhost:8080`: **New drive** creates a filesystem file
 with the volumes you list (one, `main`, unless you change it) and opens
 it. Drag files
 in (with upload progress), preview images, PDFs, and text in place,
-rename/move/copy from each row, **Download** the `.sqlite` file from its
-card to take it with you, and **Import** any Aloelite file to pick up
+rename/move/copy from each row, **Export drive** from a drive's menu to
+take its `.sqlite` file with you, and **Import** any Aloelite file to pick up
 where you left off. Encrypted volumes prompt for their PIN when opened.
 
 ### Run (container, with FUSE provisioning)

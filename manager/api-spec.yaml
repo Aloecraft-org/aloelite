@@ -843,6 +843,25 @@ routes:
       /volumes/<vid>/files/transfer renames them.
 
   # --- service --------------------------------------------------------------
+  - path: /health/status
+    method: GET
+    summary: the drive manager's running state, for a person to read
+    responses:
+      200: "{version, checkout: {branch, commit} | null, started: seconds, mounts: {on, missing: str | null, dir: str | null}, webdav: {on}, s3: {on}, sign_in: {on}, address: {host, port, tls: 'certificate' | 'self-signed' | null, local: bool} | null, data_dir: str | null}"
+    note: >
+      Unlike /health it wants a session once sign-in is on. It is under
+      /health so that no further name is taken from the volumes the S3
+      frontend can serve. Nothing is set here. `started` is when this process started: a client
+      that sees it change has outlived a restart. `checkout` is the branch
+      and commit of a drive manager run from a git checkout, and null for
+      an installed one. `mounts.on` is whether a FUSE mount can be made now
+      (as `host_mount` in GET /policy), `missing` why not, and `dir` where
+      a person finds a mount. `webdav.on` and `s3.on` are the host's
+      switches, not a drive's or a volume's setting. Where things are on
+      the host (`data_dir`, `mounts.dir`, `address`) is for an admin once
+      sign-in is on, and null for anyone else. `address` is also null when
+      something other than the drive manager's own entrypoint serves it.
+
   - path: /health
     method: GET
     session: open

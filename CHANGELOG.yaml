@@ -77,7 +77,7 @@ planned:
         one in the page. `POST /volumes` without `fs_id` still does.
       - **Deleting a drive's last volume leaves the drive**, empty. `DELETE
         /volumes/<id>` used to remove the drive's file with its last volume.
-        A drive is deleted by "Delete the drive" in its menu (`DELETE
+        A drive is deleted by "Delete drive" in its menu (`DELETE
         /filesystems/<id>`), with every volume in it.
       - **The page is in one place: every drive, one drive, or one volume.**
         The breadcrumb reads Drives, the drive, the volume, then the
@@ -99,6 +99,24 @@ planned:
         the mount's name.
       - **No example values in fields.** The name fields are empty, and a
         placeholder is drawn lighter than typed text.
+      - **A status bar at the foot of the side panel.** One line that is
+        always there (running, the version, whether mounts are on) and,
+        on a click, rows for the version, mounts, WebDAV, S3, sign-in, the
+        address and the data folder (`GET /health/status`). It says "Not
+        reachable" while the drive manager does not answer, and "Restarted"
+        with a Reload button when the page is older than the drive manager
+        serving it. Where things are on the host is shown to an admin only
+        once sign-in is on.
+      - **Direct-only mode refuses a FUSE mount** with 503 and says to start
+        with `--mount-dir`. It used to try one under `/mnt`.
+      - **FUSE mounts on a host, without root.** `aloelite-web --mount-dir
+        PATH` (`ALOELITE_MNT`) makes mounts under a folder the user running
+        it can write, and shows them at that path. It keeps the loopback
+        bind and `~/.aloelite`, asks for fuse3 and the `[fuse]` extra, and
+        asks for neither CAP_SYS_ADMIN nor a shared `/mnt`. A mount made by
+        anyone but root is theirs alone unless `/etc/fuse.conf` has
+        `user_allow_other`. `--fuse` is the container's layout, as before:
+        on a host it stopped at its start checks.
 
 releases:
   - version: "0.5.0"

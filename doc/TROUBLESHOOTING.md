@@ -212,10 +212,23 @@ already created.
 
 ### FUSE mount from the web UI fails in direct-only mode
 
-`aloelite-web` runs direct-only by default, so FUSE preconditions are
-never checked at startup and a FUSE mount fails at mount time instead.
-Start with `aloelite-web --fuse` (needs the container-grade environment:
-`/dev/fuse`, CAP_SYS_ADMIN, rshared `/mnt`) or use the Docker manager.
+`aloelite-web` runs direct-only by default: it makes no FUSE mounts, the
+page offers none, and the mount routes answer 503. The status bar at the
+foot of the side panel says "Mounts off" and why.
+On a host, start with `aloelite-web --mount-dir PATH`: mounts are made
+under PATH, a folder you can write, with fuse3 and the `[fuse]` extra
+installed and no root. `aloelite-web --fuse` is the container's layout
+(`/dev/fuse`, CAP_SYS_ADMIN, rshared `/mnt`), as the Docker manager runs.
+
+### "CAP_SYS_ADMIN not in CapEff" or "/mnt rshared" at start
+
+`--fuse` was given on a host, not in the container. Use
+`--mount-dir PATH` instead.
+
+### Only I can see a mount
+
+Without `user_allow_other` in `/etc/fuse.conf`, a mount made by anyone
+but root is visible to that user alone. Add the line to share it.
 
 ---
 
