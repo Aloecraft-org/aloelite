@@ -2698,6 +2698,10 @@ failed on exactly that. The check now takes the flag from
 ALOELITE_STATUS_MOUNT_FLAG (default --fuse) and the manager-rust step
 sets --mount-dir. Not done: `--fuse` on a plain host in the Rust server,
 which is the Rust port's to add; the setting goes when it has.
+A fourth merge of dev followed #78 (the storage seam in the Rust
+engine), the run log again. The Rust port answered with #79, stacked on
+this branch, which adds `--fuse` on a plain host to the Rust server and
+removes the setting above.
 
 ## 2026-11-30 aloelite-web: --fuse and the install script
 
