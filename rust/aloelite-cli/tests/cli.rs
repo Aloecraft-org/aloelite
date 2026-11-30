@@ -778,4 +778,10 @@ fn usage_errors_exit_2_and_help_exits_0() {
     let fuse = run(&["fuse", "-f", &f, "/mnt"]);
     assert_eq!(fuse.code, 1);
     assert!(fuse.err.contains("aloelite-fuse"), "{}", fuse.err);
+    // web runs aloelite-web with the same arguments when it is built beside
+    // aloelite, and names it when it is not
+    let web = run(&["web", "--version"]);
+    let said = format!("{}{}", web.out, web.err);
+    assert!(said.contains("aloelite-web"), "{said}");
+    assert!(web.code == 0 || web.code == 1, "{said}");
 }

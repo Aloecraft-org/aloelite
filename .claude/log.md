@@ -2296,6 +2296,201 @@ Not done, and why:
   file to file included.
 - Rust: step 4. SQL Server: the owner's decision, after this.
 
+Done in slice 1 (branch claude/project-thread-1cwqmz-1, stacked on #67):
+- rust/aloelite-web: config, store (volumes.json), state
+  (drive-manager.db), registry (one SQLite connection per attached
+  client, so no cipher save and restore), app, routes, service, drives,
+  files, main. axum 0.8 on a two-worker tokio runtime; engine calls on
+  the blocking pool. The page and its assets embedded by build.rs.
+- The suite: 83 of 83 on Rust, first run after it compiled. Browser
+  checks against it: browser_check.py (two profiles, PIN sessions,
+  ranges), drives_check.py, status_check.py (restarted with no switch:
+  ALOELITE_STATUS_SWITCH, since WebDAV is not ported). So encrypted
+  volumes and PIN sessions already work; slice 2 is adding them to the
+  HTTP suite.
+- `aloelite web ...` in the Rust CLI runs the aloelite-web beside it,
+  else on PATH (exec on Unix); cli.yaml's delegations note says so.
+- CI: a manager-rust job runs the suite and the three checks through
+  `aloelite web`. Not added to .github/rulesets/dev.json's required
+  checks: that is a repo setting for the owner.
+- Refused at start, not ignored: --fuse, --mount-dir, --webdav, TLS
+  flags, --hash-password, ALOELITE_MNT/WEBDAV/S3/TLS*, a configured admin.
+
+Seen, not mine: aloelite-fuse's a_killed_daemons_mount_does_not_block_a_remount
+fails in this container (fusermount3 -u of the dead mount) with no
+change to aloelite-fuse.
+
+Done in slice 2 (branch claude/project-thread-1cwqmz-2, stacked on -1):
+- conformance/manager/test_encrypted.py, 11 tests: pin required with
+  encryption and refused without; the PIN admits a client, token in the
+  body and as an HttpOnly, SameSite=Lax cookie on /volumes; plain volumes
+  get none; files, download, mkdir, checkpoint and export answer 401
+  without a session; a wrong token is none, the right bearer is; a cookie
+  alone needs X-Aloelite for writes and settings; two clients, two
+  sessions, the same files; detach ends one session (200 locked:false,
+  cookie cleared), the last one locks (204), a stranger gets 401, a
+  cookie-only detach needs the header, ?all=1 locks for everyone; the PIN
+  change (its refusals, sessions kept, the next attach needs the new
+  PIN, one event); --auth off makes an unlocked volume everyone's.
+- Green on Python and on Rust as they were: the Rust server needed no
+  change. Once a volume is locked its files routes answer 409 (not
+  attached), not 401; the tests say so.
+
+Slice 3 started (branch claude/project-thread-1cwqmz-3, stacked on -1):
+- conformance/manager/test_mounts.py, 14 tests over real kernel mounts
+  with --mount-dir: status and policy, the drive's directory and a
+  volume per subdirectory, the files routes through a mount, an
+  encrypted volume waiting for its PIN, pins, twice/404, one frontend,
+  a host mount ending a browser's session, unmounting a drive or one
+  volume, deleting a drive, the history, mounts ending with the server.
+  Each skips where /health/status says mounts are off. 14/14 on Python
+  (pyfuse3 needed libfuse3-dev from apt in this container).
+- On Rust they fail: --mount-dir is refused at start. Not pushed as a PR
+  until Rust passes, so the manager-rust job stays green.
+Plan for the Rust side, next run:
+- mounts.rs: one `aloelite-fuse -f FILE -v NAME --pin-env VAR MOUNTPOINT`
+  child per volume (PIN in the child's environment only), ready when
+  /proc/mounts lists the mountpoint, a wrong PIN read from the child's
+  exit; unmount with fusermount3 -u then wait; every child unmounted at
+  shutdown. aloelite-fuse found beside aloelite-web, else on PATH.
+- api.py's _volume_dir naming (dedupe to ids), mount_filesystem,
+  unmount_filesystem, the FUSE branch of mount_volume/unmount_volume,
+  persist and auto-mount at start (pin_env/pin_file), preflight's FUSE
+  checks, status/policy mounts on.
+- The files routes' FUSE branch over std::fs under the mountpoint
+  (api.py _files_root/_safe_join), same shapes as the direct branch.
+- rust/aloelite-web/src/mounts.rs written: Supervisor (one aloelite-fuse
+  child per mount, PIN through ALOELITE_MOUNT_PIN + --pin-env, ready on
+  /proc/mounts, "wrong PIN" on the child's stderr -> BadPin, fusermount3
+  -u then -uz, shutdown), unit-tested. Not wired yet, so clippy reports
+  it unused on this branch.
+Left for the next run, in order: App.mounts + --mount-dir/ALOELITE_MNT
+in main.rs (host_path is the mountpoint itself when a mount dir is set:
+api.py host_mnt_prefix); status/policy from Supervisor::missing();
+_dir_name/_volume_dir (MOUNT_NAME_RE [A-Za-z0-9_][A-Za-z0-9._-]{0,127},
+fill "-", fall back to the id); mount_filesystem (name taken 409, pins,
+_mount_to_drive reasons "mounted elsewhere"/"PIN required"/"wrong
+PIN"/"not ready in time", every volume failing -> 500 and the directory
+removed); unmount_filesystem; mount_volume/unmount_volume FUSE branch
+(_fuse_mount ends direct sessions first, events volume.mounted with
+host_path); mount_status ready via is_active; delete drive/volume
+unmounting first; the files routes through the mountpoint; shutdown
+unmounting everything; then test_mounts.py on Rust, CI (manager-rust
+needs fuse3 and /dev/fuse), a PR.
+Stopped at the 60-minute run limit (authority.yaml limits.run_minutes).
+
+Run continued 14:24 UTC on the coordinator's word ("continue with slice
+3 and onward"; Michael's 13:46 message attached). Slice 3 finished:
+- host_mounts.rs (dir_name, volume_dir, fuse_mount ending sessions
+  first, mount_to_drive, unmount_drive, auto_mount_all for persist),
+  mounted_files.rs (the files routes through a mountpoint), the drive
+  and volume mount routes in drives.rs, --mount-dir/ALOELITE_MNT,
+  status/policy from Supervisor::missing(), preflight clearing stale
+  host mounts, every mount ended at shutdown.
+- persist: a test added (mount, restart over the same data folder,
+  mounted again; encrypted needs pin_env or pin_file; a hand unmount
+  forgets it). start_server.again(s) in conftest starts a server over
+  s's data folder.
+- 109/109 on Python and on Rust (through `aloelite web`). Browser checks
+  on Rust: browser_check, drives_check (also with --mount-dir),
+  status_check, ui_check, info_check. CI manager-rust gets fuse3,
+  builds aloelite-fuse, and runs ui_check and info_check too.
+- Not ported in this slice: --fuse (the container layout, mounts under
+  /mnt seen by the host at HOST_MNT_PREFIX) and allow_other; a host mount
+  is for the server's own user.
+
+Slice 4 (branch claude/project-thread-1cwqmz-4, stacked on -3):
+- conformance/manager/test_users.py, 11 tests: off without an admin; the
+  gate (401 "sign in required" outside /, /admin, /static, /health,
+  /session); sign in/out and the aloe_u cookie; the header for changes;
+  the history's user; admins manage users (refusals, self-role 409,
+  self-remove 409, removal ends sessions); own password change (current
+  password, other sessions end, this one renewed; config admin 409);
+  lockout with Retry-After; a hash made by hashlib signs in;
+  --hash-password output checks with hashlib; sign-in off loopback
+  refused without TLS. Plus test_policy: a small upload refused at its
+  commit leaves nothing listed.
+- rust/aloelite-web/src/users.rs (scrypt 0.12, same tables and hash
+  format), the gate as axum middleware in routes.rs (the user rides in
+  request extensions into Req), /session and /users in service.rs,
+  --hash-password (echo-off prompt on a terminal), --insecure.
+  scrypt/salsa20/pbkdf2/sha2 at opt-level 3 in dev builds (a sign-in
+  took seconds unoptimised).
+- Found by policy_check.py on Rust: aloelite-core's Descriptor::close
+  did not release its own lock when the commit failed (a full drive),
+  so the empty entry could not be purged (FOREIGN KEY on the lock row)
+  and stayed listed. The Python engine releases it (descriptor.py
+  _release_own_lock). Fixed in the engine, with
+  aloelite-store/tests/storage_full.rs mirroring
+  tests/test_storage_full.py; it fails without the fix (LockHeld).
+- 121/121 on both servers; cargo test --workspace all green this time
+  (the killed-daemon FUSE test passed too); events_check, policy_check
+  on Rust pass and join the manager-rust job. users_check needs WebDAV.
+- Not ported: WebDAV's own failure count (BASIC) waits for slice 5.
+
+Slice 5 (branch claude/project-thread-1cwqmz-5, stacked on -4), run
+started 14:50 UTC on the coordinator's word that Michael's "run
+autonomously" stands. Plan:
+1. conformance/manager/test_dav.py: the WebDAV protocol and settings
+   tests from manager/test_dav.py and test_webdav_settings.py, as HTTP
+   against a server started with --webdav. Green on Python first.
+2. rust/aloelite-web: dav.rs (verbs, properties, conditionals),
+   davlock.rs (class 2 locks, the If: header), Basic auth (PIN cache for
+   encrypted volumes, users' Basic check with its own failure count).
+3. Suite and users_check.py green on Rust; then the PR, stacked on #70.
+Result:
+- conformance/manager/test_dav.py, 69 tests over HTTP (the protocol
+  tests of manager/test_dav.py and the settings tests of
+  test_webdav_settings.py, plus a cut-off PUT over a raw socket, the
+  507 on a full drive, the host-mounted 409 over a real mount). Left
+  out as not observable over HTTP: the PIN cache reusing one mount,
+  PROPPATCH keeping the FUSE frontend's metadata keys.
+- rust/aloelite-web: dav.rs, davlock.rs (roxmltree for request bodies,
+  DTDs refused), Users::check_basic with failure counts per way in
+  (page, basic), the gate skips /dav/, --webdav / ALOELITE_WEBDAV and
+  the off-loopback refusal without TLS.
+- 190/190 on both servers; users_check and status_check (with its
+  WebDAV switch) pass on Rust and join the manager-rust job.
+
+Slice 6, S3 (branch claude/project-thread-1cwqmz-6, stacked on -5), same
+run. Plan:
+1. conformance/manager/test_s3.py from manager/test_s3.py, botocore over
+   HTTP. Green on Python first.
+2. rust/aloelite-web: sigv4.rs (SigV4 with hmac/sha2), s3.rs (path-style
+   buckets as the router fallback, keys and scopes from the same
+   ALOELITE_S3_* variables, multipart staged in memory, activity
+   counters for the Info card).
+3. Suite and s3_check.py green on Rust; the PR, stacked on #71. TLS next
+   if time is left.
+Result:
+- test_s3.py, 33 tests. Found and NOT fixed (Python): a key under an
+  object that is a file (put "a", then get "a/b") answers 500 instead
+  of NoSuchKey, so that test is left out of the suite.
+- 223/223 on Rust; s3_check.py passes on Rust and joins manager-rust.
+- The stale manager-rust comment (WebDAV not ported) is corrected.
+- TLS is the slice's other half and is not started in this run.
+
+Slice 6b, TLS (branch claude/project-thread-1cwqmz-7, stacked on -6), a
+new run on the coordinator's word (Michael's "run autonomously" stands;
+watch binary size for the nano). Plan:
+1. conformance/manager/test_tls.py: the server-level tests of
+   manager/test_tls.py over a real handshake. Green on Python first.
+2. rust/aloelite-web/src/tls.rs: resolve the material as
+   manager/__main__.py does, self-signed under <root>/tls with rcgen,
+   reuse checked by expiry and SAN (webpki); serve with rustls on ring
+   through hyper-util. The off-loopback refusals accept TLS.
+3. Measure the release binary and idle RSS against slice 6.
+Result:
+- test_tls.py, 11 tests, green on both. 234/234 on Rust.
+- rcgen's IsCa::ExplicitNoCa writes cA FALSE, which DER forbids and
+  Python's cryptography refuses to parse; the basicConstraints
+  extension is written by hand (critical, empty), as Python makes it.
+- Size, x86_64 release (no aarch64 toolchain here, so the nano's number
+  is a guess of about the same): stripped 7.56 MB -> 9.11 MB (+1.55 MB),
+  unstripped 9.58 -> 11.53 MB; idle RSS after one request 8.0 MB plain
+  -> 9.6 MB with TLS.
+- Left: the --fuse container layout is the only setting still refused.
+
 ## 2026-11-30 Storage backends, step 4a: the seam in the Rust engine
 
 Plan: #76 (MariaDB) merged, so the Rust side starts, as the owner chose

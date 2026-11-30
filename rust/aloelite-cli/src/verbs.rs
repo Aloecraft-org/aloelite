@@ -24,8 +24,12 @@ use crate::volume::{enc_label, is_encrypted, normalize_ref, resolve_volume_name,
 // ---------------------------------------------------------------------------
 //
 // Entry point: run(argv) -> exit code. Configurable: DEFAULT_CHUNK_SIZE,
-// DEFAULT_VOLUME, CHUNK_SIZE_SCOPE, RETENTION_SCOPE. Fan-out: the two match blocks in `dispatch` (file-scoped
+// DEFAULT_VOLUME, CHUNK_SIZE_SCOPE, RETENTION_SCOPE, WEB_PROGRAM. Fan-out: the two match blocks in `dispatch` (file-scoped
 // verbs, then mount-scoped verbs), one arm per verb in args::VERBS.
+
+/// The drive manager's server `aloelite web ...` runs, looked for beside
+/// this program first, then on PATH.
+pub const WEB_PROGRAM: &str = "aloelite-web";
 
 /// Chunk size of a volume this command creates (the spec default).
 pub const DEFAULT_CHUNK_SIZE: usize = 1 << 20;
@@ -64,6 +68,7 @@ pub fn run(argv: &[String]) -> i32 {
         }
         Ok(Outcome::Delegated(name)) => {
             match name.as_str() {
+                "web" => return hand_off(WEB_PROGRAM, &argv[1..]),
                 "fuse" => eprintln!("aloelite: 'fuse' is its own program here: run aloelite-fuse"),
                 other => eprintln!(
                     "aloelite: '{other}' is the Python distribution's aloelite-{other}; this build has no {other} front-end"
@@ -79,6 +84,35 @@ pub fn run(argv: &[String]) -> i32 {
             }
         },
     }
+}
+
+// ---------------------------------------------------------------------------
+// depth: handing a verb to another program
+// ---------------------------------------------------------------------------
+
+/// Run `program` with `rest`, found beside this executable or on PATH, and
+/// return its exit code. On Unix it replaces this process, so signals reach
+/// the server directly.
+fn hand_off(program: &str, rest: &[String]) -> i32 {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(program)))
+        .filter(|p| p.is_file());
+    let path = beside.unwrap_or_else(|| program.into());
+    let mut cmd = std::process::Command::new(&path);
+    cmd.args(rest);
+    #[cfg(unix)]
+    let err = {
+        use std::os::unix::process::CommandExt;
+        cmd.exec()
+    };
+    #[cfg(not(unix))]
+    let err = match cmd.status() {
+        Ok(status) => return status.code().unwrap_or(1),
+        Err(e) => e,
+    };
+    eprintln!("aloelite: cannot run {program}: {err} (install it beside aloelite)");
+    1
 }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,8 @@ Entry points:
   server        one drive manager for the whole session, default settings
   client        a page-like client of it (sends X-Aloelite: 1)
   bare          a client that sends no custom header (curl, a script)
-  start_server  a factory for a server with settings of its own
+  start_server  a factory for a server with settings of its own;
+                start_server.again(s, ...) starts one over s's data folder
   drive         a new drive with one plain volume, attached: (fid, vid)
 
 Fan-out: none.
@@ -47,6 +48,14 @@ def start_server(tmp_path_factory):
         s = start(tmp_path_factory.mktemp("manager-root"), **kw)
         started.append(s)
         return s
+
+    def _again(server, **kw):
+        """A server over the data folder an earlier one used."""
+        s = start(server.root, **kw)
+        started.append(s)
+        return s
+
+    _start.again = _again
 
     yield _start
     for s in started:
