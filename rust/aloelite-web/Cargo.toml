@@ -29,3 +29,7 @@ axum = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 mime_guess = { workspace = true }
+scrypt = { workspace = true }
+sha2 = { workspace = true }
+base64 = { workspace = true }
+libc = { workspace = true }

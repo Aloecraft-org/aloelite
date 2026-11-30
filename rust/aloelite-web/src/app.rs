@@ -67,6 +67,8 @@ pub struct App {
     /// The host's switch for the WebDAV frontend.
     pub webdav: bool,
     pub preflight: Vec<Value>,
+    /// Sign-in: off until the host configures an admin.
+    pub users: crate::users::Users,
     /// FUSE mounts on the host (--mount-dir), or none.
     pub mounts: crate::mounts::Supervisor,
 }
@@ -78,6 +80,8 @@ pub struct Req {
     pub method: Method,
     pub headers: HeaderMap,
     pub query: HashMap<String, String>,
+    /// Whoever is signed in, as the gate in routes.rs found them.
+    pub user: Option<crate::users::User>,
 }
 
 impl Req {
@@ -235,12 +239,15 @@ impl App {
     }
 
     /// The signed-in user's name. Sign-in arrives with the users' slice.
-    pub fn principal(&self, _req: &Req) -> Option<String> {
-        None
+    /// The signed-in user's name, which the engine records on a mount.
+    pub fn principal(&self, req: &Req) -> Option<String> {
+        req.user.as_ref().map(|u| u.name.clone())
     }
 
-    fn is_admin(&self, _req: &Req) -> bool {
-        false
+    /// Whether the caller may do what an admin may: everyone while
+    /// sign-in is off, as the reference has it for what status shows.
+    pub fn is_admin(&self, req: &Req) -> bool {
+        req.user.as_ref().is_some_and(|u| u.admin)
     }
 
     pub fn may(&self, req: &Req, name: &str) -> bool {
@@ -313,6 +320,24 @@ impl App {
     }
 
     /// One event. `rec` brings its drive along unless `fsr` is given.
+    /// An event whose user is named rather than signed in (a sign-in, a
+    /// pause on someone's name).
+    pub fn note_user(
+        &self,
+        user: Option<String>,
+        kind: &'static str,
+        subject: Option<String>,
+        detail: Option<Value>,
+    ) {
+        self.state.note(Event {
+            kind,
+            user,
+            subject,
+            detail,
+            ..Default::default()
+        });
+    }
+
     pub fn note(
         &self,
         req: Option<&Req>,

@@ -7,6 +7,7 @@
 //!   health, status               GET /health, GET /health/status
 //!   policy                       GET /policy
 //!   session_state, sign_in, sign_out   /session
+//!   list_users, add_user, change_user, remove_user   /users
 //!   s3_status                    GET /s3
 //!   events                       GET /events
 //!   shortcuts, pin, unpin, recent   /shortcuts and below
@@ -25,9 +26,12 @@ use axum::http::{HeaderValue, header};
 use axum::response::Response;
 use serde_json::{Map, Value, json};
 
-use crate::app::{Req, Shared, error, field, json};
+use crate::app::{
+    App, Req, Shared, blocking, body_json, error, expired_cookie, field, json, set_cookie,
+};
 use crate::config::chunk_size_range;
 use crate::state::{self, KINDS, PAGE_DEFAULT, norm_path};
+use crate::users::{COOKIE, User, UserError};
 
 pub const PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/admin.html"));
 include!(concat!(env!("OUT_DIR"), "/static_files.rs"));
@@ -102,9 +106,9 @@ pub async fn health(State(app): State<Shared>) -> Response {
 }
 
 pub async fn status(State(app): State<Shared>, req: Req) -> Response {
-    let admin = true; // until sign-in: everyone sees what an admin sees
+    // where things are on the host is for an admin once sign-in is on
+    let admin = !app.users.enabled() || app.is_admin(&req);
     let missing = app.mounts.missing();
-    let _ = &req;
     let address = app.listen.as_ref().map(|l| {
         json!({
             "host": l.host,
@@ -130,7 +134,7 @@ pub async fn status(State(app): State<Shared>, req: Req) -> Response {
             },
             "webdav": {"on": app.webdav},
             "s3": {"on": false},
-            "sign_in": {"on": false},
+            "sign_in": {"on": app.users.enabled()},
             "address": if admin { address.unwrap_or(Value::Null) } else { Value::Null },
             "data_dir": if admin { json!(app.root.to_string_lossy()) } else { Value::Null },
         }),
@@ -166,20 +170,275 @@ pub async fn policy(State(app): State<Shared>, req: Req) -> Response {
     json(200, Value::Object(out))
 }
 
-pub async fn session_state() -> Response {
-    json(200, json!({"users": false, "user": null}))
+pub async fn session_state(State(app): State<Shared>, req: Req) -> Response {
+    json(
+        200,
+        json!({
+            "users": app.users.enabled(),
+            "user": req.user.as_ref().map(User::to_json),
+        }),
+    )
 }
 
-pub async fn sign_in(req: Req) -> Response {
-    let _ = req;
-    error(409, "sign-in is not enabled on this drive manager")
-}
-
-pub async fn sign_out(req: Req) -> Response {
+pub async fn sign_in(State(app): State<Shared>, req: Req, body: Bytes) -> Response {
+    if !app.users.enabled() {
+        return users_off();
+    }
     if !req.has_custom_header() {
         return error(403, "missing X-Aloelite header");
     }
-    json(200, json!({"users": false, "user": null}))
+    let body = body_json(&body);
+    let name = field(&body, "username").as_str().unwrap_or("").to_owned();
+    let password = field(&body, "password").as_str().unwrap_or("").to_owned();
+    let app2 = app.clone();
+    let signed = blocking(move || app2.users.sign_in(&app2.state, &name, &password)).await;
+    match signed {
+        Ok((token, user)) => {
+            app.note_user(Some(user.name.clone()), "user.signed_in", None, None);
+            let mut r = json(200, json!({"users": true, "user": user.to_json()}));
+            set_cookie(&mut r, user_cookie(&app, &token));
+            r
+        }
+        Err(e) => {
+            if let UserError::BadCredentials { paused: Some(name) } = &e {
+                app.note_user(None, "user.sign_in_paused", Some(name.clone()), None);
+            }
+            user_error(e)
+        }
+    }
+}
+
+pub async fn sign_out(State(app): State<Shared>, req: Req) -> Response {
+    if !req.has_custom_header() {
+        return error(403, "missing X-Aloelite header");
+    }
+    app.users
+        .sign_out(&app.state, req.cookie(COOKIE).as_deref());
+    if req.user.is_some() {
+        app.note(Some(&req), "user.signed_out", None, None, None, None);
+    }
+    let mut r = json(200, json!({"users": app.users.enabled(), "user": null}));
+    set_cookie(&mut r, expired_cookie(COOKIE, "/"));
+    r
+}
+
+// ---------------------------------------------------------------------------
+// depth: users
+// ---------------------------------------------------------------------------
+
+fn users_off() -> Response {
+    error(409, "sign-in is not enabled on this drive manager")
+}
+
+fn user_error(e: UserError) -> Response {
+    let mut r = error(e.status(), e.to_string());
+    if let UserError::Throttled(Some(s)) = e
+        && let Ok(v) = HeaderValue::from_str(&s.to_string())
+    {
+        r.headers_mut().insert(header::RETRY_AFTER, v);
+    }
+    r
+}
+
+fn user_cookie(app: &App, token: &str) -> String {
+    format!(
+        "{COOKIE}={token}; HttpOnly; Max-Age={}; Path=/; SameSite=Lax",
+        app.users.session_seconds()
+    )
+}
+
+/// The refusal unless the caller is a signed-in admin.
+fn admin_only(app: &App, req: &Req) -> Option<Response> {
+    if !app.users.enabled() {
+        return Some(users_off());
+    }
+    if !req.user.as_ref().is_some_and(|u| u.admin) {
+        return Some(error(403, "admins only"));
+    }
+    None
+}
+
+pub async fn list_users(State(app): State<Shared>, req: Req) -> Response {
+    if let Some(e) = admin_only(&app, &req) {
+        return e;
+    }
+    let users: Vec<Value> = app
+        .users
+        .list(&app.state)
+        .iter()
+        .map(User::to_json)
+        .collect();
+    json(200, Value::Array(users))
+}
+
+pub async fn add_user(State(app): State<Shared>, req: Req, body: Bytes) -> Response {
+    if let Some(e) = admin_only(&app, &req) {
+        return e;
+    }
+    let body = body_json(&body);
+    let by = app.principal(&req);
+    let app2 = app.clone();
+    let added = blocking(move || {
+        app2.users.add(
+            &app2.state,
+            field(&body, "username").as_str().unwrap_or(""),
+            field(&body, "password").as_str(),
+            crate::app::truthy(field(&body, "admin")),
+            by.as_deref(),
+        )
+    })
+    .await;
+    match added {
+        Ok(user) => {
+            app.note(
+                Some(&req),
+                "user.added",
+                None,
+                None,
+                Some(user.name.clone()),
+                Some(json!({"admin": user.admin})),
+            );
+            json(201, user.to_json())
+        }
+        Err(e) => user_error(e),
+    }
+}
+
+/// What PATCH /users/<name> did: the user as it is now, a new session for
+/// a caller who changed their own password, and the events to note.
+struct Changed {
+    user: User,
+    token: Option<String>,
+    noted: Vec<(&'static str, String)>,
+}
+
+pub async fn change_user(
+    State(app): State<Shared>,
+    req: Req,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    if !app.users.enabled() {
+        return users_off();
+    }
+    let Some(me) = req.user.clone() else {
+        return error(401, "sign in required");
+    };
+    let body = body_json(&body);
+    let app2 = app.clone();
+    let changed = blocking(move || -> Result<Result<Changed, Response>, UserError> {
+        let users = &app2.users;
+        let db = &app2.state;
+        let mut target = users.get(db, &name)?;
+        let own = target.name == me.name;
+        let mut noted = Vec::new();
+        if !me.admin && !own {
+            return Ok(Err(error(403, "admins only")));
+        }
+        if let Some(admin) = body.get("admin") {
+            if !me.admin {
+                return Ok(Err(error(403, "admins only")));
+            }
+            if own {
+                return Ok(Err(error(
+                    409,
+                    "another admin has to change your own admin role",
+                )));
+            }
+            let was = target.admin;
+            target = users.set_admin(db, &target.name, crate::app::truthy(admin))?;
+            if target.admin != was {
+                let kind = if target.admin {
+                    "user.admin_granted"
+                } else {
+                    "user.admin_revoked"
+                };
+                noted.push((kind, target.name.clone()));
+            }
+        }
+        let mut token = None;
+        if let Some(password) = body.get("password") {
+            if own
+                && !users.check_password(
+                    db,
+                    &target.name,
+                    field(&body, "current_password").as_str(),
+                )
+            {
+                return Ok(Err(error(403, "the current password is wrong")));
+            }
+            users.set_password(db, &target.name, password.as_str())?;
+            noted.push(("user.password_changed", target.name.clone()));
+            if own {
+                // the change ended every sign-in made with the old password,
+                // this one included: start a new one
+                token = Some(
+                    users
+                        .sign_in(db, &target.name, password.as_str().unwrap_or(""))?
+                        .0,
+                );
+            }
+        }
+        Ok(Ok(Changed {
+            user: target,
+            token,
+            noted,
+        }))
+    })
+    .await;
+    match changed {
+        Err(e) => user_error(e),
+        Ok(Err(r)) => r,
+        Ok(Ok(Changed {
+            user: target,
+            token,
+            noted,
+        })) => {
+            for (kind, subject) in noted {
+                app.note(Some(&req), kind, None, None, Some(subject), None);
+            }
+            let mut r = json(200, target.to_json());
+            if let Some(t) = token {
+                set_cookie(&mut r, user_cookie(&app, &t));
+            }
+            r
+        }
+    }
+}
+
+pub async fn remove_user(
+    State(app): State<Shared>,
+    req: Req,
+    Path(name): Path<String>,
+) -> Response {
+    if let Some(e) = admin_only(&app, &req) {
+        return e;
+    }
+    let me = app.principal(&req).unwrap_or_default();
+    let app2 = app.clone();
+    let removed = blocking(move || -> Result<Result<User, Response>, UserError> {
+        let target = app2.users.get(&app2.state, &name)?;
+        if target.name == me {
+            return Ok(Err(error(409, "you cannot remove yourself")));
+        }
+        app2.users.remove(&app2.state, &target.name).map(Ok)
+    })
+    .await;
+    match removed {
+        Err(e) => user_error(e),
+        Ok(Err(r)) => r,
+        Ok(Ok(target)) => {
+            app.note(
+                Some(&req),
+                "user.removed",
+                None,
+                None,
+                Some(target.name.clone()),
+                None,
+            );
+            json(200, json!({"removed": target.name}))
+        }
+    }
 }
 
 pub async fn s3_status() -> Response {

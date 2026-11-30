@@ -151,14 +151,23 @@ planned:
         encrypted volumes with their PIN sessions, files, export and
         import**, over the same data folder, and passes the HTTP suite and
         the page's browser checks. `aloelite web` in the Rust build runs
-        it. Sign-in, WebDAV, S3 and TLS are refused at start until they are
-        ported; the Python drive manager serves them.
+        it. WebDAV, S3 and TLS are refused at start until they are ported;
+        the Python drive manager serves them.
       - **`aloelite-web` mounts drives on the host** with `--mount-dir`,
         through the `aloelite-fuse` installed beside it: a drive is one
         directory with a volume in each subdirectory, an encrypted volume
         mounts with its PIN, `persist` mounts a volume again at the next
         start, and every mount ends with the server. The HTTP suite holds
         both drive managers to this over real mounts.
+      - **`aloelite-web` has sign-in and users**, with the same accounts,
+        sessions and `scrypt$...` password hashes as the Python drive
+        manager, so a host keeps its users when it switches servers.
+        `aloelite-web --hash-password` prints a hash for
+        `admin.password_hash`.
+      - **A write a full drive refuses at its commit no longer leaves its
+        file locked in the Rust engine.** A small upload to a drive at its
+        size limit used to leave an empty file behind that could not be
+        removed; it now goes, as it always did with the Python engine.
 
 releases:
   - version: "0.5.0"

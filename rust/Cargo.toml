@@ -148,6 +148,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal
 tokio-util = { version = "0.7", features = ["io"] }
 # The inline (preview) download's Content-Type, as Python's mimetypes gives it.
 mime_guess = "2"
+# Sign-in's password hashes: `scrypt$<log2 n>$<r>$<p>$<salt>$<hash>`, the
+# format the Python drive manager writes, so a host keeps its users when
+# it switches servers. No features: only the raw KDF.
+scrypt = { version = "0.12", default-features = false }
 
 # --- shared ---
 thiserror = "2"
@@ -160,4 +164,16 @@ log = "0.4"
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
+opt-level = 3
+
+# scrypt at the drive manager's cost (2^15) takes seconds unoptimised, and
+# every sign-in in a debug build and the HTTP suite pays it. Optimise the KDF
+# alone, as release does.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.sha2]
 opt-level = 3
