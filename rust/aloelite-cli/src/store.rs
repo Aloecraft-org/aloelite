@@ -22,7 +22,9 @@ pub fn open(db_ref: &str) -> Result<Db> {
 /// for on disk before opening: it exists once it is reachable.
 #[cfg(not(target_family = "wasm"))]
 pub fn is_server(db_ref: &str) -> bool {
-    aloelite_postgres::is_reference(db_ref) || aloelite_mariadb::is_reference(db_ref)
+    aloelite_postgres::is_reference(db_ref)
+        || aloelite_mariadb::is_reference(db_ref)
+        || aloelite_mssql::is_reference(db_ref)
 }
 
 /// `db_ref` as it may be printed: a URL without its password.
@@ -66,6 +68,9 @@ fn open_server(db_ref: &str) -> Result<Db> {
     if aloelite_mariadb::is_reference(db_ref) {
         return Ok(aloelite_mariadb::open(db_ref)?);
     }
+    if aloelite_mssql::is_reference(db_ref) {
+        return Ok(aloelite_mssql::open(db_ref)?);
+    }
     Ok(aloelite_postgres::open(db_ref)?)
 }
 
@@ -102,6 +107,7 @@ mod tests {
     fn only_a_url_with_a_known_scheme_is_a_server() {
         assert!(is_server("postgresql://db/x") && is_server("postgres://db/x"));
         assert!(is_server("mariadb://db/x") && !is_server("mysql://db/x"));
+        assert!(is_server("mssql://db/x") && !is_server("sqlserver://db/x"));
         assert!(!is_server("a.fs") && !is_server("C:\\vol\\a.fs"));
     }
 }

@@ -25,6 +25,7 @@ members = [
     # Nothing that builds for a wasm target depends on them.
     "aloelite-postgres",
     "aloelite-mariadb",
+    "aloelite-mssql",
     "aloelite-conformance",
     "aloelite-fuse",
     "aloelite-wasm",
@@ -113,6 +114,10 @@ hex = "0.4"
 postgres = "0.19"
 # The synchronous MariaDB client, for aloelite-mariadb: no TLS, pure-Rust zlib.
 mysql = { version = "28", default-features = false, features = ["minimal-rust"] }
+# The SQL Server (TDS) client, for aloelite-mssql: no TLS. Its rustls feature
+# links aws-lc, which the release builds do not carry; see the crate docs.
+tiberius = { version = "0.13", default-features = false, features = ["tds73"] }
+encoding_rs = "0.8"
 
 # --- native frontends ---
 fuser = "0.19"

@@ -375,8 +375,9 @@ most 255 characters, and a chunk must fit the server's
 
 ## SQL Server
 
-The Python engine can also keep a volume store in a SQL Server 2025 or
-Azure SQL database. One database holds one store:
+Either engine can also keep a volume store in a SQL Server 2025
+database, and the Python engine in an Azure SQL database. One database
+holds one store:
 
 ```bash
 pip install 'aloelite[mssql]'
@@ -390,7 +391,8 @@ the authorities the host trusts, which Azure SQL requires;
 nothing on the connection is encrypted, the password included. Everything said
 of a PostgreSQL store holds here, with limits of its own: a name is at
 most 1020 bytes, and two extended attributes of one file may not differ
-only in trailing spaces. The Rust engine does not open a SQL Server store.
+only in trailing spaces. The Rust `aloelite` connects without TLS and
+refuses `?ssl_ca=`, so it does not reach Azure SQL.
 
 ## WebDAV
 

@@ -2720,8 +2720,68 @@ wrong host name are refused).
 
 Not done:
 - Azure SQL itself was not tried: there is no account to try it on.
-- The Rust engine (step 5b). There is no synchronous pure-Rust TDS
-  driver; `tiberius` is async and would bring a runtime into the CLI.
+- The Rust engine: step 5b, the next entry.
 - No test of the encrypted connection in CI: the service container's
   certificate is not one the job has.
 - Drive manager and FUSE on a server store, as on the other two.
+
+## 2026-11-30 Storage backends, step 5b: SQL Server in the Rust engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"), not from the roadmap. Lands on #80 with step 5a: the session
+may push one branch.
+
+Plan:
+1. Read the driver (`tiberius` 0.13) before assuming its API: what it
+   costs to link, how it types a bind, how it reads a UTF-8 column.
+2. `rust/aloelite-mssql`, the twin of `backends/mssql.py`, shaped like
+   the two server crates beside it.
+3. The conformance scenarios and the open-time tests on a server.
+4. CLI, the shared-store script with the Python engine, CI job, docs.
+
+What step 1 found:
+- The driver is asynchronous only. A connection owns a single-threaded
+  tokio runtime and waits on it per statement (`session.rs`), which is
+  what the `postgres` crate does inside itself.
+- Its `rustls` feature names aws-lc as the crypto provider; the release
+  builds carry ring and no aws-lc. So this crate links no TLS, like its
+  two siblings, and refuses `?ssl_ca=`. Azure SQL takes only encrypted
+  connections: the Rust engine does not reach it yet, the Python engine
+  does.
+- It reads a varchar column through the collation's pre-UTF-8 code page
+  (Windows-1252 for Latin1_General) and does not know the UTF-8 flag.
+  Every byte has a character in that page, so `values.rs` encodes the
+  text back to its bytes and reads them as UTF-8. Tested with names
+  outside ASCII, through the server.
+- A NULL bind needs a type. nvarchar, the driver's default, is refused
+  by a varbinary column; varbinary converts unasked to every column
+  type the store has, so a NULL goes as that.
+
+Design decisions:
+- Binds are numbered (`@P1`), one number per name however often the
+  statement uses it; values are looked up by name on each call.
+- Session settings, BEGIN, COMMIT, the lock and the schema's batches go
+  as plain batches: inside sp_executesql a SET does not last and a
+  transaction may not be left open.
+- A statement's count is the sum of its statements' counts (the
+  UPDATE-then-INSERT upsert reports 1 either way).
+- `Session` is public: a test makes and drops its database with it, as
+  `aloelite_mariadb::options` serves the MariaDB tests.
+
+Done:
+- `rust/aloelite-mssql` (lib, binds, reference, schema, session,
+  values; tests conformance, store).
+- `aloelite-cli` opens `mssql://`.
+- CI job `rust-mssql` (2025), with the shared-store script.
+- doc/REFERENCE.md, doc/RUST_PORT.md, rust/README.md.
+
+Checks, on SQL Server 2025 here: all 108 conformance scenarios, 7 store
+tests, 12 unit tests; `script/test-shared-store.sh` with the Python
+engine. `cargo fmt`, `cargo clippy -D warnings`. The release `aloelite`
+grows from 8.9 MB to 10.4 MB.
+
+Not done:
+- TLS in any of the three Rust server crates, and so Azure SQL from
+  Rust.
+- `.claude/CLAUDE.md` still says eight crates; that is a PROPOSAL pull
+  request of its own.
