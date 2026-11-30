@@ -76,9 +76,19 @@ def new_menu(page):
     ]
 
 
+def to_drive(page):
+    """Out of the open volume, whose tree is that volume alone, to its drive:
+    the tree then has the drive's row and every volume in it."""
+    page.locator("#tree .rail-back:visible").click()
+    page.locator("#volumesPane").wait_for(state="visible", timeout=5000)
+
+
 def open_info(page, name):
     """A volume's three-dot menu, then Info; returns the card."""
-    page.get_by_role("button", name=f"More actions for {name}", exact=True).click()
+    menu = page.get_by_role("button", name=f"More actions for {name}", exact=True)
+    if not menu.is_visible():
+        to_drive(page)  # the page is inside another volume
+    menu.click()
     page.wait_for_timeout(300)
     page.locator("#rail .dropdown-menu.show").get_by_role("link", name="Info").click()
     card = page.locator("#infoModal")
@@ -119,18 +129,15 @@ def run_desktop(page):
 
     # -- a user, on a host with no drive yet ---------------------------------
     sign_in(page, USER, USER_PW)
-    rail = page.locator("#rail")
     check(
-        "user, no drive: the rail says drive creation is for admins",
+        "user, no drive: the page says drive creation is for admins",
         "Drive creation: admins only" in page.locator("#noCreate").inner_text()
-        and not rail.get_by_role(
-            "button", name="New volume"
-        ).is_visible(),
+        and not page.locator("#firstDrive").is_visible(),
     )
     items = new_menu(page)
     check(
-        "user, no drive: + New offers neither a volume nor an import",
-        "New volume" not in items and "Import a drive" not in items,
+        "user, no drive: + New offers no drive, no volume and no import",
+        not {"New drive", "New volume", "Import a drive"} & set(items),
     )
     page.keyboard.press("Escape")
     shot(page, "policy-user-empty.png")
@@ -140,26 +147,33 @@ def run_desktop(page):
     sign_in(page, ADMIN, ADMIN_PW)
     items = new_menu(page)
     check(
-        "admin: + New offers a volume and an import",
-        "New volume" in items and "Import a drive" in items,
+        "admin, no drive: + New offers a drive and an import, and no volume yet",
+        "New drive" in items and "Import a drive" in items and "New volume" not in items,
     )
-    page.get_by_role("link", name="New volume").click()
-    dialog = page.locator("#createModal")
-    dialog.wait_for(state="visible", timeout=5000)
-    dialog.get_by_placeholder("my-volume").fill("plans")
-    dialog.get_by_role("button", name="Create & open").click()
-    dialog.wait_for(state="hidden", timeout=8000)
+    page.get_by_role("link", name="New drive").click()
+    drive = page.locator("#driveModal")
+    drive.wait_for(state="visible", timeout=5000)
+    page.wait_for_timeout(400)
+    drive.locator("#ndName").fill("plans")
+    drive.locator("#ndVolumes .vt-name").fill("plans")
+    drive.get_by_role("button", name="Create drive").click()
+    drive.wait_for(state="hidden", timeout=8000)
     page.locator("#explorer").wait_for(state="visible", timeout=8000)
     check(
-        "admin: the first drive is created",
-        len(page.request.get(f"{BASE}/filesystems").json()) == 1,
+        "admin: the first drive is created, with its volume",
+        [
+            (f["display_name"], [v["name"] for v in f["volumes"]])
+            for f in page.request.get(f"{BASE}/filesystems").json()
+        ]
+        == [("plans", ["plans"])],
     )
+    to_drive(page)
     page.get_by_role("button", name="Actions for plans", exact=True).click()
     page.wait_for_timeout(300)
     check(
         "admin: nobody may download a drive, so the drive's menu has no entry for it",
-        page.get_by_role("link", name="Rename the drive").is_visible()
-        and not page.get_by_role("link", name="Download the drive").is_visible(),
+        page.get_by_role("link", name="Rename drive").is_visible()
+        and not page.get_by_role("link", name="Export drive").is_visible(),
     )
     page.keyboard.press("Escape")
     shot(page, "policy-admin.png")
@@ -176,17 +190,19 @@ def run_desktop(page):
     sign_in(page, USER, USER_PW)
     items = new_menu(page)
     check(
-        "user: + New offers a volume (into the drive there is) and no import",
-        "New volume" in items and "Import a drive" not in items,
+        "user: + New offers a volume (into the drive there is), no drive and no import",
+        "New volume" in items and not {"New drive", "Import a drive"} & set(items),
     )
     page.get_by_role("link", name="New volume").click()
+    dialog = page.locator("#createModal")
     dialog.wait_for(state="visible", timeout=5000)
+    page.wait_for_timeout(400)
     options = dialog.locator("#newDrive option").all_inner_texts()
     check(
         "user: the dialog offers the drive, and not a new one",
         options == ["plans"] and dialog.locator("#newDrive").input_value() != "",
     )
-    dialog.get_by_placeholder("my-volume").fill("notes")
+    dialog.locator("#newName").fill("notes")
     dialog.get_by_role("button", name="Create & open").click()
     dialog.wait_for(state="hidden", timeout=8000)
     page.locator("#explorer").wait_for(state="visible", timeout=8000)
@@ -212,7 +228,7 @@ def run_desktop(page):
     page.on(
         "request", lambda q: sent.append(q.url) if "/files/upload" in q.url else None
     )
-    upload = page.locator('#newMenu + .dropdown-menu input[type="file"]').first
+    upload = page.locator('#newMenu + .dropdown-menu input[type="file"][multiple]')
     upload.set_input_files(
         {
             "name": "big.bin",
@@ -244,6 +260,7 @@ def run_desktop(page):
     check("only the file that fits is in the volume", names == ["small.txt"])
 
     # -- the largest drive -------------------------------------------------
+    to_drive(page)
     page.get_by_role("button", name="Actions for plans", exact=True).click()
     page.wait_for_timeout(300)
     check(
@@ -251,6 +268,9 @@ def run_desktop(page):
         page.locator("#rail .dropdown-menu").get_by_text(DRIVE_LIMIT).is_visible(),
     )
     page.keyboard.press("Escape")
+    # back into the volume: Upload files acts on the open folder
+    page.locator("#volumesPane .exp-folder-open", has_text="notes").click()
+    page.locator("#explorer").wait_for(state="visible", timeout=8000)
     notes = [v for v in drives[0]["volumes"] if v["name"] == "notes"][0]["id"]
     status, n = 201, 0
     while status == 201 and n < 40:  # noise: the same bytes twice are stored once
@@ -314,8 +334,8 @@ def run_phone(page):
     page.wait_for_timeout(300)
     check(
         "phone: the drive's menu has no download",
-        page.get_by_role("link", name="Rename the drive").is_visible()
-        and not page.get_by_role("link", name="Download the drive").is_visible(),
+        page.get_by_role("link", name="Rename drive").is_visible()
+        and not page.get_by_role("link", name="Export drive").is_visible(),
     )
     box = page.locator("#rail .dropdown-menu").get_by_text(DRIVE_LIMIT).bounding_box()
     check(

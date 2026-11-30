@@ -141,6 +141,14 @@ SECTIONS: dict[str, tuple[str, str]] = {
         "byte, before and after prune + VACUUM; `pg_crash_corrupt` counts "
         "pg_amcheck findings after a SIGKILL of the daemon, so 0 is the pass.",
     ),
+    "sqlite": (
+        "SQLite with the database on a mount",
+        "Writer processes commit one row at a time while reader processes "
+        "query the same database, in WAL and in rollback-journal mode with "
+        "`synchronous=FULL`, and ext4 on the same disk as the baseline. All "
+        "of them share one mount. `backwards` and the integrity rows are "
+        "pass/fail, and 0 is the pass.",
+    ),
     "external": (
         "Outside comparators",
         "gocryptfs for encrypted FUSE throughput, restic for ingest and "
@@ -178,6 +186,15 @@ DETAIL_COLUMNS: dict[str, tuple[str, ...]] = {
         "after_prune_ratio",
         "after_keep1_ratio",
         "refused_starts",
+    ),
+    "sqlite": (
+        "p50_ms",
+        "p99_ms",
+        "max_ms",
+        "busy",
+        "backwards",
+        "db_bytes",
+        "bytes_per_commit",
     ),
 }
 

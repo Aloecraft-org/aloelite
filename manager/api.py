@@ -24,6 +24,8 @@ Endpoints:
   POST   /volumes/<id>/prune      free up space: remove what it no longer keeps
   POST   /volumes/<id>/pin        change an encrypted volume's PIN
   POST   /volumes/<id>/checkpoint wal_checkpoint(TRUNCATE)
+  POST   /filesystems            create a drive, with the volumes it starts with
+  DELETE /filesystems/<id>        delete a drive and every volume in it
   POST   /filesystems/<id>/mount  mount a drive: one directory, a volume each
   DELETE /filesystems/<id>/mount  unmount a drive and the volumes under it
   PUT    /filesystems/<id>/webdav whether WebDAV serves a drive's volumes
@@ -31,6 +33,10 @@ Endpoints:
   GET    /events                  what was done here, and by whom (events.py)
   GET    /policy                  what the host lets the caller do (config.py)
   GET    /s3                      what the S3 frontend serves and did (s3.py)
+  GET    /shortcuts               the caller's pinned and recent items
+  PUT    /shortcuts/pinned        pin a file or a folder
+  DELETE /shortcuts/pinned        unpin it
+  POST   /shortcuts/recent        a file was opened: one more recent item
   GET    /                        the Drive Manager web UI (manager/ui)
   GET    /admin                   where the UI used to live; redirects to /
 
@@ -74,6 +80,7 @@ from .engine.direct import (
     drop_unwritten,
     mounts_of_others,
 )
+from .engine.preflight import MNT_ENV
 from .engine.store import (
     FilesystemRecord,
     VolumeRecord,
@@ -86,6 +93,7 @@ from .events import KINDS as EVENT_KINDS
 from .events import PAGE_DEFAULT as EVENTS_PAGE
 from .events import Events
 from .events import labels as event_labels
+from .shortcuts import Shortcuts, TooManyPins, norm_path
 from .statedb import StateDb, open_state
 from .users import COOKIE as USER_COOKIE
 from .users import BadCredentials, Throttled, UserError, Users
@@ -95,6 +103,8 @@ def _default_root() -> str:
     if os.environ.get("ALOELITE_ROOT"):
         return os.environ["ALOELITE_ROOT"]
     if os.environ.get("ALOELITE_DIRECT_ONLY", "") not in ("", "0"):
+        return os.path.expanduser("~/.aloelite")
+    if os.environ.get(MNT_ENV):  # on the host itself, with FUSE
         return os.path.expanduser("~/.aloelite")
     return "/aloelite-root"
 
@@ -119,7 +129,7 @@ _STREAM_CHUNK = 1 << 20
 # The host's "who may do this" settings (manager/config.py), each with the
 # words its refusal ends in. GET /policy reports them under the name after
 # the dot. What each one guards:
-#   policy.create_drive    POST /volumes without fs_id
+#   policy.create_drive    POST /filesystems, POST /volumes without fs_id
 #   policy.import_drive    POST /filesystems/import
 #   policy.download_drive  GET /filesystems/<fid>/export, GET /volumes/<vid>/export
 #   policy.volume_settings PATCH /volumes/<vid>/info, POST /volumes/<vid>/pin
@@ -261,6 +271,15 @@ def create_app(
     if webdav is None:
         webdav = os.environ.get("ALOELITE_WEBDAV", "") not in ("", "0")
     app.config["WEBDAV"] = bool(webdav)
+    # What GET /health/status says of this process: when it started (a page that
+    # sees another time has outlived a restart), what it runs, and where it
+    # listens, which only the entrypoint knows (manager/__main__.py).
+    from .web import _checkout, _version
+
+    app.config["STARTED"] = time.time()
+    app.config["VERSION"] = _version()
+    app.config["CHECKOUT"] = _checkout()
+    app.config.setdefault("LISTEN", None)
     # "cookie" (default): the auth gate IS encryption. An unencrypted volume
     # is open to every client exactly as before -- no cookie, no CSRF header,
     # existing scripts and workflows unchanged. An ENCRYPTED volume is
@@ -303,6 +322,7 @@ def create_app(
     session_seconds = int(config.get("session.days")) * 86400
     events = Events(state, keep=config.get("events.keep"))
     app.config["EVENTS"] = events
+    shortcuts = Shortcuts(state)
 
     # -- what the host allows --------------------------------------------------
     # The policy.* settings are asked for on each request, never copied here,
@@ -678,37 +698,152 @@ def create_app(
         except (merr.NotMounted, merr.NotAuthorized):
             return jsonify(error="attach required (no session for this client)"), 401
 
-    # -- POST /volumes ------------------------------------------------------
-    @app.post("/volumes")
-    def create_volume():
-        body = request.get_json(silent=True) or {}
-        name = body.get("name")
-        encrypted = bool(body.get("encrypted", False))
-        pin = body.get("pin")
-        if body.get("fs_id") is None:
-            # no drive named: this volume would get a new one
-            if (err := _refused("policy.create_drive")) is not None:
-                return err
-        if not name:
-            return jsonify(error="name is required"), 400
+    # -- creating volumes, alone or with their drive ---------------------------
+    def _volume_wanted(spec) -> tuple[tuple | None, tuple | None]:
+        """One volume as a request describes it: ((name, encrypted, pin),
+        None), or (None, the 400)."""
+        if not isinstance(spec, dict):
+            return None, (jsonify(error="a volume is {name, encrypted, pin}"), 400)
+        name = spec.get("name")
+        encrypted = bool(spec.get("encrypted", False))
+        pin = spec.get("pin")
+        if not name or not isinstance(name, str):
+            return None, (jsonify(error="name is required"), 400)
         if encrypted and not pin:
-            return jsonify(error="pin is required when encrypted is true"), 400
+            return None, (
+                jsonify(error="pin is required when encrypted is true"),
+                400,
+            )
         if not encrypted and pin:
-            return jsonify(error="pin must be omitted when encrypted is false"), 400
-        # A volume's chunk size is fixed here (CV-1), so the host's range is
-        # held here and nowhere else.
+            return None, (
+                jsonify(error="pin must be omitted when encrypted is false"),
+                400,
+            )
+        return (name, encrypted, pin), None
+
+    def _chunk_size_wanted(body: dict) -> tuple[int, tuple | None]:
+        """The chunk size a request asks for, or the host's usual one. A
+        volume's chunk size is fixed when it is made (CV-1), so the host's
+        range is held here and nowhere else."""
         low, high, chunk_size = chunk_size_range(config)
         if body.get("chunk_size") is not None:
             chunk_size = body["chunk_size"]
             if isinstance(chunk_size, bool) or not isinstance(chunk_size, int):
-                return jsonify(error="chunk_size must be a number of bytes"), 400
+                return 0, (
+                    jsonify(error="chunk_size must be a number of bytes"),
+                    400,
+                )
             if not low <= chunk_size <= high:
-                return jsonify(
-                    error=f"chunk_size must be between {human_size(low)} and "
-                    f"{human_size(high)} on this host"
-                ), 400
+                return 0, (
+                    jsonify(
+                        error=f"chunk_size must be between {human_size(low)} and "
+                        f"{human_size(high)} on this host"
+                    ),
+                    400,
+                )
+        return chunk_size, None
 
-        vid = uuid.uuid4().hex
+    def _unlink_drive(sqlite_path: str) -> None:
+        for path in (sqlite_path, sqlite_path + "-wal", sqlite_path + "-shm"):
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+    def _record_volume(fsr: FilesystemRecord, name: str, encrypted: bool) -> dict:
+        rec = VolumeRecord(
+            id=uuid.uuid4().hex,
+            name=name,
+            fs_id=fsr.id,
+            encrypted=encrypted,
+            created_at=time.time(),
+            mounted=False,
+            mountpoint=None,
+        )
+        store.put(rec)
+        _note("volume.created", rec=rec, fsr=fsr, detail={"encrypted": encrypted})
+        return {"id": rec.id, "name": name, "encrypted": encrypted, "mounted": False}
+
+    # -- POST /filesystems ---------------------------------------------------
+    @app.post("/filesystems")
+    def create_filesystem():
+        """Create a drive: {"display_name", "volumes": [{name, encrypted,
+        pin}, ...], "chunk_size"}. The volumes are made with it, all or
+        none; the list may be empty, and a drive may be left with none."""
+        if (err := _refused("policy.create_drive")) is not None:
+            return err
+        body = request.get_json(silent=True) or {}
+        display = body.get("display_name")
+        display = display.strip() if isinstance(display, str) else ""
+        if not display:
+            return jsonify(error="display_name is required"), 400
+        specs = body.get("volumes") or []
+        if not isinstance(specs, list):
+            return jsonify(error="volumes is a list"), 400
+        wanted = []
+        for spec in specs:
+            volume, err = _volume_wanted(spec)
+            if err is not None:
+                return err
+            if any(volume[0] == other[0] for other in wanted):
+                return jsonify(error=f"two volumes are named {volume[0]}"), 400
+            wanted.append(volume)
+        chunk_size, err = _chunk_size_wanted(body)
+        if err is not None:
+            return err
+
+        from aloelite.aloelite import Aloelite  # lazy
+
+        fs_id = uuid.uuid4().hex
+        sqlite_path = _sqlite_path(fs_id)
+        try:
+            with Aloelite(sqlite_path) as fs:
+                limits.cap(fs, config.get("policy.max_drive_size"))
+                for name, _encrypted, pin in wanted:
+                    fs.create_volume(
+                        name,
+                        chunk_size,
+                        pin=pin.encode() if pin else None,
+                        ensure_unique=True,
+                    )
+        except sqlite3.Error as e:
+            # nothing of a drive that could not be made is kept
+            _unlink_drive(sqlite_path)
+            if not limits.is_full(e):
+                raise
+            return _drive_full()
+        except Exception:
+            _unlink_drive(sqlite_path)
+            raise
+        fsr = FilesystemRecord(
+            id=fs_id,
+            display_name=display,
+            sqlite_path=sqlite_path,
+            created_at=time.time(),
+        )
+        store.put_fs(fsr)
+        _note("drive.created", fsr=fsr)
+        volumes = [
+            _record_volume(fsr, name, encrypted) for name, encrypted, _pin in wanted
+        ]
+        return jsonify(id=fs_id, display_name=display, volumes=volumes), 201
+
+    # -- POST /volumes ------------------------------------------------------
+    @app.post("/volumes")
+    def create_volume():
+        body = request.get_json(silent=True) or {}
+        if body.get("fs_id") is None:
+            # no drive named: this volume would get a new one
+            if (err := _refused("policy.create_drive")) is not None:
+                return err
+        volume, err = _volume_wanted(body)
+        if err is not None:
+            return err
+        name, encrypted, pin = volume
+        chunk_size, err = _chunk_size_wanted(body)
+        if err is not None:
+            return err
+
         fs_id = body.get("fs_id")
         new_fs = fs_id is None
         if new_fs:
@@ -744,80 +879,83 @@ def create_app(
             if not limits.is_full(e):
                 raise
             if new_fs:  # nothing of a drive that could not be made is kept
-                for path in (sqlite_path, sqlite_path + "-wal", sqlite_path + "-shm"):
-                    try:
-                        os.unlink(path)
-                    except FileNotFoundError:
-                        pass
+                _unlink_drive(sqlite_path)
             return _drive_full()
 
-        now = time.time()
         if new_fs:
             fsr = FilesystemRecord(
-                id=fs_id, display_name=name, sqlite_path=sqlite_path, created_at=now
+                id=fs_id,
+                display_name=name,
+                sqlite_path=sqlite_path,
+                created_at=time.time(),
             )
             store.put_fs(fsr)
             _note("drive.created", fsr=fsr)
-        rec = VolumeRecord(
-            id=vid,
-            name=name,
-            fs_id=fs_id,
-            encrypted=encrypted,
-            created_at=now,
-            mounted=False,
-            mountpoint=None,
-        )
-        store.put(rec)
-        _note("volume.created", rec=rec, fsr=fsr, detail={"encrypted": encrypted})
-        return jsonify(id=vid, name=name, encrypted=encrypted, mounted=False), 201
+        return jsonify(_record_volume(fsr, name, encrypted)), 201
 
     # -- DELETE /volumes/<id> ----------------------------------------------
+    def _end_use(rec: VolumeRecord) -> VolumeRecord:
+        """End what this drive manager holds of a volume that is about to
+        go: its sessions, or its mount on the host."""
+        if not rec.mounted:
+            return rec
+        try:
+            if rec.frontend == FRONTEND_DIRECT:
+                registry.lock(rec)
+            else:
+                supervisor.unmount(rec)
+        except merr.NotMounted:
+            pass  # store said mounted but session already gone; proceed
+        return _require(rec.id) or rec
+
     @app.delete("/volumes/<vid>")
     def delete_volume(vid):
+        """Delete a volume. Its drive stays, also when this was its last
+        volume: a drive goes only by DELETE /filesystems/<fid>."""
         rec = _require(vid)
         if rec is None:
             return jsonify(error="no such volume"), 404
-        if rec.mounted:
-            try:
-                if rec.frontend == FRONTEND_DIRECT:
-                    registry.lock(rec)
-                else:
-                    supervisor.unmount(rec)
-            except merr.NotMounted:
-                pass  # store said mounted but session already gone; proceed
-            rec = _require(vid) or rec
+        rec = _end_use(rec)
         sqlite_path = store.sqlite_path_of(rec)
         fsr = store.get_fs(rec.fs_id)
-        if len(store.volumes_of(rec.fs_id)) > 1:
-            # the drive keeps other volumes, so the engine takes this one out
-            # of it. Forced: this drive manager's own sessions ended above,
-            # and a mount row a crashed session left behind has no lease, so
-            # refusing would leave a volume the page could never delete.
-            from aloelite import errors as aerr  # lazy
-            from aloelite.aloelite import Aloelite  # lazy
+        # The engine takes the volume out of the drive. Forced: this drive
+        # manager's own sessions ended above, and a mount row a crashed
+        # session left behind has no lease, so refusing would leave a volume
+        # the page could never delete.
+        from aloelite import errors as aerr  # lazy
+        from aloelite.aloelite import Aloelite  # lazy
 
-            try:
-                with Aloelite(sqlite_path) as fs:
-                    volume = fs.resolve_volume_name(rec.name)
-                    if volume is not None:
-                        fs.delete_volume(volume, force=True)
-            except aerr.Corrupt:
-                return jsonify(
-                    error="the drive is damaged; the volume was not deleted"
-                ), 500
+        try:
+            with Aloelite(sqlite_path) as fs:
+                volume = fs.resolve_volume_name(rec.name)
+                if volume is not None:
+                    fs.delete_volume(volume, force=True)
+        except aerr.Corrupt:
+            return jsonify(
+                error="the drive is damaged; the volume was not deleted"
+            ), 500
         store.delete(vid)
+        shortcuts.forget_volume(vid)
         _note("volume.deleted", rec=rec, fsr=fsr)
-        if not store.volumes_of(rec.fs_id):
-            # last volume in the file: retire the filesystem record + file
-            if fsr is not None and fsr.mountpoint:
-                supervisor.unmount_drive(fsr.mountpoint)
-            store.delete_fs(rec.fs_id)
-            for path in (sqlite_path, sqlite_path + "-wal", sqlite_path + "-shm"):
-                try:
-                    os.unlink(path)
-                except FileNotFoundError:
-                    pass
-            _note("drive.deleted", fsr=fsr)
+        return "", 204
+
+    # -- DELETE /filesystems/<id> --------------------------------------------
+    @app.delete("/filesystems/<fid>")
+    def delete_filesystem(fid):
+        """Delete a drive: every volume in it, its record and its file."""
+        fsr = store.get_fs(fid)
+        if fsr is None:
+            return jsonify(error="no such filesystem"), 404
+        for rec in store.volumes_of(fid):
+            rec = _end_use(rec)
+            store.delete(rec.id)
+            shortcuts.forget_volume(rec.id)
+            _note("volume.deleted", rec=rec, fsr=fsr)
+        if fsr.mountpoint:
+            supervisor.unmount_drive(fsr.mountpoint)
+        store.delete_fs(fid)
+        _unlink_drive(fsr.sqlite_path)
+        _note("drive.deleted", fsr=fsr)
         return "", 204
 
     # -- GET /volumes -------------------------------------------------------
@@ -2187,6 +2325,104 @@ def create_app(
         )
         return jsonify(events=rows, next=nxt, kinds=event_labels()), 200
 
+    # -- pinned and recent (manager/shortcuts.py) -------------------------------
+    # A person's own two lists. An item is a volume and a path in it; the
+    # names beside it are looked up when the lists are read, so a rename
+    # shows. An item in an encrypted volume this client is not attached to
+    # is left out: the lists must not say what such a volume holds.
+    def _shortcut_user() -> str:
+        return _principal() or ""
+
+    def _shortcut_item(row: dict) -> dict | None:
+        rec = store.get(row["volume"])
+        if rec is None or (_gated(rec) and not _attached(rec)):
+            return None
+        fsr = store.get_fs(rec.fs_id)
+        return {
+            **row,
+            "name": row["path"].rstrip("/").rsplit("/", 1)[-1] or rec.name,
+            "volume_name": rec.name,
+            "drive": rec.fs_id,
+            "drive_name": fsr.display_name if fsr else None,
+        }
+
+    def _shortcuts_body() -> dict:
+        return {
+            kind: [item for row in rows if (item := _shortcut_item(row)) is not None]
+            for kind, rows in shortcuts.listing(_shortcut_user()).items()
+        }
+
+    def _shortcut_wanted(source) -> tuple[tuple | None, tuple | None]:
+        """The volume and path a request names, as ((record, path), None)
+        or (None, the error). A volume this client may not read is refused
+        as its files would be."""
+        rec = store.get(source.get("volume") or "")
+        if rec is None:
+            return None, (jsonify(error="no such volume"), 404)
+        path = norm_path(source.get("path"))
+        if path is None:
+            return None, (jsonify(error="path is a path in the volume"), 400)
+        if _gated(rec) and not _attached(rec):
+            return None, (
+                jsonify(error="attach required (no session for this client)"),
+                401,
+            )
+        return (rec, path), None
+
+    @app.get("/shortcuts")
+    def list_shortcuts():
+        return jsonify(_shortcuts_body()), 200
+
+    @app.put("/shortcuts/pinned")
+    def pin_shortcut():
+        body = request.get_json(silent=True) or {}
+        wanted, err = _shortcut_wanted(body)
+        if err is not None:
+            return err
+        rec, path = wanted
+        try:
+            shortcuts.pin(_shortcut_user(), rec.id, path, body.get("type") == "dir")
+        except TooManyPins as e:
+            return jsonify(error=str(e)), 409
+        return jsonify(_shortcuts_body()), 200
+
+    @app.delete("/shortcuts/pinned")
+    def unpin_shortcut():
+        path = norm_path(request.args.get("path"))
+        if path is None:
+            return jsonify(error="path is a path in the volume"), 400
+        # no look at the volume: a pin on one that is gone can still go
+        shortcuts.unpin(_shortcut_user(), request.args.get("volume") or "", path)
+        return jsonify(_shortcuts_body()), 200
+
+    @app.post("/shortcuts/recent")
+    def note_recent():
+        body = request.get_json(silent=True) or {}
+        wanted, err = _shortcut_wanted(body)
+        if err is not None:
+            return err
+        rec, path = wanted
+        shortcuts.opened(_shortcut_user(), rec.id, path, body.get("type") == "dir")
+        return jsonify(_shortcuts_body()), 200
+
+    @app.after_request
+    def _shortcuts_follow_files(resp):
+        """A path that was deleted or moved through the files routes takes
+        its pins and recent items with it."""
+        if resp.status_code >= 300:
+            return resp
+        vid = (request.view_args or {}).get("vid")
+        if request.endpoint == "delete_files":
+            path = norm_path(request.args.get("path"))
+            if path is not None:
+                shortcuts.forget_path(vid, path)
+        elif request.endpoint == "transfer_files":
+            body = request.get_json(silent=True) or {}
+            src, dst = norm_path(body.get("src")), norm_path(body.get("dst"))
+            if body.get("op") == "move" and src is not None and dst is not None:
+                shortcuts.moved(vid, src, dst)
+        return resp
+
     # -- host policy -----------------------------------------------------------
     @app.get("/policy")
     def policy():
@@ -2210,6 +2446,31 @@ def create_app(
         missing = _NO_SUPERVISOR if supervisor is None else supervisor.fuse_missing()
         out["host_mount"] = {"allowed": missing is None, "missing": missing}
         return jsonify(out), 200
+
+    @app.get("/health/status")
+    def status():
+        """The drive manager's running state, for a person to read: what
+        runs, since when, and which of its ways in are on. Nothing is set
+        here. Where things are on the host (`data_dir`, `mounts.dir`,
+        `address`) is for an admin once sign-in is on, and null for anyone
+        else. `started` changes when the drive manager is started again."""
+        missing = _NO_SUPERVISOR if supervisor is None else supervisor.fuse_missing()
+        admin = not users.enabled or bool(g.get("user") and g.user.admin)
+        return jsonify(
+            version=app.config["VERSION"],
+            checkout=app.config["CHECKOUT"],
+            started=app.config["STARTED"],
+            mounts={
+                "on": missing is None,
+                "missing": missing,
+                "dir": host_mnt_prefix if missing is None and admin else None,
+            },
+            webdav={"on": app.config["WEBDAV"]},
+            s3={"on": s3_frontend is not None},
+            sign_in={"on": users.enabled},
+            address=app.config["LISTEN"] if admin else None,
+            data_dir=os.path.abspath(aloelite_root) if admin else None,
+        ), 200
 
     @app.get("/health")
     def health():

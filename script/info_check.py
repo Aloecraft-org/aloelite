@@ -52,7 +52,13 @@ def info_of(page, name):
 
 def open_info(page, name):
     """A volume's three-dot menu, then Info; returns the card."""
-    page.get_by_role("button", name=f"More actions for {name}", exact=True).click()
+    menu = page.get_by_role("button", name=f"More actions for {name}", exact=True)
+    if not menu.is_visible():
+        # the page is inside another volume, whose tree is that volume alone:
+        # up to the drive, where its volumes are
+        page.locator("#tree .rail-back:visible").click()
+        menu.wait_for(state="visible", timeout=5000)
+    menu.click()
     page.wait_for_timeout(300)
     page.locator("#rail .dropdown-menu.show").get_by_role("link", name="Info").click()
     card = page.locator("#infoModal")
@@ -81,22 +87,31 @@ def run_desktop(page):
     )
 
     # -- a chunk size, chosen when the volume is created ---------------------
+    # The first volume comes with its drive: "New drive", whose table of
+    # volumes starts with one, and whose chunk size is under "Advanced".
     page.locator("#newMenu").click()
     page.wait_for_timeout(300)
-    page.get_by_role("link", name="New volume").click()
-    dialog = page.locator("#createModal")
+    page.get_by_role("link", name="New drive").click()
+    dialog = page.locator("#driveModal")
     dialog.wait_for(state="visible", timeout=5000)
     page.wait_for_timeout(400)
-    sizes = [t.strip() for t in dialog.locator("#newChunk option").all_inner_texts()]
     check(
-        "New volume offers the sizes inside the host's range, the default marked",
-        sizes == ["4.0 KB", "16.0 KB", "64.0 KB", "256.0 KB", "1.0 MB (default)", "4.0 MB"]
-        and dialog.locator("#newChunk").input_value() == str(1 << 20),
+        "New drive starts with one volume, main",
+        [i.input_value() for i in dialog.locator("#ndVolumes .vt-name").all()] == ["main"],
     )
-    dialog.get_by_placeholder("my-volume").fill("db")
-    dialog.locator("#newChunk").select_option(str(64 << 10))
-    shot(page, "new-volume-chunk-size.png")
-    dialog.get_by_role("button", name="Create & open").click()
+    check("chunk size is out of sight until Advanced", not dialog.locator("#ndChunk").is_visible())
+    dialog.get_by_role("button", name="Advanced").click()
+    sizes = [t.strip() for t in dialog.locator("#ndChunk option").all_inner_texts()]
+    check(
+        "New drive offers the sizes inside the host's range, the default marked",
+        sizes == ["4.0 KB", "16.0 KB", "64.0 KB", "256.0 KB", "1.0 MB (default)", "4.0 MB"]
+        and dialog.locator("#ndChunk").input_value() == str(1 << 20),
+    )
+    dialog.locator("#ndName").fill("db")
+    dialog.locator("#ndVolumes .vt-name").fill("db")
+    dialog.locator("#ndChunk").select_option(str(64 << 10))
+    shot(page, "new-drive-chunk-size.png")
+    dialog.get_by_role("button", name="Create drive").click()
     dialog.wait_for(state="hidden", timeout=8000)
     page.wait_for_timeout(600)
     check("the volume has the chunk size chosen", info_of(page, "db")["chunk_size"] == 64 << 10)

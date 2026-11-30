@@ -29,6 +29,10 @@
 #
 # Field meanings per template:
 #   sql          - the statement
+#   dialects     - optional. backend name -> that backend's own statement,
+#                  for a template it cannot run as written. `sql` stays the
+#                  statement of every backend not named. Same params, same
+#                  result shape (aloelite/backends/ lists the names).
 #   params       - bind name -> meaning (mark optional/nullable)
 #   returns      - row shape, or 'rowcount' / 'none'
 #   consumed_by  - Mount API operations that use it

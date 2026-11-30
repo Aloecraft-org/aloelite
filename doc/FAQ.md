@@ -149,10 +149,10 @@ on one machine is fine; a network share underneath the file is not
 
 ### Can I run a database (like SQLite itself) inside a FUSE-mounted volume?
 
-Yes, in rollback-journal mode — validated with concurrent readers and
-writers. Use `PRAGMA journal_mode=PERSIST` (or `TRUNCATE`) and a
-`busy_timeout`, and set a retention policy on the database file (see
-Troubleshooting). WAL mode needs mmap support and is not there yet.
+Yes, in WAL mode or rollback-journal mode — validated with concurrent
+readers and writers in several processes. Every process must use the
+same mount, and the volume wants a retention policy and a small chunk
+size (see Troubleshooting).
 Ordinary applications work as well — validated backing a mail server
 (docker-mailserver) and a full git workflow on mounted volumes.
 
@@ -173,11 +173,9 @@ policies stay behind on the source; transfers carry current state.
 Yes, two ways. As plain content (`put`/`get`) it behaves like any other
 file — chunked, deduplicated across repeated backups, byte-identical on
 the way out. Opened *live* on a FUSE mount of the outer volume, it also
-works: the engine falls back from WAL to a rollback journal
-automatically. Live nesting trades away reader/writer concurrency on
-the inner file and amplifies writes into outer-volume versions, so set
-a retention policy and prune the outer file if the inner one is busy
-(see Troubleshooting).
+works, in WAL mode like any other aloelite file. Live nesting amplifies
+writes into outer-volume versions, so set a retention policy and prune
+the outer file if the inner one is busy (see Troubleshooting).
 
 ### How big can files and volumes get?
 
@@ -196,10 +194,11 @@ staged chunks. This holds for streaming writes too.
 
 The common paths — sequential and random-access reads/writes,
 directories, rename/move, timestamps, symlinks, and permission bits
-(chmod, executables) — work through FUSE today, including live SQLite
-databases in rollback-journal mode and full git repositories (clone,
-push, gc, hooks). Hard links, shared-writable mmap, and byte-range
-locks across separate mounts are not there yet.
+(chmod, executables), hard links, and shared-writable mmap — work
+through FUSE today, including live SQLite databases in WAL mode and full
+git repositories (clone, push, gc, hooks). File locks and shared
+mappings are not coordinated across separate mounts of one volume, and
+device nodes are refused; `doc/COMPATIBILITY.md` has the full table.
 
 ### Which platforms are supported?
 

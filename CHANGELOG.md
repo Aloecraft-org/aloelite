@@ -10,6 +10,78 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 one era is readable by a build of that era, and an era bump is a
 migration rather than a compatible change.
 
+## Planned
+
+### Drive manager: drives first
+
+Merged after 0.5.0 and not in a release yet. These move into the next
+version's entry when it is opened.
+
+- **A drive is created as a drive.** "New drive" asks for the drive's
+  name and a table of the volumes it starts with, one named `main`
+  unless it is changed; chunk size is under "Advanced". `POST
+  /filesystems` creates the drive and its volumes together, all or
+  none. "New volume" adds to a drive that exists and no longer makes
+  one in the page. `POST /volumes` without `fs_id` still does.
+- **Deleting a drive's last volume leaves the drive**, empty. `DELETE
+  /volumes/<id>` used to remove the drive's file with its last volume.
+  A drive is deleted by "Delete drive" in its menu (`DELETE
+  /filesystems/<id>`), with every volume in it.
+- **The page is in one place: every drive, one drive, or one volume.**
+  The breadcrumb reads Drives, the drive, the volume, then the
+  folders, and the drive and the volume each open a menu of the
+  others beside them. The tree shows what is inside that place: all
+  drives with their volumes, one drive's volumes, or one volume's
+  top-level folders. A drive has an address, `#/d/<id>`.
+- **A folder's folders are a bar above its files**, the same in the
+  list and the grid.
+- **Pinned and Recent** at the top of the rail, each folding: files
+  and folders a person pinned, and files they previewed, opened to
+  edit or saved (`GET /shortcuts` and the routes under it). Each
+  user has their own; entries of an encrypted volume a client has not
+  attached are not sent; they follow a move and a delete made
+  through the files routes.
+- **A fresh install no longer opens on a warning.** What the host
+  said about FUSE at its start (`allow_other permitted`) is a note in
+  the two Mount dialogs. "Mount the drive" opens a dialog that takes
+  the mount's name.
+- **No example values in fields.** The name fields are empty, and a
+  placeholder is drawn lighter than typed text.
+- **A status bar at the foot of the side panel.** One line that is
+  always there (running, the version, whether mounts are on) and,
+  on a click, rows for the version, mounts, WebDAV, S3, sign-in, the
+  address and the data folder (`GET /health/status`). It says "Not
+  reachable" while the drive manager does not answer, and "Restarted"
+  with a Reload button when the page is older than the drive manager
+  serving it. Where things are on the host is shown to an admin only
+  once sign-in is on.
+- **Direct-only mode refuses a FUSE mount** with 503 and says to start
+  with `--mount-dir`. It used to try one under `/mnt`.
+- **FUSE mounts on a host, without root.** `aloelite-web --mount-dir
+  PATH` (`ALOELITE_MNT`) makes mounts under a folder the user running
+  it can write, and shows them at that path. It keeps the loopback
+  bind and `~/.aloelite`, asks for fuse3 and the `[fuse]` extra, and
+  asks for neither CAP_SYS_ADMIN nor a shared `/mnt`. A mount made by
+  anyone but root is theirs alone unless `/etc/fuse.conf` has
+  `user_allow_other`. `--fuse` is the container's layout, as before:
+  on a host it stopped at its start checks.
+
+### A shorter README
+
+Merged after 0.5.0 and not in a release yet.
+
+- **The README is a front page**, 146 lines where it was over 700: what
+  Aloelite is, a picture of the drive manager, which install gives
+  what, a quick start with its output, what you get, the status, and
+  where each document is. It is also the PyPI page.
+- **The reference it carried is in `doc/REFERENCE.md`**, word for
+  word: the Python API, the Mount API, the commands, FUSE, WebDAV,
+  the drive manager and its routes, the security notes, the
+  performance summary and the design background.
+- **The first example ran into an error on a new file.** `aloelite -f
+  notebook.fs put report.pdf /docs/report.pdf` answers `not_found`
+  until `/docs` exists; the quick start makes it first.
+
 ## [0.5.0] - 2026-11-29
 
 `v0.5.0` &middot; schema era `5`
@@ -388,9 +460,9 @@ asset names, and every merge to `main` cuts a dev build.
   WebDAV is turned on for the drive (its menu in the web UI, or `PUT
   /filesystems/<id>/webdav`) or for the volume (its Info card, or
   `PUT /volumes/<id>/webdav`). The setting is kept across restarts.
-- **aloelite has a new logo**, in the new Aloecraft family: the
-  Aloecraft drop on its blue disc, with an open folder carrying a small drop
-  in front of it. It replaces the old logo and favicon in `doc/`, and
+- **aloelite has a new logo**, in the new Aloecraft family: a large
+  open folder on the Aloecraft blue disc and leaf, with the green
+  Aloecraft drop on its front. It replaces the old logo and favicon in `doc/`, and
   the Drive Manager now has a favicon, a home-screen icon, and the
   logo as its sidebar brand. Its page calls itself Aloelite beside the
   logo and on the sign-in pane, where it said "Drive Manager".

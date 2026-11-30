@@ -8,6 +8,13 @@ without exiting. `run_preflight` runs them all, logs each, and exits(1) if any
 *fatal* check fails. Warnings (allow_other unverifiable, stale-mount recovery)
 are logged but never fatal.
 
+Two layouts. In the container (the default) mounts are made under /mnt,
+which the host shares with `:rshared`, and the process needs CAP_SYS_ADMIN.
+On the host itself ($ALOELITE_MNT, `aloelite-web --mount-dir`) mounts are
+made under a folder the drive manager's own user can write: nothing has to
+be shared, and anyone but root mounts through fusermount3, so neither of
+those two is asked for (host_checks).
+
 Two deliberate deviations from the spec's "every check is fatal" table, both
 discussed beforehand:
   * allow_other: if /etc/fuse.conf is missing/unreadable or the directive is
@@ -28,8 +35,15 @@ from dataclasses import dataclass
 from .store import VolumeStore
 
 ALOELITE_ROOT = "/aloelite-root"
+# Where mounts are made in the container. The host sees them somewhere else
+# (api.HOST_MNT_PREFIX), through a shared bind mount.
 MANAGER_MNT = "/mnt"
+# Names the folder mounts are made under when the drive manager runs on the
+# host itself (`aloelite-web --mount-dir`). Set, it is also the path a person
+# is shown: there is no second namespace to translate into.
+MNT_ENV = "ALOELITE_MNT"
 CAP_SYS_ADMIN_BIT = 21
+FUSE_CONF = "/etc/fuse.conf"
 
 
 @dataclass
@@ -40,14 +54,56 @@ class CheckResult:
     detail: str = ""
 
 
+def host_mount_dir() -> str | None:
+    """The folder mounts are made under when the drive manager runs on the
+    host itself, as an absolute path, or None in the container layout."""
+    path = os.environ.get(MNT_ENV, "")
+    return os.path.abspath(os.path.expanduser(path)) if path else None
+
+
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
 # --- individual checks (pure; return CheckResult) --------------------------
-def check_dev_fuse() -> CheckResult:
+def check_dev_fuse(*, host: bool = False) -> CheckResult:
     ok = os.path.exists("/dev/fuse")
+    fix = "load the fuse module" if host else "pass --device /dev/fuse"
     return CheckResult(
         "/dev/fuse present",
         ok,
         True,
-        "" if ok else "/dev/fuse missing — pass --device /dev/fuse",
+        "" if ok else f"/dev/fuse missing — {fix}",
+    )
+
+
+def check_mount_privilege() -> CheckResult:
+    """On the host itself: root mounts with its own CAP_SYS_ADMIN, and anyone
+    else through fusermount3, which is setuid for exactly this."""
+    name = "may mount"
+    if not _is_root():
+        ok = shutil.which("fusermount3") is not None
+        return CheckResult(
+            name, ok, True, "" if ok else "fusermount3 not on PATH — install fuse3"
+        )
+    cap = check_cap_sys_admin()
+    detail = "" if cap.ok else "root has no CAP_SYS_ADMIN"
+    return CheckResult(name, cap.ok, True, detail)
+
+
+def check_mnt_writable(mnt: str) -> CheckResult:
+    """On the host itself: the folder mounts are made under is there (made
+    now if it is not) and this user can make folders in it."""
+    try:
+        os.makedirs(mnt, exist_ok=True)
+    except OSError as e:
+        return CheckResult(f"{mnt} writable", False, True, f"cannot make {mnt}: {e}")
+    ok = os.path.isdir(mnt) and os.access(mnt, os.W_OK | os.X_OK)
+    return CheckResult(
+        f"{mnt} writable",
+        ok,
+        True,
+        "" if ok else f"{mnt} is not a folder this user can write — pass --mount-dir",
     )
 
 
@@ -140,11 +196,21 @@ def check_fusermount3() -> CheckResult:
 
 
 def check_allow_other(
-    *, conf_path: str = "/etc/fuse.conf", strict: bool = False
+    *, conf_path: str = FUSE_CONF, strict: bool = False, host: bool = False
 ) -> CheckResult:
     """Look for an uncommented `user_allow_other` in fuse.conf. Unverifiable
-    (missing/unreadable file or absent directive) is a WARNING unless strict."""
+    (missing/unreadable file or absent directive) is a WARNING unless strict.
+    On the host itself (`host`) root needs no permission, and for anyone else
+    the consequence is that a mount is made without allow_other
+    (allow_other_usable), so only they see it."""
     fatal = strict
+    if host and _is_root():
+        return CheckResult("allow_other permitted", True, fatal)
+    lost = (
+        "only the user running the drive manager sees a mount"
+        if host
+        else "consumer containers may not see the mount"
+    )
     try:
         with open(conf_path, "r", encoding="utf-8") as fh:
             for raw in fh:
@@ -156,16 +222,21 @@ def check_allow_other(
             "allow_other permitted",
             False,
             fatal,
-            f"{conf_path} unreadable; can't confirm user_allow_other "
-            "(consumer containers may not see the mount)",
+            f"{conf_path} unreadable; can't confirm user_allow_other ({lost})",
         )
     return CheckResult(
         "allow_other permitted",
         False,
         fatal,
-        f"user_allow_other not set in {conf_path} "
-        "(consumer containers may not see the mount)",
+        f"user_allow_other not set in {conf_path} ({lost})",
     )
+
+
+def allow_other_usable(*, conf_path: str = FUSE_CONF) -> bool:
+    """On the host itself: whether a mount may ask for allow_other. Anyone
+    but root who asks without the host's permission is refused the whole
+    mount by fusermount3, so such a mount is made for its own user only."""
+    return check_allow_other(conf_path=conf_path, host=True).ok
 
 
 def check_volume_store(store: VolumeStore) -> CheckResult:
@@ -295,10 +366,13 @@ def run_preflight(
     aloelite_root: str = ALOELITE_ROOT,
     mnt: str = MANAGER_MNT,
     strict_allow_other: bool = False,
+    host: bool = False,
     log=print,
 ) -> list[CheckResult]:
     """Run all checks; log each; exit(1) if any fatal check fails.
-    Returns the results so the API can expose them (GET /health)."""
+    Returns the results so the API can expose them (GET /health). `host`
+    says the drive manager runs on the host itself, with `mnt` a folder of
+    its own user's (host_mount_dir)."""
     # Direct-only mode ($ALOELITE_DIRECT_ONLY): the manager serves volumes over
     # the direct (browser) frontend only, so /dev/fuse, CAP_SYS_ADMIN, rshared,
     # and fusermount3 are not requirements — demote those checks to warnings.
@@ -316,6 +390,14 @@ def run_preflight(
                 False,
                 "FUSE checks skipped (ALOELITE_DIRECT_ONLY)",
             )
+        ]
+    elif host:
+        fuse_checks = [
+            check_dev_fuse(host=True),
+            check_mount_privilege(),
+            check_mnt_writable(mnt),
+            check_fusermount3(),
+            check_allow_other(strict=strict_allow_other, host=True),
         ]
     else:
         fuse_checks = [

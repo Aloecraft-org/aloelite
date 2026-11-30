@@ -57,6 +57,11 @@ rules:
     or a field, a bare value for a property, a word or two for a choice. A
     hint is one line at most, and says what the labels cannot. Nothing is
     explained in a sentence that a label already says.
+  no_example_values: >
+    A field is empty or holds a real value that will be used (the first
+    volume of a new drive is "main"). It never shows an example: an example
+    reads as a value. A placeholder is the field's own label and nothing
+    else, drawn lighter than text that was typed.
   naming: >
     The page calls itself by the product's name (meta.shown_as): beside the
     logo, as its header's label and on the sign-in pane. "Drive Manager"
@@ -131,6 +136,22 @@ drive_mount:
   actions:
     mount: Mount the drive
     unmount: Unmount the drive
+  # "Mount the drive" opens this dialog; its Mount button makes the mount.
+  dialog:
+    id: driveMountModal
+    name: Mount name
+    button: Mount
+    what: >
+      The mount's name on the host, which may be left empty for the drive's
+      own, and the notes below.
+  # What the host said about FUSE when the drive manager started (GET
+  # /health: warnings). Shown in the two Mount dialogs, as a label and a
+  # value with the host's own detail as the hint, and under Mounts in the
+  # status bar's rows once a person opens them. Nowhere else, and never as
+  # a colour on the bar's line: a condition that only matters to a mount is
+  # not put on a page that works.
+  notes:
+    "allow_other permitted": [Other users, May not see the mount]
   shows: >
     A mounted drive has its path on the host under its name in the rail, and
     each volume mounted under it has its own path there and the FUSE badge.
@@ -223,13 +244,55 @@ regions:
     name: rail
     where: left; a drawer on a phone
     what: >
-      The "+ New" menu, then each drive with its volumes, then the pages
-      that are not a volume (Events). A drive's actions are in its three-dot
-      menu; so are a volume's.
+      The "+ New" menu and the Pinned and Recent lists, which stay at the
+      top while the rest scrolls; then the tree; then the pages that are
+      not a volume (Events).
   - id: newMenu
     name: New menu
     where: rail
-    what: everything that can be created, uploaded or imported
+    what: >
+      Everything that can be created, uploaded or imported: New drive, New
+      volume, Import a drive, then what goes into the open folder.
+  - id: railStatus
+    name: status bar
+    where: rail, at its foot; it stays while the rest scrolls
+    what: >
+      One line that is always there, and the rows a click opens above it
+      (status, below).
+  - id: railShortcuts
+    name: Pinned and Recent
+    where: rail, under the New menu
+    what: >
+      This person's own two lists (shortcuts, below). Each is a heading
+      that folds, and is absent while it has nothing in it.
+  - id: tree
+    name: tree
+    where: rail
+    what: >
+      What is inside the place the page is in (location, below): every
+      drive with its volumes; or one drive's volumes; or one volume's
+      top-level folders. A drive's actions are in its three-dot menu; so
+      are a volume's. Under a drive's volumes is "+ Add a volume". A drive
+      without volumes says "No volumes".
+  - id: crumbs
+    name: breadcrumb
+    where: main, above the panes and the explorer
+    what: >
+      Where the page is: Drives, the drive, the volume, then each folder.
+      The drive and the volume each open a menu of the others beside them,
+      so one is changed for another without going up.
+  - id: drivesPane
+    name: drives pane
+    where: main, while the page is in no drive
+    what: >
+      Every drive as a tile. With none: "No drives", "New drive" and
+      "Import a drive".
+  - id: volumesPane
+    name: volumes pane
+    where: main, while the page is in a drive and no volume is open
+    what: >
+      The drive's volumes as tiles. With none: "No volumes" and "Add a
+      volume".
   - id: attachPane
     name: PIN pane
     where: main
@@ -240,8 +303,26 @@ regions:
     name: explorer
     where: main
     what: >
-      The open folder: breadcrumb, a toolbar for the selection, a list or a
-      grid, and a details column for a single selected entry.
+      The open folder: a toolbar for the selection, the folder bar, then
+      its files as a list or a grid, and a details column for a single
+      selected entry.
+  - id: expFolders
+    name: folder bar
+    where: explorer, above the files
+    what: >
+      The open folder's folders, one tile each, the same in the list and
+      the grid. The files below are headed "Files". A folder's actions are
+      in its three-dot menu.
+  - id: driveModal
+    name: New drive dialog
+    where: dialog, from "New drive"
+    what: >
+      The drive's name and a table of the volumes it starts with: a name,
+      whether it is encrypted (the column is headed with a padlock whose
+      tooltip is "Encrypted") and a PIN for one that is. The table starts
+      with one volume, "main"; a row is renamed, removed or added. "Create
+      drive" is disabled while the table is empty. Chunk size is under
+      "Advanced".
 
   - id: signInPane
     name: sign-in pane
@@ -288,13 +369,20 @@ regions:
       volume that this browser has not attached shows its retention
       read-only and offers only the PIN change, which the current PIN is
       enough for.
+  - id: createModal
+    name: New volume dialog
+    where: dialog, from "New volume" and "+ Add a volume"
+    what: >
+      A volume for a drive that exists: the drive the page is in, chosen
+      from a list only while there are several. It never creates a drive.
   - id: newChunk
     name: chunk size
     where: New volume dialog
     what: >
       The chunk size of the volume being created, from the sizes the host
       allows. Absent when the host allows one size. It cannot be changed
-      afterwards; the Info card shows it.
+      afterwards; the Info card shows it. The New drive dialog has the same
+      choice (ndChunk) under "Advanced", for all the drive's first volumes.
 
 utility_bar:
   modes:
@@ -312,9 +400,91 @@ utility_bar:
 # person was.
 # ----------------------------------------------------------------------------
 urls:
+  "": every drive
+  "#/d/<drive id>": inside one drive
   "#/v/<volume id>/<path>": the open volume and folder
   "#/users": the Users page (an ordinary user lands on the explorer instead)
   "#/events": the Events page
+
+# ----------------------------------------------------------------------------
+# Location. The page is in exactly one place, and the breadcrumb, the tree
+# and the main area all show that one place.
+# ----------------------------------------------------------------------------
+location:
+  all:
+    tree: every drive, each with its volumes
+    main: drives pane
+  drive:
+    tree: "the drive's volumes, under a way back (Drives)"
+    main: volumes pane
+  volume:
+    tree: "the volume's top-level folders, under a way back (the drive's name)"
+    main: explorer, or the PIN pane
+  rules:
+    - Opening a volume puts the page in it; its drive is then the one the page is in.
+    - A volume that is detached or deleted while open leaves the page in its drive.
+    - A drive that is deleted while the page is in it leaves the page at every drive.
+
+# ----------------------------------------------------------------------------
+# A drive and its volumes: created together, deleted separately.
+# ----------------------------------------------------------------------------
+drives:
+  create: >
+    "New drive" (New menu, drives pane) creates the drive with the volumes
+    in its table, all or none (POST /filesystems). With one volume the page
+    opens it; with several or none it goes into the drive.
+  delete_volume: >
+    Deleting a volume never deletes its drive. The last volume leaves the
+    drive empty, and it is still listed.
+  delete_drive: >
+    "Delete drive" in a drive's three-dot menu, in red, deletes the
+    drive with every volume in it and asks first (DELETE /filesystems/<fid>).
+
+# ----------------------------------------------------------------------------
+# Pinned and Recent (GET /shortcuts). Each person's own; one list for
+# everybody while sign-in is off.
+# ----------------------------------------------------------------------------
+shortcuts:
+  groups: [Pinned, Recent]
+  pinned: >
+    A file or a folder is pinned and unpinned from its three-dot menu and
+    from the details column ("Pin", "Unpin"), and unpinned from the list.
+  recent: >
+    Files this person previewed, opened to edit or saved, newest first. The
+    page reports them; a download is not one, since thumbnails download.
+  opens: >
+    An entry opens its volume at the folder (a folder) or at the folder it
+    is in with the file selected (a file), asking for a PIN where one is due.
+  hidden: >
+    Entries of an encrypted volume this browser has not attached are not
+    sent by the server, so they are not shown.
+  fold: Each heading folds, and the browser remembers which are folded.
+
+# ----------------------------------------------------------------------------
+# The status bar: the drive manager's running state (GET /health/status),
+# asked again every 15 seconds while the tab is in front.
+# ----------------------------------------------------------------------------
+status:
+  # the line, by state: what its dot is and what follows the state
+  line:
+    Running: the version, then "Mounts on" or "Mounts off"
+    Restarted: >
+      The drive manager answering is not the one this page was loaded from
+      (its `started` changed). The commit of a checkout, else the version,
+      and a "Reload" button, which reloads the page.
+    Not reachable: since when, as a time of day
+    Connecting: before the first answer
+  # the rows a click opens, in order; the browser remembers them open
+  rows: [Version, Mounts, WebDAV, S3, Sign-in, Address, Data folder]
+  values: >
+    A switch of the host's is "On" or "Off". Under a value, smaller: a
+    checkout's branch and commit (Version); the folder mounts are made in,
+    or why there are none (Mounts); where it answers (WebDAV); who is signed
+    in (Sign-in); how the address is reached (Address).
+  admins: >
+    Address and Data folder, and the folder under Mounts, are for an admin
+    once sign-in is on: the server does not send them to anyone else, and
+    the rows are then absent.
 
 # ----------------------------------------------------------------------------
 # People. Sign-in is the host's choice (manager/config.py). The page asks
@@ -346,13 +516,14 @@ host_policy:
     hidden, never shown and refused. The server refuses it all the same.
   hides:
     create_drive: >
-      "A new drive" in the New volume dialog and "Create your first
-      volume". "New volume" stays while there is a drive to add a volume to.
+      "New drive" in the New menu and on the drives pane. "New volume"
+      stays while there is a drive to add a volume to.
     import_drive: >
       "Import a drive" in the New menu, and the offer to import an aloelite
       file that was dropped into a folder.
     download_drive: >
-      "Download the drive" in a drive's three-dot menu.
+      "Export drive" in a drive's three-dot menu, which downloads the drive
+      as one file.
     volume_settings: >
       On a volume's Info card, the retention form and the PIN change.
       Retention is still shown, read-only. "Free up space" stays: it
@@ -376,13 +547,13 @@ host_policy:
       The server holds the limit: a write the drive has no room for is
       refused, and the page shows the reason it gives.
     chunk_size: >
-      The New volume dialog offers the usual sizes inside the host's range,
-      with the default marked.
+      The New volume and New drive dialogs offer the usual sizes inside the
+      host's range, with the default marked.
   says_why:
     id: noCreate
     what: >
-      With no drive yet and none to be created by this person, the rail
-      says whether an admin can.
+      With no drive yet and none to be created by this person, the drives
+      pane says whether an admin can.
 
 # ----------------------------------------------------------------------------
 # Events. The page shows what the server recorded; api-spec.yaml (events)
