@@ -2213,3 +2213,85 @@ making an invisible twin looks like an engine bug worth its own look).
 Found: retention_on_delete defaults to 1, not -1 as one might read from
 api-spec.yaml's "-1 every one, 0 nothing"; the spec does not state the
 default, so nothing is wrong, only easy to misread.
+
+## 2026-11-30 Storage backends, step 3: MariaDB in the Python engine
+
+Plan: the owner asked for MariaDB to start while #59 (PostgreSQL) waited
+in dev's merge queue; #59 merged while this was built, so this branch is
+dev plus one commit. Same order as step 2: the schema in MariaDB's
+dialect; the backend; run the existing tests against it and add a
+template override only where a statement fails; its own tests; CI, the
+extra, the reference. The bar is the conformance suite on MariaDB.
+
+Done:
+- `aloelite/sql/schema.mariadb.sql`: the same 10 tables and 16 views.
+  varchar utf8mb4_nopad_bin (byte order, case and trailing spaces
+  count: SQLite's BINARY), bigint, longblob, metadata json. Ids are
+  varchar(64), names varchar(255): a key column needs a length. No
+  partial indexes, so the three "WHERE archived = 0" indexes cover all
+  edges. The clock is written out as
+  CAST(UNIX_TIMESTAMP(SYSDATE(6)) * 1000000000 AS SIGNED); no stored
+  function, which needs a privilege a store's owner often lacks.
+- Triggers: no WHEN and no UPDATE OF, so conditions are in the bodies
+  and "named the column" is "the value changed". A trigger may not
+  write its own table, so node_touch_name and node_touch_owner set NEW
+  in the node's BEFORE UPDATE trigger. Guards SIGNAL SQLSTATE 23000
+  with the reference messages.
+- `aloelite/backends/mariadb.py` (PyMySQL, the new `mariadb` extra;
+  pure Python, nothing to compile on a nano). `:name` to `%(name)s`,
+  and the bare table name `lock` quoted in the same pass (reserved
+  here; the templates stay as they are). Session: PIPES_AS_CONCAT,
+  NO_BACKSLASH_ESCAPES, strict, connection collation
+  utf8mb4_nopad_bin, READ COMMITTED. FOUND_ROWS so rowcount is rows
+  matched. DECIMAL results (sum over bigint) come back as int. Errors
+  1644 (SIGNAL) and 4025 (CHECK) are raised as IntegrityError, which
+  PyMySQL files under OperationalError. One named lock per database
+  (GET_LOCK) per transaction: writers take turns. Era and script hash
+  in `aloelite_meta`; an open of a current store reads it and takes no
+  lock. DDL commits here, so an install is not atomic: every statement
+  is re-runnable and the stamp is written last. MySQL is refused by
+  name; the floor is MariaDB 10.6.
+- `Row` and `row_type` moved to `aloelite/backends/__init__.py`; the
+  PostgreSQL backend uses them from there.
+- 18 templates carry a `mariadb:` override. What forced them: no
+  jsonb()/json() (3); greatest (1); recursive walks whose seed must be
+  CAST to full width or values are cut (resolve_path, the three subtree
+  statements); no MATERIALIZED and WITH after INSERT (the four position
+  walks); no ON CONFLICT (2); no rowid, and the prunes as joined
+  DELETEs (2); create_edge and set_owner (below).
+- Error 1442: a statement may not read a table that one of its triggers
+  writes. create_edge read the node's name while edge_touch_ctime
+  writes the node. On MariaDB create_edge sends '' for "the node's own
+  name" and edge_guard_insert reads it; NULL is still refused (D-5).
+  archive_subtree's walk starts from :root and not from the node row
+  for the same reason.
+- set_owner sets ctime itself: the reference trigger fires because the
+  statement names uid, gid and mode, even when nothing changes.
+- `conftest.py` picks the server by the scheme of ALOELITE_TEST_STORE;
+  on MariaDB each store a test opens is a database of its own.
+- CI job `mariadb` (10.6 and 11.4): `pytest tests` with the variable
+  set. Only 10.11 was run here; 10.6 is first tested by CI.
+- doc/REFERENCE.md: a MariaDB section. doc/HANDOFF-0.4.md said
+  "MariaDB is explicitly dropped"; that line now states the goal as the
+  owner gave it on 2026-11-29.
+
+Results here, MariaDB 10.11.14 over a unix socket: `pytest tests` 479
+passed, 30 skipped; on PostgreSQL 16 473 passed, 36 skipped; the whole
+suite on SQLite 1023 passed, 32 skipped. Export from a file to MariaDB
+and back read the same bytes and metadata.
+
+Measured, one run, 2,040 node store, against a SQLite file: creates
+9.6 s against 1.1 s (each commit is flushed); 200 stats 400 ms against
+8 ms; 8 MiB write 198 ms against 70 ms; read 17 ms against 8 ms. The
+prunes took 10 s each as "(key) IN (SELECT .. UNION ALL ..)" and 39 ms
+and 26 ms as joined DELETEs.
+
+Not done, and why:
+- Drive manager and FUSE on a MariaDB store: as for PostgreSQL.
+- A name longer than 255 characters, or a chunk larger than the
+  server's max_allowed_packet, fails with the driver's error.
+- A changelog bullet: 0.5.0 is released and there is no open entry.
+  The text is in the pull request.
+- Seen, not changed: `aloelite-admin export` does not carry xattrs,
+  file to file included.
+- Rust: step 4. SQL Server: the owner's decision, after this.

@@ -113,8 +113,8 @@ backends multiply the cost of every future change.
 
 Two goals drive the shape, and they are the owner's, not inferred:
 
-1. **Native operation on other backends — Postgres first, SQL Server/Azure a
-   bonus. MariaDB is explicitly dropped.** Not export/import: aloelite should
+1. **Native operation on other backends — Postgres first, then MariaDB; SQL
+   Server/Azure a bonus.** Not export/import: aloelite should
    *run* on Postgres so deployments inherit its replication, PITR, and HA.
 2. **One product, two serializations.** Folding a file into Postgres,
    exporting a single volume back out as a file, failing over to a Postgres
