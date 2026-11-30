@@ -290,12 +290,34 @@ impl Descriptor {
             return Ok(());
         }
         let result = if self.writable {
-            self.commit(db)
+            let committed = self.commit(db);
+            if committed.is_err() {
+                // The commit was undone, and the release of the lock with
+                // it. A commit that failed is an aborted write (a full disk
+                // is the usual reason), and its lock goes the way abort's
+                // does: left standing it would keep the entry write-locked
+                // until its ttl lapsed, and unremovable, since the lock row
+                // refers to it. As the reference's close does.
+                self.release_own_lock(db);
+            }
+            committed
         } else {
             Ok(()) // a reader holds no lock and has nothing to commit
         };
         self.closed = true;
         result
+    }
+
+    /// Drop the lock this descriptor took, for a write being given up.
+    /// Never fails: the failure that led here is the one to report.
+    fn release_own_lock(&self, db: &mut Db) {
+        if let (Some(lock), true) = (&self.lock, self.owns_lock) {
+            let lock = lock.clone();
+            let _ = db.txn(|db| {
+                db.run(RELEASE_LOCK, named_params! { ":lock": lock })?;
+                Ok(())
+            });
+        }
     }
 }
 
