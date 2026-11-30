@@ -1950,3 +1950,15 @@ script/browser_check.py, webdav_check.py and drives_check.py one after the
 other on one manager as CI runs them, then ui_check.py, info_check.py,
 policy_check.py, users_check.py, events_check.py and s3_check.py, each
 against its own host.
+
+After the pull request opened (#61):
+- CI's manager-browser job failed once, on "a list folds" in the new
+  script/drives_check.py: the check read the list in the instant it clicked
+  the heading. The check now waits for what a click changes (51fc0e5).
+- The Benchmarks smoke job failed once on that commit, in the postgres
+  suite on rust-fuse/plain: `pg_ctl stop` got "could not open PID file
+  .../postmaster.pid: Input/output error" (run 46326648787, attempt 1). The
+  one re-run passed. Nothing the bench runs is in this pull request; the
+  fault is the Rust daemon's or the suite's and is not looked into here.
+- dev moved twice (#56 to #58, then #60). Both merges conflicted only in
+  this file, which every run appends to.
