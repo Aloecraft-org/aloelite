@@ -523,7 +523,7 @@
                   :aria-label="'Actions for ' + f.display_name">&#8943;</button>
           <ul class="dropdown-menu dropdown-menu-end" style="font-size:.85rem;">
             <li><a class="dropdown-item" href="#" @click.prevent="addVolume(f)">Add a volume</a></li>
-            <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename the drive</a></li>
+            <li><a class="dropdown-item" href="#" @click.prevent="renameFs(f)">Rename drive</a></li>
             <!-- only where the host can make a mount; one that is there can still be undone -->
             <li x-show="!f.mount && can('host_mount')">
               <a class="dropdown-item" href="#" @click.prevent="mountAsk(f)">Mount the drive</a></li>
@@ -536,14 +536,14 @@
               <a class="dropdown-item" href="#" @click.prevent="setDriveDav(f, false)">Turn off WebDAV</a></li>
             <li x-show="can('download_drive')">
               <a class="dropdown-item" href="#" @click.prevent="downloadFs(f)"
-                 title="Download the drive as one file — take it with you">Download the drive</a></li>
+                 title="The drive as one file">Export drive</a></li>
             <li x-show="maxDrive"><hr class="dropdown-divider"></li>
             <li x-show="maxDrive">
               <span class="dropdown-item-text text-body-secondary"
                     x-text="'Drive limit: ' + fmtBytes(maxDrive)"></span></li>
             <li><hr class="dropdown-divider"></li>
             <li><a class="dropdown-item text-danger" href="#"
-                   @click.prevent="deleteFs(f)">Delete the drive</a></li>
+                   @click.prevent="deleteFs(f)">Delete drive</a></li>
           </ul>
         </div>
       </div>

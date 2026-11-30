@@ -1074,7 +1074,7 @@ function app() {
     },
 
     downloadFs(f) {
-      this.addLog(`Downloading "${f.display_name}"…`);
+      this.addLog(`Exporting "${f.display_name}"…`);
       const a = document.createElement('a');
       a.href = `${this.apiBase}/filesystems/${f.id}/export`;
       a.download = f.display_name;

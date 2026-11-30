@@ -270,13 +270,13 @@ def run_desktop(page):
     )
     shot(page, "drives-empty-drive.png")
 
-    # -- Delete the drive --------------------------------------------------------
+    # -- Delete drive ------------------------------------------------------------
     page.get_by_role("button", name=f"Actions for {DRIVE}", exact=True).click()
-    page.locator("#rail .dropdown-menu.show").get_by_role("link", name="Delete the drive").click()
+    page.locator("#rail .dropdown-menu.show").get_by_role("link", name="Delete drive").click()
     page.locator("#confirmModal").wait_for(state="visible", timeout=5000)
     page.locator("#confirmModal").get_by_role("button", name="Delete", exact=True).click()
     page.locator("#drivesPane").wait_for(state="visible", timeout=8000)
-    check("Delete the drive removes it", drive_of(page) is None)
+    check("Delete drive removes it", drive_of(page) is None)
     check("and the page is back at every drive", crumbs(page) == ["Drives"])
 
 

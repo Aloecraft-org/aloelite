@@ -499,8 +499,8 @@ Open `http://localhost:8080`: **New drive** creates a filesystem file
 with the volumes you list (one, `main`, unless you change it) and opens
 it. Drag files
 in (with upload progress), preview images, PDFs, and text in place,
-rename/move/copy from each row, **Download** the `.sqlite` file from its
-card to take it with you, and **Import** any Aloelite file to pick up
+rename/move/copy from each row, **Export drive** from a drive's menu to
+take its `.sqlite` file with you, and **Import** any Aloelite file to pick up
 where you left off. Encrypted volumes prompt for their PIN when opened.
 
 ### Run (container, with FUSE provisioning)

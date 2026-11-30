@@ -25,7 +25,7 @@ version's entry when it is opened.
   one in the page. `POST /volumes` without `fs_id` still does.
 - **Deleting a drive's last volume leaves the drive**, empty. `DELETE
   /volumes/<id>` used to remove the drive's file with its last volume.
-  A drive is deleted by "Delete the drive" in its menu (`DELETE
+  A drive is deleted by "Delete drive" in its menu (`DELETE
   /filesystems/<id>`), with every volume in it.
 - **The page is in one place: every drive, one drive, or one volume.**
   The breadcrumb reads Drives, the drive, the volume, then the

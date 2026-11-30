@@ -172,8 +172,8 @@ def run_desktop(page):
     page.wait_for_timeout(300)
     check(
         "admin: nobody may download a drive, so the drive's menu has no entry for it",
-        page.get_by_role("link", name="Rename the drive").is_visible()
-        and not page.get_by_role("link", name="Download the drive").is_visible(),
+        page.get_by_role("link", name="Rename drive").is_visible()
+        and not page.get_by_role("link", name="Export drive").is_visible(),
     )
     page.keyboard.press("Escape")
     shot(page, "policy-admin.png")
@@ -334,8 +334,8 @@ def run_phone(page):
     page.wait_for_timeout(300)
     check(
         "phone: the drive's menu has no download",
-        page.get_by_role("link", name="Rename the drive").is_visible()
-        and not page.get_by_role("link", name="Download the drive").is_visible(),
+        page.get_by_role("link", name="Rename drive").is_visible()
+        and not page.get_by_role("link", name="Export drive").is_visible(),
     )
     box = page.locator("#rail .dropdown-menu").get_by_text(DRIVE_LIMIT).bounding_box()
     check(

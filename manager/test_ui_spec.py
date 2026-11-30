@@ -222,7 +222,7 @@ def test_a_new_drive_is_made_with_a_table_of_its_volumes():
 
 def test_a_drive_is_deleted_from_its_menu_and_a_volume_alone_never_takes_it():
     item = re.search(r'@click\.prevent="deleteFs\(f\)">([^<]*)</a>', _TEMPLATE)
-    assert item and item.group(1) == "Delete the drive"
+    assert item and item.group(1) == "Delete drive"
     assert "'DELETE', `/filesystems/${f.id}`" in _SCRIPT
     assert "Its drive stays." in _dialog("delModal")
 

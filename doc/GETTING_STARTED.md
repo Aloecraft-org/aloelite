@@ -274,8 +274,8 @@ chunk encryption is domain-separated per volume.
 
 Open `http://localhost:8080`. **New drive** creates a file with a volume
 inside it and opens the explorer — drag files in, preview
-them, and **Download** the `.sqlite` from its card whenever you want to
-take everything with you. Data lives in `~/.aloelite` by default; run
+them, and **Export drive** from the drive's menu whenever you want to
+take its `.sqlite` file with you. Data lives in `~/.aloelite` by default; run
 `aloelite-web --help` for port, bind, and root options. The server binds
 loopback and has no authentication — front it with a reverse proxy if it
 must be reachable remotely.

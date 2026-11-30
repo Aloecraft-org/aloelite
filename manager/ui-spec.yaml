@@ -429,7 +429,7 @@ drives:
     Deleting a volume never deletes its drive. The last volume leaves the
     drive empty, and it is still listed.
   delete_drive: >
-    "Delete the drive" in a drive's three-dot menu, in red, deletes the
+    "Delete drive" in a drive's three-dot menu, in red, deletes the
     drive with every volume in it and asks first (DELETE /filesystems/<fid>).
 
 # ----------------------------------------------------------------------------
@@ -488,7 +488,8 @@ host_policy:
       "Import a drive" in the New menu, and the offer to import an aloelite
       file that was dropped into a folder.
     download_drive: >
-      "Download the drive" in a drive's three-dot menu.
+      "Export drive" in a drive's three-dot menu, which downloads the drive
+      as one file.
     volume_settings: >
       On a volume's Info card, the retention form and the PIN change.
       Retention is still shown, read-only. "Free up space" stays: it
