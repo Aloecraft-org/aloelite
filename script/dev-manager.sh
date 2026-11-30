@@ -16,8 +16,8 @@
 #   PYTHON  the interpreter that environment is made with (python3)
 #
 # Anything after the script's name goes to the drive manager as it is
-# (--webdav, --config PATH, --mount-dir ~/mounts, ...). With --mount-dir or
-# --fuse among them the FUSE extra is installed too, which builds pyfuse3
+# (--webdav, --config PATH, --fuse, ...). With --fuse or --mount-dir among
+# them the FUSE extra is installed too, which builds pyfuse3
 # and so needs the host's fuse3 headers. The checkout is installed into the
 # environment, which is made if it is not there, whenever the drive manager
 # cannot be imported from it: on the first run, and in an environment that

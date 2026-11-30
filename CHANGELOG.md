@@ -56,15 +56,17 @@ version's entry when it is opened.
   serving it. Where things are on the host is shown to an admin only
   once sign-in is on.
 - **Direct-only mode refuses a FUSE mount** with 503 and says to start
-  with `--mount-dir`. It used to try one under `/mnt`.
-- **FUSE mounts on a host, without root.** `aloelite-web --mount-dir
-  PATH` (`ALOELITE_MNT`) makes mounts under a folder the user running
-  it can write, and shows them at that path. It keeps the loopback
-  bind and `~/.aloelite`, asks for fuse3 and the `[fuse]` extra, and
-  asks for neither CAP_SYS_ADMIN nor a shared `/mnt`. A mount made by
-  anyone but root is theirs alone unless `/etc/fuse.conf` has
-  `user_allow_other`. `--fuse` is the container's layout, as before:
-  on a host it stopped at its start checks.
+  with `--fuse`. It used to try one under `/mnt`.
+- **FUSE mounts on a host, without root.** `aloelite-web --fuse` on a
+  host makes mounts under `mounts` in the data directory, and
+  `--mount-dir PATH` (`ALOELITE_MNT`) under a folder that is named:
+  one the user running it can write, shown at that path. It keeps
+  the loopback bind and `~/.aloelite`, asks for fuse3 and the
+  `[fuse]` extra, and asks for neither CAP_SYS_ADMIN nor a shared
+  `/mnt`. A mount made by anyone but root is theirs alone unless
+  `/etc/fuse.conf` has `user_allow_other`. `--fuse` used to stop at
+  its start checks anywhere but the container; there (a shared `/mnt`
+  and CAP_SYS_ADMIN) it mounts under `/mnt` as before.
 
 ### A shorter README
 

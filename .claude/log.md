@@ -2653,27 +2653,52 @@ warnings`, the crate's tests and the shared-store script on MariaDB
 Not done: TLS; a wire code for `FsError::Store`; `aloelite-fuse` on a
 server store; reconnecting after a lost connection.
 
-## 2026-11-30 keep pull requests into dev current
+## 2026-11-30 --fuse picks its own folder on a host
 
-Plan: #59 went stale with conflicts while #60 to #63 merged into `dev`, and
-nothing noticed. The owner said yes to two fixes: changelog fragments
-(technoproj #28) and bringing every open pull request into `dev` up to
-date whenever `dev` moves. Here, the second: a workflow on push to `dev`.
+The owner, 13:30 UTC, to my open question "whether you want the
+`--mount-dir` name or `--fuse` picking a folder by itself": "sure". Read as
+yes to both: the name stays, and `--fuse` alone works on a host.
 
-Done:
-- `.github/workflows/sync-prs.yml` and `script/sync_prs.py`. For each open
-  pull request into `dev` from this repository: a conflict gets the label
-  `conflicts-with-dev` and one comment; a clean one that is behind gets
-  `dev` merged into its branch (the REST "update branch") and CI/CD
-  dispatched on it, since a push made with the workflow token starts no
-  `pull_request` run; a current one loses a stale label. It never merges
-  a pull request and changes no repository setting.
-- tests/test_sync_prs.py: the decision and the calls each action makes.
-- technoproj #28 brought up to date with technoproj main (its changelog
-  conflicted, the case it fixes) and marked ready; 144 tests pass.
+Plan: one pull request into dev. `aloelite-web --fuse` with no folder named
+keeps the container's layout where it can start (a shared /mnt and
+CAP_SYS_ADMIN) and otherwise takes `mounts` in the data folder, as
+`--mount-dir` would. `python -m manager` is not touched.
 
-Learned: a run whose branch this workflow updated has its next push
-refused until it fetches and merges its own branch.
+Done: `in_container_layout` and `default_host_mount_dir` in
+manager/engine/preflight.py, asked by manager/web.py; the start prints
+where mounts go; direct-only mode's refusal and the status bar now say
+"start with --fuse". Found on the way: a /dev/fuse that is there and
+closed to the user (fusermount3 opens it as that user) passed the start
+checks and failed every mount; the check and `fuse_missing` now say so.
 
-Next: the owner merges technoproj #28 and cuts a technoproj release; then
-a pull request into `dev` moves the pin and turns on `fragments`.
+Checked: pytest manager (558), ruff, the changelog and technoproj checks,
+script/status_check.py; and with real FUSE in this session, `--fuse`
+alone as an ordinary user (mounted under <data>/mounts without
+allow_other, written through, unmounted by stopping) and as root, which
+round two had left unchecked (same, with allow_other). /dev/fuse here is
+0600 root and was opened to 0666 for the ordinary user's run.
+Not checked: `--fuse` inside the container, where the choice rests on
+two checks that are unit-tested with their answers faked.
+
+Later the same day: dev moved under the pull request (#59 and #67), with
+one conflict, here in this log; dev was merged in and both entries kept.
+#67 added a conftest.py at the root, so pytest now leaves a
+`__pycache__/` there, which `.gitignore` (`*/**/__pycache__`) did not
+cover and a session's stop hook reported as untracked. The pattern is
+now `__pycache__`, which holds at every depth.
+The merge queue then dropped the pull request when #76 merged ahead of
+it, with the same conflict in this log; dev was merged in again.
+And a third time when the Rust drive manager merged (#68 to #75). That
+merge had a second, silent conflict: CI's manager-rust job runs
+script/status_check.py against the Rust server, the check asks that the
+Mounts row name the flag that turns mounts on, and this pull request
+changed that flag to --fuse where the Rust server, which does not take
+--fuse yet, names --mount-dir. Run here against the Rust server it
+failed on exactly that. The check now takes the flag from
+ALOELITE_STATUS_MOUNT_FLAG (default --fuse) and the manager-rust step
+sets --mount-dir. Not done: `--fuse` on a plain host in the Rust server,
+which is the Rust port's to add; the setting goes when it has.
+A fourth merge of dev followed #78 (the storage seam in the Rust
+engine), the run log again. The Rust port answered with #79, stacked on
+this branch, which adds `--fuse` on a plain host to the Rust server and
+removes the setting above.
