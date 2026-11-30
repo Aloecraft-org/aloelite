@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::Row;
+use crate::backend::Row;
 use serde::Serialize;
 use serde::ser::SerializeStruct;
 

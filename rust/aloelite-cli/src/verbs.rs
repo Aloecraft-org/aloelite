@@ -488,9 +488,7 @@ fn prune(db: &mut Db, g: &Globals, vacuum: bool) -> Result<i32> {
         r1.nodes_pruned, r1.locks_pruned, r2.versions_pruned, r2.chunks_pruned
     );
     if vacuum {
-        db.connection()
-            .execute_batch("VACUUM")
-            .map_err(|e| Fail::Engine(FsError::Sqlite(e)))?;
+        db.compact().map_err(Fail::Engine)?;
         println!("vacuumed");
     }
     Ok(0)

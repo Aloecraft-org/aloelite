@@ -2295,3 +2295,54 @@ Not done, and why:
 - Seen, not changed: `aloelite-admin export` does not carry xattrs,
   file to file included.
 - Rust: step 4. SQL Server: the owner's decision, after this.
+
+## 2026-11-30 Storage backends, step 4a: the seam in the Rust engine
+
+Plan: #76 (MariaDB) merged, so the Rust side starts, as the owner chose
+on 2026-11-29 ("Python first, Rust follows"). Step 4 in three pull
+requests, as in Python: 4a the seam with SQLite the only backend behind
+it and no behaviour change; 4b PostgreSQL in a native-only crate; 4c
+MariaDB the same way. This run is 4a. The owner has a card open on
+where SQL Server goes; nothing here depends on the answer.
+
+Design, and why:
+- Values cross the seam as rusqlite's own vocabulary: `ToSql` in,
+  `FromSql` out. Every id and record type already implements both, its
+  five storage classes are what these databases store, and rusqlite is
+  in core on every target already. So the ~100 `named_params!` call
+  sites and the ~110 `row.get(..)` sites do not change.
+- `backend::Row` is an enum: a row still inside SQLite (nothing copied,
+  as before) or a row a driver fetched (`FetchedRow`, names matched
+  without case, as SQLite matches them).
+- A template constant is now `Template { name, sql }`. Core holds only
+  the reference text. A server crate finds its `dialects:` override by
+  the name, from its own build script, so no dialect text is compiled
+  into the wasm builds and core stays free of `cfg`.
+- `Db` holds `Box<dyn Backend + Send>`. `Db::open(Connection, ..)` is
+  unchanged for every caller; `Db::with_backend` is how another store
+  arrives.
+
+Done:
+- `aloelite-core/src/backend.rs`: `Backend`, `Template`, `Statement`
+  (a template or written-out SQL), `Row`, `FetchedRow`, `Column`.
+- `aloelite-core/src/sqlite.rs`: `SqliteBackend`, with the capability
+  probe, pragmas, era gate and migrations moved out of db.rs unchanged.
+- db.rs: run/one/all/scalar/txn go through the backend; the watermark
+  statements use named binds (as db.py's do since #57); `Db::compact`,
+  `Db::sqlite`, `Db::backend_name`. `Db::connection()` stays for the
+  tests and panics on a store that is not SQLite.
+- The three raw-connection uses outside core go through the seam: the
+  CLI's `is_encrypted` and `prune --vacuum`, the conformance runner's
+  pool-row count.
+- doc/RUST_PORT.md states where the seam is.
+
+Checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D
+warnings`, `cargo test --workspace`: all pass but
+`a_killed_daemons_mount_does_not_block_a_remount`, which needs
+fusermount3 and fails in this container before the change too. The
+wasm targets are not installed here; CI builds them.
+
+Not done: `FsError` has no variant for a server's error and the wire
+code for one is not decided (`sqlite` is in the API's EXTRA_CODES);
+that comes with 4b, where it is first needed. `delete_volume` still
+recognises a constraint failure by rusqlite's code.

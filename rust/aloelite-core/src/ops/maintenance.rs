@@ -780,7 +780,7 @@ pub(crate) mod tests {
                      PRAGMA user_version = 4;",
                 )
                 .unwrap();
-            crate::db::install_schema(db.connection()).unwrap();
+            crate::sqlite::install_schema(db.connection()).unwrap();
             assert_eq!(commits(&db, &f), [(1, 6, 2), (2, 9, 3)]);
             assert_eq!(commits(&db, &cut), [(1, 4, 1), (2, 0, 0)]);
             assert_eq!(rows(&db, &f, 3), [0i64; 0]);
