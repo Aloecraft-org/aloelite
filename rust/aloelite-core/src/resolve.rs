@@ -59,7 +59,7 @@ pub fn resolve(db: &mut Db, mount_point: &NodeId, path: &str) -> Result<Resolved
         // '' or '/' is the mount point itself; report its type for symmetry.
         let kind = db
             .one(GET_NODE, named_params! { ":node": mount_point }, |r| {
-                Ok(r.get::<_, NodeType>("type")?)
+                r.get::<_, NodeType>("type")
             })?
             .ok_or_else(|| {
                 FsError::not_found(format!("mount point {mount_point} does not exist"))

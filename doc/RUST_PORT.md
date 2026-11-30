@@ -201,9 +201,12 @@ same.
 6. **`aloelite-cli`** — mirrored verb for verb, with the contract written
    down and asserted from both sides on the way (D-7).
 
-Postgres and MariaDB are not in this sequence. When they come, prototype the
-dialect seam in Python first, where the 500-test suite can tell you
-instantly what broke.
+Postgres and MariaDB are not in this sequence. The Python engine runs on
+both (`aloelite/backends/`). Here `aloelite-core/src/backend.rs` is the
+trait, SQLite is the backend in core, and a server backend is a
+native-only crate that implements the trait: `aloelite-postgres` and
+`aloelite-mariadb`, each the twin of its Python backend on the same
+store.
 
 ## Standing
 
@@ -230,14 +233,16 @@ engine and the runner with its tests.
 - `errors.rs` — the closed set as one enum; `code()` is the spec name. Three
   engine-side variants carry no code: `Sqlite`, `Internal`, and `Usage`
   (closed descriptor, negative seek — the reference's `ValueError`).
-- `templates.rs` + `build.rs` — the sixty-four templates as `const &str`,
-  generated from `sql-templates.yaml` at build time. A template name is a
+- `templates.rs` + `build.rs` — the sixty-four templates as `const Template`
+  (name and reference text), generated from `sql-templates.yaml` at build time. A template name is a
   compile error, not a run-time `KeyError`, and the shipped engine carries no
   YAML parser. `schema.sql` is `include_str!`.
-- `db.rs` — the substrate, mirroring `db.py`: capability probe, journal-mode
-  probe with the PERSIST fallback, era gate, era-1→2 migration, derived-object
-  refresh, the mint with its fenced high-water mark flushed per write
-  transaction, `txn`, and the chunk staging/reassembly primitives.
+- `db.rs` — the substrate, mirroring `db.py`: the mint with its fenced
+  high-water mark flushed per write transaction, `txn`, and the chunk
+  staging/reassembly primitives, all through a `Backend`.
+- `backend.rs` + `sqlite.rs` — the storage seam and the SQLite backend behind
+  it: capability probe, journal-mode probe with the PERSIST fallback, era
+  gate, migrations, derived-object refresh.
 - `resolve.rs` — the one-query walk; `.`/`..` are ordinary names.
 - `descriptor.rs` — the streaming descriptor with bounded memory; each call
   takes the `Db` it was opened on (the flat `read(fd, len)` shape).
@@ -338,5 +343,6 @@ preopened host directory; CI builds and drives it there.
 
 **The eight crates are done.** What the port leaves as recorded follow-ups,
 not as missing pieces: the cross-mount POSIX lock upgrade (D-4), the pack
-concealment gap (D-8's finding), the era-1 migration policy (above), and the
-Postgres and MariaDB dialects, which were never in this sequence.
+concealment gap (D-8's finding), and the era-1 migration policy (above).
+The Postgres and MariaDB dialects, which were never in this sequence,
+have a crate each.

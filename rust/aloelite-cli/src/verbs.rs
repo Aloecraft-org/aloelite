@@ -15,6 +15,7 @@ use aloelite_core::{Db, FsError};
 use crate::args::{self, Command, Globals, Outcome, Scope};
 use crate::fail::{Fail, Result, fail};
 use crate::pin::{self, read_pin};
+use crate::store;
 use crate::text::{minute_utc, py_dict};
 use crate::transfer::{self, join};
 use crate::volume::{enc_label, is_encrypted, normalize_ref, resolve_volume_name, select_volume};
@@ -141,12 +142,12 @@ fn execute(g: &Globals, cmd: Option<&Command>) -> Result<i32> {
             return fail(RETENTION_SCOPE);
         }
     }
-    if !bare && !Path::new(file).exists() {
+    if !bare && !store::is_server(file) && !Path::new(file).exists() {
         return fail(format!(
             "{file}: no such file (run 'aloelite -f {file}' to create it)"
         ));
     }
-    let mut db = aloelite_store::file::open(file)?;
+    let mut db = store::open(file)?;
     let result = dispatch(&mut db, g, cmd, file);
     let closed = db.close();
     match (result, closed) {
@@ -522,9 +523,7 @@ fn prune(db: &mut Db, g: &Globals, vacuum: bool) -> Result<i32> {
         r1.nodes_pruned, r1.locks_pruned, r2.versions_pruned, r2.chunks_pruned
     );
     if vacuum {
-        db.connection()
-            .execute_batch("VACUUM")
-            .map_err(|e| Fail::Engine(FsError::Sqlite(e)))?;
+        db.compact().map_err(Fail::Engine)?;
         println!("vacuumed");
     }
     Ok(0)
@@ -729,6 +728,7 @@ fn status(db: &mut Db, g: &Globals, file: &str) -> Result<i32> {
         } else {
             "unencrypted"
         };
+        let file = &store::printable(file);
         println!("{file}: created");
         println!("  volume '{DEFAULT_VOLUME}' created (default, {enc})");
         if pin.is_none() {
@@ -737,8 +737,12 @@ fn status(db: &mut Db, g: &Globals, file: &str) -> Result<i32> {
         println!("try: aloelite -f {file} ls /");
         return Ok(0);
     }
-    let size = std::fs::metadata(file)?.len();
-    println!("{file}: {size} bytes, {} volume(s)", vols.len());
+    if store::is_server(file) {
+        println!("{}: {} volume(s)", store::printable(file), vols.len());
+    } else {
+        let size = std::fs::metadata(file)?.len();
+        println!("{file}: {size} bytes, {} volume(s)", vols.len());
+    }
     for v in &vols {
         println!("  {}", volume_line(db, v));
     }

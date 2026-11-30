@@ -2491,6 +2491,168 @@ Result:
   -> 9.6 MB with TLS.
 - Left: the --fuse container layout is the only setting still refused.
 
+## 2026-11-30 Storage backends, step 4a: the seam in the Rust engine
+
+Plan: #76 (MariaDB) merged, so the Rust side starts, as the owner chose
+on 2026-11-29 ("Python first, Rust follows"). Step 4 in three pull
+requests, as in Python: 4a the seam with SQLite the only backend behind
+it and no behaviour change; 4b PostgreSQL in a native-only crate; 4c
+MariaDB the same way. This run is 4a. The owner has a card open on
+where SQL Server goes; nothing here depends on the answer.
+
+Design, and why:
+- Values cross the seam as rusqlite's own vocabulary: `ToSql` in,
+  `FromSql` out. Every id and record type already implements both, its
+  five storage classes are what these databases store, and rusqlite is
+  in core on every target already. So the ~100 `named_params!` call
+  sites and the ~110 `row.get(..)` sites do not change.
+- `backend::Row` is an enum: a row still inside SQLite (nothing copied,
+  as before) or a row a driver fetched (`FetchedRow`, names matched
+  without case, as SQLite matches them).
+- A template constant is now `Template { name, sql }`. Core holds only
+  the reference text. A server crate finds its `dialects:` override by
+  the name, from its own build script, so no dialect text is compiled
+  into the wasm builds and core stays free of `cfg`.
+- `Db` holds `Box<dyn Backend + Send>`. `Db::open(Connection, ..)` is
+  unchanged for every caller; `Db::with_backend` is how another store
+  arrives.
+
+Done:
+- `aloelite-core/src/backend.rs`: `Backend`, `Template`, `Statement`
+  (a template or written-out SQL), `Row`, `FetchedRow`, `Column`.
+- `aloelite-core/src/sqlite.rs`: `SqliteBackend`, with the capability
+  probe, pragmas, era gate and migrations moved out of db.rs unchanged.
+- db.rs: run/one/all/scalar/txn go through the backend; the watermark
+  statements use named binds (as db.py's do since #57); `Db::compact`,
+  `Db::sqlite`, `Db::backend_name`. `Db::connection()` stays for the
+  tests and panics on a store that is not SQLite.
+- The three raw-connection uses outside core go through the seam: the
+  CLI's `is_encrypted` and `prune --vacuum`, the conformance runner's
+  pool-row count.
+- doc/RUST_PORT.md states where the seam is.
+
+Checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D
+warnings`, `cargo test --workspace`: all pass but
+`a_killed_daemons_mount_does_not_block_a_remount`, which needs
+fusermount3 and fails in this container before the change too. The
+wasm targets are not installed here; CI builds them.
+
+Not done: `FsError` has no variant for a server's error and the wire
+code for one is not decided (`sqlite` is in the API's EXTRA_CODES);
+that comes with 4b, where it is first needed. `delete_volume` still
+recognises a constraint failure by rusqlite's code.
+
+## 2026-11-30 Storage backends, step 4b: PostgreSQL in the Rust engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"), not from the roadmap.
+
+Plan:
+1. A crate, `rust/aloelite-postgres`, that implements `Backend` on the
+   sync `postgres` driver and keeps the store `backends/postgres.py`
+   keeps: same tables, same stamp in `aloelite_meta`, same advisory lock.
+2. Hold it to the conformance scenarios on a real server.
+3. `aloelite -f postgresql://...` in the Rust CLI.
+4. CI: the crate's tests on PostgreSQL 14 and 17, and one store used by
+   both engines in turn.
+
+Design decisions:
+- Binds are declared from the value's storage class (`prepare_typed`:
+  bigint, float8, text, bytea). A NULL is written into the statement as
+  the literal, because a NULL parameter has no type and `$1 IS NULL`
+  cannot then be planned. Statements are prepared once per (text, shape).
+- Results are read into SQLite's five classes by one `FromSql` that
+  accepts any column type: a boolean is 0 or 1, jsonb is its text, a
+  numeric (sum over bigint) is decoded from the wire form into an
+  integer.
+- The overrides come from `dialects.postgres` in sql-templates.yaml by
+  the crate's own build script, looked up by template name. Core holds
+  none of it.
+- `FsError::Store { backend, message, constraint }` is the error of a
+  store that is not SQLite, and `FsError::is_constraint()` is how
+  `delete_volume` now recognises a refused delete on either.
+- The CLI has one module that tells a file from a URL
+  (`aloelite-cli/src/store.rs`); the server arm is compiled out on wasm.
+
+Done:
+- `rust/aloelite-postgres`: `open`, `open_with`, `PostgresBackend`,
+  `binds::rewrite`, the era gate and schema install.
+- Tests: bind rewriting and numeric decoding (no server); all 108
+  conformance scenarios and four open-time tests (era gate, stamp,
+  constraint flag) on a server named by `ALOELITE_TEST_STORE`.
+  `harness::open_stores_with` lets a backend crate run the scenarios on
+  its own store.
+- Rust CLI: every verb takes a `postgresql://` reference; a password in
+  the URL is masked wherever the reference is printed.
+- Python CLI: bare `aloelite -f postgresql://...` on an existing store
+  no longer fails on `os.path.getsize`, and masks the password too.
+- `script/test-shared-store.sh` and CI job `rust-postgres` (14, 17).
+- doc/REFERENCE.md, doc/RUST_PORT.md, rust/README.md.
+
+Checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D
+warnings`, `cargo test --workspace` (the one FUSE test that needs
+fusermount3 fails here, as before), the crate's tests and the shared
+store script on PostgreSQL 16, `ruff`, `pytest tests -k cli` on SQLite
+and PostgreSQL. The wasm targets are not installed here; CI builds them.
+
+Not done:
+- TLS. The crate links no TLS library, so a server that requires it
+  refuses the connection.
+- A wire code for `FsError::Store` in aloelite-api; it reports as
+  `internal` there. No frontend that uses the API opens a server store.
+- `aloelite-fuse` on a server store. It opens files only.
+- The native `aloelite` binary now links the driver; its size was not
+  measured.
+- MariaDB for Rust (4c).
+
+## 2026-11-30 Storage backends, step 4c: MariaDB in the Rust engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"), not from the roadmap. Built on step 4b's branch state while its
+pull request waited; this session pushes one branch.
+
+Plan:
+1. A crate, `rust/aloelite-mariadb`, that implements `Backend` on the
+   sync `mysql` driver and keeps the store `backends/mariadb.py` keeps.
+2. Hold it to the conformance scenarios on a real server.
+3. `aloelite -f mariadb://...` in the Rust CLI.
+4. CI: the crate's tests on MariaDB 10.6 and 11.4, and one store used by
+   both engines in turn.
+
+Design decisions:
+- Every statement is prepared (the binary protocol), so integers come
+  back as integers and a column's type says what its bytes are: a
+  DECIMAL (sum over bigint) is read as an integer, a column in the
+  binary character set is a blob, anything else is text.
+- `:name` becomes `?`; the name bound to each `?` is kept with the
+  rewritten text and looked up on every call, so two callers of one
+  statement may give its values in any order. The Postgres crate's
+  prepared-statement key gained the names for the same reason.
+- The reference is parsed here (`reference.rs`), not by the driver: the
+  scheme and the `unix_socket` key are the Python backend's. `ssl_ca` is
+  refused, because no TLS library is linked.
+- The schema script is split on its DELIMITER lines as the Python
+  backend splits it (`schema.rs`); the stamp is the same hash.
+
+Done:
+- `rust/aloelite-mariadb`: `open`, `open_with`, `options`,
+  `MariadbBackend`, `binds::rewrite`, `reference::parse`,
+  `schema::statements`.
+- Tests: bind rewriting, reference parsing, script splitting and the
+  version string (no server); all 108 conformance scenarios and six
+  open-time tests (era gate, stamp, constraint flag, matched-row count,
+  the write lock) on a server named by `ALOELITE_TEST_STORE`.
+- Rust CLI: every verb takes a `mariadb://` reference.
+- CI job `rust-mariadb` (10.6, 11.4), with the shared-store script.
+- doc/REFERENCE.md, doc/RUST_PORT.md, rust/README.md.
+
+Checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D
+warnings`, the crate's tests and the shared-store script on MariaDB
+10.11. Only 10.11 was run here; CI runs the floor.
+
+Not done: TLS; a wire code for `FsError::Store`; `aloelite-fuse` on a
+server store; reconnecting after a lost connection.
+
 ## 2026-11-30 --fuse picks its own folder on a host
 
 The owner, 13:30 UTC, to my open question "whether you want the
