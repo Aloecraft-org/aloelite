@@ -15,6 +15,7 @@
 //!   store     volumes.json, the volume registry
 //!   state     drive-manager.db: the history and Pinned and Recent
 //!   registry  held engine sessions, one connection per attached client
+//!   users     sign-in: the config's admin, users, sessions, password hashes
 //!   mounts    FUSE mounts on the host, one aloelite-fuse child each
 //!   host_mounts   a drive's directory and its volumes' mounts in it
 //!   app       what every route shares
@@ -38,6 +39,7 @@ mod routes;
 mod service;
 mod state;
 mod store;
+mod users;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,7 +51,8 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_ROOT: &str = ".aloelite";
 pub const USAGE: &str = "\
 usage: aloelite-web [-h] [-v] [-p PORT] [--host HOST] [--root ROOT] [--config PATH]
-                    [--auth {cookie,off}] [--mount-dir PATH]
+                    [--auth {cookie,off}] [--mount-dir PATH] [--insecure]
+                    [--hash-password]
 
 Aloelite web manager: browse, upload, and download files in aloelite
 filesystems from a browser.
@@ -66,6 +69,10 @@ options:
                     the data directory, if it exists)
   --auth {cookie,off}
                     client auth for encrypted volume content (default cookie)
+  --insecure        permit sign-in on a non-loopback address without TLS. Only
+                    for when something in front of this terminates TLS
+  --hash-password   read a password (twice from a terminal, or one line of
+                    stdin), print its hash for admin.password_hash, and exit
   --mount-dir PATH  mount drives on this host under PATH, made if it is not
                     there; needs fuse3 and aloelite-fuse beside this program,
                     and no root. A drive is mounted at PATH/<name>
@@ -74,8 +81,8 @@ Environment variables ALOELITE_API_PORT, ALOELITE_API_HOST, ALOELITE_ROOT,
 ALOELITE_CONFIG, ALOELITE_AUTH and ALOELITE_MNT are honored when the
 corresponding flag is absent.
 
-Not in this build yet: the container's mounts (--fuse), sign-in, WebDAV
-(--webdav), S3 and TLS. Each one is refused at start rather than ignored.
+Not in this build yet: the container's mounts (--fuse), WebDAV (--webdav),
+S3 and TLS. Each one is refused at start rather than ignored.
 ";
 
 /// (flag, its environment variable).
@@ -96,7 +103,6 @@ pub const NOT_YET: &[(&str, &str)] = &[
     ("--tls-cert", "TLS"),
     ("--tls-key", "TLS"),
     ("--tls-self-signed", "TLS"),
-    ("--hash-password", "sign-in"),
 ];
 pub const NOT_YET_ENV: &[(&str, &str)] = &[
     ("ALOELITE_WEBDAV", "WebDAV"),
@@ -120,6 +126,7 @@ fn main() {
 fn run() -> Result<(), String> {
     let mut given: std::collections::HashMap<&str, String> = Default::default();
     let mut args = std::env::args().skip(1);
+    let mut insecure = std::env::var("ALOELITE_INSECURE").is_ok_and(|v| !v.is_empty() && v != "0");
     while let Some(a) = args.next() {
         let (flag, inline) = match a.split_once('=') {
             Some((f, v)) if f.starts_with("--") => (f.to_owned(), Some(v.to_owned())),
@@ -130,6 +137,10 @@ fn run() -> Result<(), String> {
             other => other.to_owned(),
         };
         match flag.as_str() {
+            "--hash-password" => return hash_password(),
+            "--insecure" => {
+                insecure = true;
+            }
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Ok(());
@@ -200,18 +211,26 @@ fn run() -> Result<(), String> {
     }
     let env = |k: &str| std::env::var(k).ok();
     let cfg = config::load(path.as_deref(), &env).map_err(|e| e.to_string())?;
-    let admin = cfg
-        .admin(|_| String::new())
-        .map_err(|e| e.to_string())?
-        .is_some();
-    if admin {
-        return Err(
-            "admin.username: sign-in is not in this build of aloelite-web yet; the Python \
-             drive manager (pip install aloelite) serves it"
-                .into(),
-        );
+    let admin = cfg.admin(users::hash_password).map_err(|e| e.to_string())?;
+    if let Some((name, _)) = &admin {
+        users::normalise_username(name).map_err(|e| format!("admin.username: {e}"))?;
     }
-    config::check(&cfg, admin).map_err(|e| e.to_string())?;
+    config::check(&cfg, admin.is_some()).map_err(|e| e.to_string())?;
+    if admin.is_some() && !service::LOOPBACK.contains(&host.as_str()) && !insecure {
+        return Err(format!(
+            "refusing to serve sign-in on {host} without TLS.\n  Passwords and session \
+             cookies would cross the network in cleartext.\n  Fix by one of:\n    --host \
+             127.0.0.1           (keep it on loopback)\n    --insecure                 \
+             (you terminate TLS in front of this)"
+        ));
+    }
+    let users = users::Users::new(admin.clone(), cfg.int("session.days"), {
+        let (attempts, seconds) = (
+            cfg.int("signin.lockout_attempts"),
+            cfg.int("signin.lockout_seconds"),
+        );
+        Box::new(move || (attempts, seconds))
+    });
 
     let store = store::Store::open(&root.join("volumes.json")).map_err(|e| e.to_string())?;
     let state = state::State::open(
@@ -257,6 +276,7 @@ fn run() -> Result<(), String> {
         cookie_auth: auth == "cookie",
         webdav: false,
         preflight,
+        users,
         mounts,
     });
     for mounted in host_mounts::auto_mount_all(&app) {
@@ -280,13 +300,16 @@ fn run() -> Result<(), String> {
     if !source.is_empty() {
         println!("  config: {source}");
     }
-    println!("  sign-in: off (configure an admin to turn it on)");
+    match &admin {
+        Some((name, _)) => println!("  sign-in: on (admin: {name})"),
+        None => println!("  sign-in: off (configure an admin to turn it on)"),
+    }
     match (&app.mounts.dir, app.mounts.missing()) {
         (Some(dir), None) => println!("  mounts: {}", dir.display()),
         (Some(_), Some(why)) => println!("  mounts: off ({why})"),
         (None, _) => println!("  mode: direct only (browser access)"),
     }
-    if !service::LOOPBACK.contains(&host.as_str()) {
+    if admin.is_none() && !service::LOOPBACK.contains(&host.as_str()) {
         eprintln!(
             "warning: binding {host}: the manager API has no authentication — anyone who can \
              reach this address can read and write every volume"
@@ -367,6 +390,69 @@ fn end_host_mounts(store: &store::Store, mounts: &mounts::Supervisor) -> usize {
         }
     }
     ended
+}
+
+/// `--hash-password`: a password from the terminal (asked twice) or from
+/// one line of stdin, printed as the hash admin.password_hash takes.
+fn hash_password() -> Result<(), String> {
+    use std::io::{BufRead, IsTerminal};
+    let stdin = std::io::stdin();
+    let secret = if stdin.is_terminal() {
+        let first = ask_quietly("Password: ")?;
+        if first != ask_quietly("Again: ")? {
+            return Err("the two entries differ".into());
+        }
+        first
+    } else {
+        let mut line = String::new();
+        stdin
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        line.trim_end_matches(['\r', '\n']).to_owned()
+    };
+    if secret.chars().count() < users::PASSWORD_MIN {
+        return Err(format!(
+            "a password is at least {} characters",
+            users::PASSWORD_MIN
+        ));
+    }
+    println!("{}", users::hash_password(&secret));
+    Ok(())
+}
+
+/// One line from the terminal with echo off.
+fn ask_quietly(prompt: &str) -> Result<String, String> {
+    use std::io::{BufRead, Write};
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    #[cfg(unix)]
+    let saved = {
+        // SAFETY: tcgetattr/tcsetattr on stdin with a zeroed termios we own
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut t) == 0 {
+                let saved = t;
+                t.c_lflag &= !libc::ECHO;
+                libc::tcsetattr(0, libc::TCSANOW, &t);
+                Some(saved)
+            } else {
+                None
+            }
+        }
+    };
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line);
+    #[cfg(unix)]
+    if let Some(saved) = saved {
+        // SAFETY: restoring the settings read above
+        unsafe {
+            libc::tcsetattr(0, libc::TCSANOW, &saved);
+        }
+    }
+    eprintln!();
+    read.map_err(|e| e.to_string())?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 fn preflight(

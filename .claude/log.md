@@ -2398,3 +2398,32 @@ Run continued 14:24 UTC on the coordinator's word ("continue with slice
 - Not ported in this slice: --fuse (the container layout, mounts under
   /mnt seen by the host at HOST_MNT_PREFIX) and allow_other; a host mount
   is for the server's own user.
+
+Slice 4 (branch claude/project-thread-1cwqmz-4, stacked on -3):
+- conformance/manager/test_users.py, 11 tests: off without an admin; the
+  gate (401 "sign in required" outside /, /admin, /static, /health,
+  /session); sign in/out and the aloe_u cookie; the header for changes;
+  the history's user; admins manage users (refusals, self-role 409,
+  self-remove 409, removal ends sessions); own password change (current
+  password, other sessions end, this one renewed; config admin 409);
+  lockout with Retry-After; a hash made by hashlib signs in;
+  --hash-password output checks with hashlib; sign-in off loopback
+  refused without TLS. Plus test_policy: a small upload refused at its
+  commit leaves nothing listed.
+- rust/aloelite-web/src/users.rs (scrypt 0.12, same tables and hash
+  format), the gate as axum middleware in routes.rs (the user rides in
+  request extensions into Req), /session and /users in service.rs,
+  --hash-password (echo-off prompt on a terminal), --insecure.
+  scrypt/salsa20/pbkdf2/sha2 at opt-level 3 in dev builds (a sign-in
+  took seconds unoptimised).
+- Found by policy_check.py on Rust: aloelite-core's Descriptor::close
+  did not release its own lock when the commit failed (a full drive),
+  so the empty entry could not be purged (FOREIGN KEY on the lock row)
+  and stayed listed. The Python engine releases it (descriptor.py
+  _release_own_lock). Fixed in the engine, with
+  aloelite-store/tests/storage_full.rs mirroring
+  tests/test_storage_full.py; it fails without the fix (LockHeld).
+- 121/121 on both servers; cargo test --workspace all green this time
+  (the killed-daemon FUSE test passed too); events_check, policy_check
+  on Rust pass and join the manager-rust job. users_check needs WebDAV.
+- Not ported: WebDAV's own failure count (BASIC) waits for slice 5.

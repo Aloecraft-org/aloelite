@@ -4,6 +4,7 @@
 //!
 //! Entry points:
 //!   router(app)   the whole server as one axum Router
+//!   open_path     what answers without a signed-in user (the gate)
 //!
 //! Fan-out: the table below. A route is one line here and one function in
 //! the module that owns its part of the API:
@@ -16,7 +17,7 @@
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Query};
 use axum::http::request::Parts;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 
 use crate::app::{Req, Shared};
 use crate::{drives, files, service};
@@ -44,6 +45,11 @@ pub fn router(app: Shared) -> Router {
             put(service::pin).delete(service::unpin),
         )
         .route("/shortcuts/recent", post(service::recent))
+        .route("/users", get(service::list_users).post(service::add_user))
+        .route(
+            "/users/{name}",
+            patch(service::change_user).delete(service::remove_user),
+        )
         // drives
         .route(
             "/filesystems",
@@ -93,7 +99,61 @@ pub fn router(app: Shared) -> Router {
         .route("/volumes/{vid}/files/mkdir", post(files::mkdir))
         .route("/volumes/{vid}/files/transfer", post(files::transfer))
         .layer(DefaultBodyLimit::disable())
+        .layer(axum::middleware::from_fn_with_state(app.clone(), gate))
         .with_state(app)
+}
+
+// depth: the gate every request passes
+
+/// What answers without a signed-in user: the page and its assets, health,
+/// and signing in and out.
+pub fn open_path(path: &str) -> bool {
+    matches!(path, "/" | "/admin" | "/health" | "/session") || path.starts_with("/static/")
+}
+
+/// With sign-in on: who is asking (put where `Req` finds it), a 401 for
+/// nobody outside the open paths, and a 403 for a change that does not
+/// carry a header a cross-site form cannot set.
+async fn gate(
+    axum::extract::State(app): axum::extract::State<Shared>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if !app.users.enabled() {
+        return next.run(request).await;
+    }
+    let token = cookie(request.headers(), crate::users::COOKIE);
+    let user = app.users.user_for(&app.state, token.as_deref());
+    if let Some(u) = &user {
+        request.extensions_mut().insert(u.clone());
+    }
+    if open_path(request.uri().path()) {
+        return next.run(request).await;
+    }
+    if user.is_none() {
+        return crate::app::error(401, "sign in required");
+    }
+    let safe = matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
+    let headers = request.headers();
+    let custom = headers.get("x-aloelite").is_some_and(|v| v == "1")
+        || headers
+            .get("x-aloelite-token")
+            .is_some_and(|v| !v.is_empty());
+    if !safe && !custom {
+        return crate::app::error(403, "missing X-Aloelite header");
+    }
+    next.run(request).await
+}
+
+fn cookie(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .flat_map(|raw| raw.to_str().unwrap_or("").split(';'))
+        .find_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            (k.trim() == name).then(|| v.trim().trim_matches('"').to_owned())
+        })
 }
 
 // depth: the request extractor every route takes
@@ -111,6 +171,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Req {
             method: parts.method.clone(),
             headers: parts.headers.clone(),
             query,
+            user: parts.extensions.get::<crate::users::User>().cloned(),
         })
     }
 }

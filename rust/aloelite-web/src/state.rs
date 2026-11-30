@@ -241,7 +241,7 @@ impl State {
         })
     }
 
-    fn con(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn con(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.con.lock().unwrap_or_else(|p| p.into_inner())
     }
 
