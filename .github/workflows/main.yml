@@ -331,8 +331,7 @@ jobs:
 
     - name: The status bar, through a restart
       run: |
-        ALOELITE_WEB="$PWD/rust/target/debug/aloelite web" ALOELITE_STATUS_SWITCH= \
-          python script/status_check.py
+        ALOELITE_WEB="$PWD/rust/target/debug/aloelite web" python script/status_check.py
 
     # Each on a manager of its own, on another port: ui_check.py wants an
     # empty data root, info_check.py a host policy.
@@ -356,6 +355,13 @@ jobs:
           ALOELITE_ROOT="$RUNNER_TEMP/eventsroot" ALOELITE_API_PORT=8443 rust/target/debug/aloelite web &
         for i in $(seq 1 30); do curl -sf http://127.0.0.1:8443/health >/dev/null && break || sleep 1; done
         ALOELITE_BASE=http://127.0.0.1:8443 python script/events_check.py
+
+    - name: Users and WebDAV's sign-in (users_check.py)
+      run: |
+        ALOELITE_ADMIN_USER=root ALOELITE_ADMIN_PASSWORD='correct horse battery' ALOELITE_WEBDAV=1 \
+          ALOELITE_ROOT="$RUNNER_TEMP/usersroot" ALOELITE_API_PORT=8445 rust/target/debug/aloelite web &
+        for i in $(seq 1 30); do curl -sf http://127.0.0.1:8445/health >/dev/null && break || sleep 1; done
+        ALOELITE_BASE=http://127.0.0.1:8445 python script/users_check.py
 
     - name: A host's policy, signed in (policy_check.py)
       run: |

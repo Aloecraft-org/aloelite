@@ -29,6 +29,8 @@
 
 mod app;
 mod config;
+mod dav;
+mod davlock;
 mod drives;
 mod files;
 mod host_mounts;
@@ -81,8 +83,8 @@ Environment variables ALOELITE_API_PORT, ALOELITE_API_HOST, ALOELITE_ROOT,
 ALOELITE_CONFIG, ALOELITE_AUTH and ALOELITE_MNT are honored when the
 corresponding flag is absent.
 
-Not in this build yet: the container's mounts (--fuse), WebDAV (--webdav),
-S3 and TLS. Each one is refused at start rather than ignored.
+Not in this build yet: the container's mounts (--fuse), S3 and TLS. Each
+one is refused at start rather than ignored.
 ";
 
 /// (flag, its environment variable).
@@ -99,13 +101,11 @@ pub const FLAGS: &[(&str, &str)] = &[
 /// asking for one says.
 pub const NOT_YET: &[(&str, &str)] = &[
     ("--fuse", "the container's mounts"),
-    ("--webdav", "WebDAV"),
     ("--tls-cert", "TLS"),
     ("--tls-key", "TLS"),
     ("--tls-self-signed", "TLS"),
 ];
 pub const NOT_YET_ENV: &[(&str, &str)] = &[
-    ("ALOELITE_WEBDAV", "WebDAV"),
     ("ALOELITE_S3", "S3"),
     ("ALOELITE_TLS_CERT", "TLS"),
     ("ALOELITE_TLS_SELF_SIGNED", "TLS"),
@@ -127,6 +127,7 @@ fn run() -> Result<(), String> {
     let mut given: std::collections::HashMap<&str, String> = Default::default();
     let mut args = std::env::args().skip(1);
     let mut insecure = std::env::var("ALOELITE_INSECURE").is_ok_and(|v| !v.is_empty() && v != "0");
+    let mut webdav = std::env::var("ALOELITE_WEBDAV").is_ok_and(|v| !v.is_empty() && v != "0");
     while let Some(a) = args.next() {
         let (flag, inline) = match a.split_once('=') {
             Some((f, v)) if f.starts_with("--") => (f.to_owned(), Some(v.to_owned())),
@@ -140,6 +141,9 @@ fn run() -> Result<(), String> {
             "--hash-password" => return hash_password(),
             "--insecure" => {
                 insecure = true;
+            }
+            "--webdav" => {
+                webdav = true;
             }
             "-h" | "--help" => {
                 print!("{USAGE}");
@@ -216,6 +220,15 @@ fn run() -> Result<(), String> {
         users::normalise_username(name).map_err(|e| format!("admin.username: {e}"))?;
     }
     config::check(&cfg, admin.is_some()).map_err(|e| e.to_string())?;
+    if webdav && !service::LOOPBACK.contains(&host.as_str()) && !insecure {
+        return Err(format!(
+            "refusing to serve WebDAV on {host} without TLS.\n  WebDAV authenticates with \
+             HTTP Basic and the password is the volume PIN, so this would put the PIN on the \
+             wire in cleartext on every request.\n  Fix by one of:\n    --host 127.0.0.1           \
+             (keep it on loopback)\n    --insecure                 (you terminate TLS in \
+             front of this)"
+        ));
+    }
     if admin.is_some() && !service::LOOPBACK.contains(&host.as_str()) && !insecure {
         return Err(format!(
             "refusing to serve sign-in on {host} without TLS.\n  Passwords and session \
@@ -274,7 +287,8 @@ fn run() -> Result<(), String> {
             tls: None,
         }),
         cookie_auth: auth == "cookie",
-        webdav: false,
+        webdav,
+        dav: dav::Dav::new(),
         preflight,
         users,
         mounts,

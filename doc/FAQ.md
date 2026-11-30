@@ -208,7 +208,7 @@ mode targets Linux containers (Docker/Podman).
 
 The Rust build (`rust/`) adds a native `aloelite`, `aloelite-fuse` and
 `aloelite-web` for Linux and macOS — `aloelite-fuse` is Linux-only, as the
-Python one is; `aloelite-web` has no WebDAV, S3 or TLS yet — and
+Python one is; `aloelite-web` has no S3 or TLS yet — and
 a browser build that runs the engine over OPFS in a Dedicated Worker.
 
 ### There are two implementations. Which do I use?

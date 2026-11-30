@@ -101,8 +101,8 @@ manager's server rewritten in Rust as `aloelite-web`, beside
   encrypted volumes with their PIN sessions, files, export and
   import**, over the same data folder, and passes the HTTP suite and
   the page's browser checks. `aloelite web` in the Rust build runs
-  it. WebDAV, S3 and TLS are refused at start until they are ported;
-  the Python drive manager serves them.
+  it. S3 and TLS are refused at start until they are ported; the
+  Python drive manager serves them.
 - **`aloelite-web` mounts drives on the host** with `--mount-dir`,
   through the `aloelite-fuse` installed beside it: a drive is one
   directory with a volume in each subdirectory, an encrypted volume
@@ -114,6 +114,11 @@ manager's server rewritten in Rust as `aloelite-web`, beside
   manager, so a host keeps its users when it switches servers.
   `aloelite-web --hash-password` prints a hash for
   `admin.password_hash`.
+- **`aloelite-web` serves WebDAV** with `--webdav`: the same
+  `/dav/<volume>` URLs, class 2 locks, the PIN as an encrypted
+  volume's password, and a drive manager user's name and password
+  once sign-in is on, with WebDAV's failed sign-ins counted apart
+  from the page's.
 - **A write a full drive refuses at its commit no longer leaves its
   file locked in the Rust engine.** A small upload to a drive at its
   size limit used to leave an empty file behind that could not be

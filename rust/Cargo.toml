@@ -152,6 +152,9 @@ mime_guess = "2"
 # format the Python drive manager writes, so a host keeps its users when
 # it switches servers. No features: only the raw KDF.
 scrypt = { version = "0.12", default-features = false }
+roxmltree = "0.20"
+httpdate = "1"
+percent-encoding = "2"
 
 # --- shared ---
 thiserror = "2"
