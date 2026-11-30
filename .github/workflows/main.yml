@@ -271,7 +271,7 @@ jobs:
   # The Rust drive manager (rust/aloelite-web) held to the same HTTP suite
   # and browser checks as the Python one. It is started through `aloelite
   # web`, so the hand-off from the CLI is exercised too, and it mounts on the
-  # host through the aloelite-fuse built beside it. TLS is not in it yet.
+  # host through the aloelite-fuse built beside it.
   manager-rust:
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -43,6 +43,7 @@ mod service;
 mod sigv4;
 mod state;
 mod store;
+mod tls;
 mod users;
 
 use std::path::PathBuf;
@@ -56,6 +57,7 @@ pub const DEFAULT_ROOT: &str = ".aloelite";
 pub const USAGE: &str = "\
 usage: aloelite-web [-h] [-v] [-p PORT] [--host HOST] [--root ROOT] [--config PATH]
                     [--auth {cookie,off}] [--mount-dir PATH] [--insecure]
+                    [--webdav] [--tls-cert CERT --tls-key KEY | --tls-self-signed]
                     [--hash-password]
 
 Aloelite web manager: browse, upload, and download files in aloelite
@@ -75,6 +77,13 @@ options:
                     client auth for encrypted volume content (default cookie)
   --insecure        permit sign-in on a non-loopback address without TLS. Only
                     for when something in front of this terminates TLS
+  --webdav          serve WebDAV at /dav/<volume>. Off loopback it needs TLS,
+                    because a volume's password is its PIN
+  --tls-cert CERT   PEM certificate to serve HTTPS with (requires --tls-key)
+  --tls-key KEY     PEM private key matching --tls-cert
+  --tls-self-signed serve HTTPS with a self-signed certificate made under
+                    <root>/tls and reused. Encrypts, but every client must
+                    be told to trust it
   --hash-password   read a password (twice from a terminal, or one line of
                     stdin), print its hash for admin.password_hash, and exit
   --mount-dir PATH  mount drives on this host under PATH, made if it is not
@@ -82,11 +91,12 @@ options:
                     and no root. A drive is mounted at PATH/<name>
 
 Environment variables ALOELITE_API_PORT, ALOELITE_API_HOST, ALOELITE_ROOT,
-ALOELITE_CONFIG, ALOELITE_AUTH and ALOELITE_MNT are honored when the
-corresponding flag is absent.
+ALOELITE_CONFIG, ALOELITE_AUTH, ALOELITE_MNT, ALOELITE_WEBDAV,
+ALOELITE_TLS_CERT, ALOELITE_TLS_KEY, ALOELITE_TLS_SELF_SIGNED and
+ALOELITE_INSECURE are honored when the corresponding flag is absent.
 
-Not in this build yet: the container's mounts (--fuse) and TLS. Each
-one is refused at start rather than ignored.
+Not in this build yet: the container's mounts (--fuse). It is refused at
+start rather than ignored.
 ";
 
 /// (flag, its environment variable).
@@ -97,20 +107,13 @@ pub const FLAGS: &[(&str, &str)] = &[
     ("--config", "ALOELITE_CONFIG"),
     ("--auth", "ALOELITE_AUTH"),
     ("--mount-dir", "ALOELITE_MNT"),
+    ("--tls-cert", "ALOELITE_TLS_CERT"),
+    ("--tls-key", "ALOELITE_TLS_KEY"),
 ];
 
 /// Settings of the reference this build does not serve yet, and what
 /// asking for one says.
-pub const NOT_YET: &[(&str, &str)] = &[
-    ("--fuse", "the container's mounts"),
-    ("--tls-cert", "TLS"),
-    ("--tls-key", "TLS"),
-    ("--tls-self-signed", "TLS"),
-];
-pub const NOT_YET_ENV: &[(&str, &str)] = &[
-    ("ALOELITE_TLS_CERT", "TLS"),
-    ("ALOELITE_TLS_SELF_SIGNED", "TLS"),
-];
+pub const NOT_YET: &[(&str, &str)] = &[("--fuse", "the container's mounts")];
 
 fn main() {
     std::process::exit(match run() {
@@ -129,6 +132,8 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut insecure = std::env::var("ALOELITE_INSECURE").is_ok_and(|v| !v.is_empty() && v != "0");
     let mut webdav = std::env::var("ALOELITE_WEBDAV").is_ok_and(|v| !v.is_empty() && v != "0");
+    let mut self_signed =
+        std::env::var("ALOELITE_TLS_SELF_SIGNED").is_ok_and(|v| !v.is_empty() && v != "0");
     while let Some(a) = args.next() {
         let (flag, inline) = match a.split_once('=') {
             Some((f, v)) if f.starts_with("--") => (f.to_owned(), Some(v.to_owned())),
@@ -145,6 +150,9 @@ fn run() -> Result<(), String> {
             }
             "--webdav" => {
                 webdav = true;
+            }
+            "--tls-self-signed" => {
+                self_signed = true;
             }
             "-h" | "--help" => {
                 print!("{USAGE}");
@@ -168,14 +176,6 @@ fn run() -> Result<(), String> {
                 ));
             }
             f => return Err(format!("unrecognized argument: {f}\n\n{USAGE}")),
-        }
-    }
-    for (var, what) in NOT_YET_ENV {
-        if std::env::var(var).is_ok_and(|v| !v.is_empty() && v != "0") {
-            return Err(format!(
-                "{var}: {what} are not in this build of aloelite-web yet; the Python drive \
-                 manager (pip install aloelite) serves them"
-            ));
         }
     }
     let s3 = s3::S3::from_env()?;
@@ -222,23 +222,32 @@ fn run() -> Result<(), String> {
         users::normalise_username(name).map_err(|e| format!("admin.username: {e}"))?;
     }
     config::check(&cfg, admin.is_some()).map_err(|e| e.to_string())?;
-    if webdav && !service::LOOPBACK.contains(&host.as_str()) && !insecure {
+    let tls = tls::resolve(
+        &root,
+        &host,
+        setting("--tls-cert"),
+        setting("--tls-key"),
+        self_signed,
+    )?;
+    let fixes = "  Fix by one of:\n    --tls-self-signed          (encrypts; must be trusted per \
+                 client)\n    --tls-cert C --tls-key K   (a certificate clients already \
+                 trust)\n    --host 127.0.0.1           (keep it on loopback)\n    \
+                 --insecure                 (you terminate TLS in front of this)";
+    let open_wire = tls.is_none() && !service::LOOPBACK.contains(&host.as_str()) && !insecure;
+    if webdav && open_wire {
         return Err(format!(
             "refusing to serve WebDAV on {host} without TLS.\n  WebDAV authenticates with \
              HTTP Basic and the password is the volume PIN, so this would put the PIN on the \
-             wire in cleartext on every request.\n  Fix by one of:\n    --host 127.0.0.1           \
-             (keep it on loopback)\n    --insecure                 (you terminate TLS in \
-             front of this)"
+             wire in cleartext on every request.\n{fixes}"
         ));
     }
-    if admin.is_some() && !service::LOOPBACK.contains(&host.as_str()) && !insecure {
+    if admin.is_some() && open_wire {
         return Err(format!(
             "refusing to serve sign-in on {host} without TLS.\n  Passwords and session \
-             cookies would cross the network in cleartext.\n  Fix by one of:\n    --host \
-             127.0.0.1           (keep it on loopback)\n    --insecure                 \
-             (you terminate TLS in front of this)"
+             cookies would cross the network in cleartext.\n{fixes}"
         ));
     }
+    let tls_config = tls.as_ref().map(tls::server_config).transpose()?;
     let users = users::Users::new(admin.clone(), cfg.int("session.days"), {
         let (attempts, seconds) = (
             cfg.int("signin.lockout_attempts"),
@@ -286,7 +295,7 @@ fn run() -> Result<(), String> {
         listen: Some(app::Listen {
             host: host.clone(),
             port,
-            tls: None,
+            tls: tls.as_ref().map(|m| m.kind.to_owned()),
         }),
         cookie_auth: auth == "cookie",
         webdav,
@@ -312,7 +321,8 @@ fn run() -> Result<(), String> {
     } else {
         &host
     };
-    println!("aloelite drive manager: http://{shown}:{port}/");
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    println!("aloelite drive manager: {scheme}://{shown}:{port}/");
     println!("  data root: {}", root.display());
     if !source.is_empty() {
         println!("  config: {source}");
@@ -345,27 +355,13 @@ fn run() -> Result<(), String> {
             .await
             .map_err(|e| format!("cannot listen on {host}:{port}: {e}"))?;
         let router = routes::router(served);
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async {
-                let term = async {
-                    #[cfg(unix)]
-                    {
-                        let mut s = tokio::signal::unix::signal(
-                            tokio::signal::unix::SignalKind::terminate(),
-                        )
-                        .expect("a SIGTERM handler");
-                        s.recv().await;
-                    }
-                    #[cfg(not(unix))]
-                    std::future::pending::<()>().await;
-                };
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = term => {}
-                }
-            })
-            .await
-            .map_err(|e| e.to_string())
+        match tls_config {
+            Some(config) => serve_tls(listener, router, config).await,
+            None => axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown())
+                .await
+                .map_err(|e| e.to_string()),
+        }
     })?;
     // direct sessions end with the process: unmount what is held
     for rec in app.store.list() {
@@ -377,6 +373,59 @@ fn run() -> Result<(), String> {
     end_host_mounts(&app.store, &app.mounts);
     app.mounts.shutdown();
     Ok(())
+}
+
+// depth: serving
+
+/// Ctrl-C or SIGTERM.
+async fn shutdown() {
+    let term = async {
+        #[cfg(unix)]
+        {
+            let mut s = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("a SIGTERM handler");
+            s.recv().await;
+        }
+        #[cfg(not(unix))]
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term => {}
+    }
+}
+
+/// What axum::serve does, over a TLS handshake: each connection is
+/// handshaken and served on a task of its own, so a slow or failed
+/// handshake holds up nobody else, until shutdown.
+async fn serve_tls(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    config: std::sync::Arc<rustls::ServerConfig>,
+) -> Result<(), String> {
+    let acceptor = tokio_rustls::TlsAcceptor::from(config);
+    let stop = shutdown();
+    tokio::pin!(stop);
+    loop {
+        let (tcp, _) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(pair) => pair,
+                Err(_) => continue,
+            },
+            _ = &mut stop => return Ok(()),
+        };
+        let acceptor = acceptor.clone();
+        let service = hyper_util::service::TowerToHyperService::new(router.clone());
+        tokio::spawn(async move {
+            let Ok(stream) = acceptor.accept(tcp).await else {
+                return;
+            };
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .with_upgrades()
+                .await;
+        });
+    }
 }
 
 /// The start's checks, as GET /health reports them. Direct sessions die

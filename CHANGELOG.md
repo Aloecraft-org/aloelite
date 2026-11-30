@@ -101,8 +101,7 @@ manager's server rewritten in Rust as `aloelite-web`, beside
   encrypted volumes with their PIN sessions, files, export and
   import**, over the same data folder, and passes the HTTP suite and
   the page's browser checks. `aloelite web` in the Rust build runs
-  it. TLS is refused at start until it is ported; the Python drive
-  manager serves it.
+  it.
 - **`aloelite-web` mounts drives on the host** with `--mount-dir`,
   through the `aloelite-fuse` installed beside it: a drive is one
   directory with a volume in each subdirectory, an encrypted volume
@@ -123,6 +122,11 @@ manager's server rewritten in Rust as `aloelite-web`, beside
   path-style buckets at the server root, SigV4 keys from the same
   environment variables, per-key bucket scopes, multipart uploads
   and batch deletes, and the same reasons a volume is not served.
+- **`aloelite-web` serves HTTPS** with `--tls-cert` and `--tls-key`,
+  or `--tls-self-signed`, which makes a certificate under
+  `<root>/tls` and reuses it as the Python drive manager does, so a
+  host keeps the certificate its clients trust when it switches
+  servers. TLS adds about 1.5 MB to the stripped binary.
 - **A write a full drive refuses at its commit no longer leaves its
   file locked in the Rust engine.** A small upload to a drive at its
   size limit used to leave an empty file behind that could not be

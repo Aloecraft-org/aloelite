@@ -2304,3 +2304,24 @@ Result:
 - 223/223 on Rust; s3_check.py passes on Rust and joins manager-rust.
 - The stale manager-rust comment (WebDAV not ported) is corrected.
 - TLS is the slice's other half and is not started in this run.
+
+Slice 6b, TLS (branch claude/project-thread-1cwqmz-7, stacked on -6), a
+new run on the coordinator's word (Michael's "run autonomously" stands;
+watch binary size for the nano). Plan:
+1. conformance/manager/test_tls.py: the server-level tests of
+   manager/test_tls.py over a real handshake. Green on Python first.
+2. rust/aloelite-web/src/tls.rs: resolve the material as
+   manager/__main__.py does, self-signed under <root>/tls with rcgen,
+   reuse checked by expiry and SAN (webpki); serve with rustls on ring
+   through hyper-util. The off-loopback refusals accept TLS.
+3. Measure the release binary and idle RSS against slice 6.
+Result:
+- test_tls.py, 11 tests, green on both. 234/234 on Rust.
+- rcgen's IsCa::ExplicitNoCa writes cA FALSE, which DER forbids and
+  Python's cryptography refuses to parse; the basicConstraints
+  extension is written by hand (critical, empty), as Python makes it.
+- Size, x86_64 release (no aarch64 toolchain here, so the nano's number
+  is a guess of about the same): stripped 7.56 MB -> 9.11 MB (+1.55 MB),
+  unstripped 9.58 -> 11.53 MB; idle RSS after one request 8.0 MB plain
+  -> 9.6 MB with TLS.
+- Left: the --fuse container layout is the only setting still refused.
