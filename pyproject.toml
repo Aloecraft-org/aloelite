@@ -84,7 +84,7 @@ manager = ["ui/templates/*.html", "ui/static/*", "api-spec.yaml", "ui-spec.yaml"
 pythonpath = ["."]
 # `manager` carries its own test module alongside the code it covers; naming both
 # roots keeps a bare `pytest` equivalent to what CI runs.
-testpaths = ["tests", "manager"]
+testpaths = ["tests", "manager", "conformance/manager"]
 markers = [
     "fuse: needs /dev/fuse, fusermount3, and the [fuse] extra (real kernel mount)",
 ]
