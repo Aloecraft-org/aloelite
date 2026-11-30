@@ -645,6 +645,44 @@ The suite runs postgres as another user only when the harness is root.
 Both daemons then record the calling uid and gid as the owner of each node,
 and the kernel enforces the modes (`default_permissions`).
 
+**A SQLite database on a mount, shared by several processes.** `sqlite`
+is the other shape a database takes: no server, every process opens the
+file itself, and they coordinate through file locks and, in WAL mode, a
+shared mapping of the `-shm` file. Three writer processes commit 300 rows
+each, one row per transaction, with `synchronous=FULL`, while two reader
+processes run `count(*)` on the same database through the same mount. One
+smoke-scale run per column, one 4-vCPU host, plain volumes made with
+`--chunk-size`:
+
+| commits per second | ext4 | 1M (default) | 64K | 16K |
+|---|---|---|---|---|
+| WAL, `rust-fuse` | 2,933 | 218 | 778 | 837 |
+| WAL, `fuse` | | 116 | 347 | 356 |
+| rollback journal, `rust-fuse` | 880 | 189 | 190 | 203 |
+| rollback journal, `fuse` | | 113 | 113 | 135 |
+
+| host bytes per commit | 1M (default) | 64K | 16K |
+|---|---|---|---|
+| WAL | 518 K | 39 K | 15 K |
+| rollback journal | 127 K | 102 K | 47 K |
+
+Every cell passed `integrity_check` with every committed row present, and
+no reader saw the row count go backwards.
+
+WAL is the mode to use on a mount. A WAL commit appends to one file and
+syncs it, so it is one version and the chunks at the tail of the `-wal`
+file; a rollback commit syncs the journal, then the database, then
+truncates the journal. That is why WAL follows the chunk size down and the
+rollback journal barely moves. Readers show the same split: under WAL the
+`rust-fuse` readers ran at ext4's rate (about 400,000 queries per second,
+answered from the page cache), and under a rollback journal they ran at a
+few hundred, because each one waits out a writer's exclusive lock.
+
+Space is the cost. These volumes keep every version, and a 200 KiB
+database left a 466 MiB volume file at 1M chunks and 13 MiB at 16K. The
+retention and prune settings in the PostgreSQL section above apply
+unchanged; this run was too short for a timed prune to land in it.
+
 ## The measured rows
 
 The tables are generated, not written: `bench/report.py` renders
