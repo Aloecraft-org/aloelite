@@ -2094,3 +2094,30 @@ Found and not fixed:
 Checks: ruff 0.15.8, technoproj check, technoproj-changelog check and
 consistency, technoproj release check-workflow; pytest (1008 passed, 6
 skipped). No Rust file changed and cargo was not run here; CI runs it.
+
+## 2026-11-30 --fuse picks its own folder on a host
+
+The owner, 13:30 UTC, to my open question "whether you want the
+`--mount-dir` name or `--fuse` picking a folder by itself": "sure". Read as
+yes to both: the name stays, and `--fuse` alone works on a host.
+
+Plan: one pull request into dev. `aloelite-web --fuse` with no folder named
+keeps the container's layout where it can start (a shared /mnt and
+CAP_SYS_ADMIN) and otherwise takes `mounts` in the data folder, as
+`--mount-dir` would. `python -m manager` is not touched.
+
+Done: `in_container_layout` and `default_host_mount_dir` in
+manager/engine/preflight.py, asked by manager/web.py; the start prints
+where mounts go; direct-only mode's refusal and the status bar now say
+"start with --fuse". Found on the way: a /dev/fuse that is there and
+closed to the user (fusermount3 opens it as that user) passed the start
+checks and failed every mount; the check and `fuse_missing` now say so.
+
+Checked: pytest manager (558), ruff, the changelog and technoproj checks,
+script/status_check.py; and with real FUSE in this session, `--fuse`
+alone as an ordinary user (mounted under <data>/mounts without
+allow_other, written through, unmounted by stopping) and as root, which
+round two had left unchecked (same, with allow_other). /dev/fuse here is
+0600 root and was opened to 0666 for the ordinary user's run.
+Not checked: `--fuse` inside the container, where the choice rests on
+two checks that are unit-tested with their answers faked.

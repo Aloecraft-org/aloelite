@@ -27,7 +27,7 @@ from .engine.supervisor import MountSupervisor
 
 VOLUMES_JSON = os.path.join(ALOELITE_ROOT, "volumes.json")
 # What the mount routes answer in direct-only mode, and the status bar shows.
-MOUNTS_OFF = "FUSE mounts are off: start with --mount-dir PATH"
+MOUNTS_OFF = "FUSE mounts are off: start with --fuse"
 
 
 def load_host_config():
@@ -211,7 +211,8 @@ def main() -> int:
     signal.signal(signal.SIGINT, _shutdown)
 
     # Without a configured admin the manager has no authentication. On the
-    # host itself (direct-only mode, or --mount-dir) bind loopback unless
+    # host itself (direct-only mode, or mounts in a folder of the user's)
+    # bind loopback unless
     # explicitly overridden; the container/provisioner deployment keeps the
     # 0.0.0.0 default.
     users_on = app.config["USERS"].enabled
@@ -248,9 +249,9 @@ def main() -> int:
     else:
         print("  sign-in: off (configure an admin to turn it on)")
     if direct_only:
-        print(
-            "  mode: direct only (browser access; set ALOELITE_DIRECT_ONLY=0 for FUSE)"
-        )
+        print("  mode: direct only (browser access; --fuse to also mount drives here)")
+    elif host_mnt:
+        print(f"  mounts: {host_mnt}")
     # threaded=True: mount/export endpoints block; serve them concurrently.
     try:
         app.run(host=host, port=port, threaded=True, ssl_context=ssl_context)

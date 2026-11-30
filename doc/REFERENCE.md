@@ -390,11 +390,11 @@ aloelite-web
 That's the whole setup: direct mode, bound to `127.0.0.1:8080`, data in
 `~/.aloelite`. No sudo, no directories to prepare. Flags (see
 `aloelite-web --help`): `-p/--port`, `--host`, `--root`, `--webdav`,
-`--tls-self-signed` / `--tls-cert` + `--tls-key`, `--mount-dir PATH` to
-also mount drives on this host under a folder of yours (needs fuse3 and
-`pip install 'aloelite[fuse]'`, no root), and `--fuse` for the container's
-FUSE layout; the matching `ALOELITE_*` environment variables are honored
-when a flag is absent.
+`--tls-self-signed` / `--tls-cert` + `--tls-key`, and `--fuse` to also
+mount drives on this host (needs fuse3 and `pip install 'aloelite[fuse]'`,
+no root; mounts go under `mounts` in the data directory, or under the
+folder `--mount-dir PATH` names); the matching `ALOELITE_*` environment
+variables are honored when a flag is absent.
 The manager API has no authentication — keep the default loopback bind
 and put a reverse proxy with auth in front if you need remote access.
 

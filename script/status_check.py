@@ -115,7 +115,7 @@ def run(page, manager):
     got = rows(page)
     check(f"the rows are {ROWS} ({list(got)})", list(got) == ROWS)
     check("mounts are off, with why", got.get("Mounts", "").startswith("Off ")
-          and "--mount-dir" in got.get("Mounts", ""))
+          and "--fuse" in got.get("Mounts", ""))
     check("the switches of the host are off", all(
         got.get(k) == "Off" for k in ("WebDAV", "S3", "Sign-in")
     ))
