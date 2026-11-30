@@ -28,6 +28,13 @@ futures = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+rcgen = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+rustls-webpki = { workspace = true }
+time = { workspace = true }
 mime_guess = { workspace = true }
 scrypt = { workspace = true }
 sha2 = { workspace = true }
