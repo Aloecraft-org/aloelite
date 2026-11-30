@@ -121,9 +121,7 @@ def test_verify(tmp_path):
             assert rep.ok and rep.entries_checked == 1 and rep.chunks_checked == 1
         # flip one ciphertext byte in the pool
         c = fs.db.connection
-        (h, data) = c.execute(
-            "SELECT chunk_hash, data FROM content_chunk LIMIT 1"
-        ).fetchone()
+        (h, data) = c.execute("SELECT chunk_hash, data FROM content_chunk").fetchone()
         c.execute(
             "UPDATE content_chunk SET data = ? WHERE chunk_hash = ?",
             (bytes([data[0] ^ 1]) + data[1:], h),

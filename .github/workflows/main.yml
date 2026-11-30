@@ -197,6 +197,59 @@ jobs:
       run: |
         pytest tests
 
+  # The same, against a SQL Server store (aloelite/backends/mssql.py): each
+  # store is a database of its own, so the tests connect as sa. 2025 is the
+  # floor the backend accepts. The image is Microsoft's Developer edition,
+  # which is licensed for testing; ACCEPT_EULA says so.
+  mssql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2025-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: Aloelite-ci-1
+        ports:
+          - 1433:1433
+    env:
+      ALOELITE_TEST_STORE: mssql://sa:Aloelite-ci-1@127.0.0.1:1433/master
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e .[test,mssql]
+
+    - name: Wait for SQL Server
+      run: |
+        python - <<'PY'
+        import time
+        import pytds
+        for attempt in range(60):
+            try:
+                pytds.connect(dsn="127.0.0.1", port=1433, user="sa",
+                              password="Aloelite-ci-1", database="master",
+                              login_timeout=5).close()
+                break
+            except Exception as exc:
+                print(attempt, exc)
+                time.sleep(2)
+        else:
+            raise SystemExit("SQL Server did not come up")
+        PY
+
+    - name: Run the engine tests on SQL Server
+      run: |
+        pytest tests
+
   # The Rust engine on a PostgreSQL store (rust/aloelite-postgres): the
   # conformance scenarios and the open-time tests, then one store used by
   # both engines in turn, which is what holds the two schema stamps and

@@ -42,6 +42,13 @@
 #                  width; a statement may not read a table one of its
 #                  triggers writes (create_edge); WITH cannot open an
 #                  UPDATE or a DELETE; there is no rowid and no ON CONFLICT.
+#                  mssql: the same walk, without the word RECURSIVE. Also:
+#                  TOP for LIMIT; a condition is not a value (CASE WHEN);
+#                  GENERATE_SERIES for a run of positions; a comparison
+#                  pads trailing spaces, so a name is compared with its
+#                  length; and a recursive step may hold no aggregate, TOP
+#                  or outer join, so the two walks that need one
+#                  (resolve_path, path_of) are a batch with a loop.
 #   params       - bind name -> meaning (mark optional/nullable)
 #   returns      - row shape, or 'rowcount' / 'none'
 #   consumed_by  - Mount API operations that use it
@@ -66,6 +73,14 @@ resolution:
       WHERE ae.from_id = :container AND ae.name = :name
       ORDER BY n.node_id DESC
       LIMIT 1
+    dialects:
+      mssql: |
+        SELECT TOP (1) n.node_id, n.type
+        FROM active_edge ae
+        JOIN node n ON n.node_id = ae.to_id
+        WHERE ae.from_id = :container AND ae.name = :name
+          AND DATALENGTH(CAST(ae.name AS nvarchar(1020))) = DATALENGTH(:name)
+        ORDER BY n.node_id DESC
     params:
       container: "NodeId of the container to look inside"
       name:      "child name to resolve"
@@ -156,6 +171,33 @@ resolution:
         )
         SELECT idx, seg, parent_id, node_id, node_type
         FROM walk WHERE idx > 0 ORDER BY idx
+      mssql: |
+        SET NOCOUNT ON;
+        DECLARE @walk TABLE (
+          idx bigint, seg varchar(1020) COLLATE Latin1_General_100_BIN2_UTF8, parent_id varchar(64) COLLATE Latin1_General_100_BIN2_UTF8,
+          node_id varchar(64) COLLATE Latin1_General_100_BIN2_UTF8, node_type varchar(16) COLLATE Latin1_General_100_BIN2_UTF8);
+        DECLARE @rest nvarchar(max) = :path + N'/';
+        DECLARE @idx bigint = 0, @cut bigint, @seg nvarchar(1020);
+        DECLARE @node varchar(64) = :root, @type varchar(16) = 'container';
+        DECLARE @hit varchar(64), @hit_type varchar(16);
+        WHILE DATALENGTH(@rest) > 0 AND @node IS NOT NULL AND @type = 'container'
+        BEGIN
+          SET @cut = CHARINDEX(N'/', @rest);
+          SET @seg = SUBSTRING(@rest, 1, @cut - 1);
+          SET @rest = SUBSTRING(@rest, @cut + 1, DATALENGTH(@rest));
+          SET @hit = (
+            SELECT max(n.node_id)
+            FROM active_edge ae
+            JOIN node n ON n.node_id = ae.to_id
+            WHERE ae.from_id = @node AND ae.name = @seg
+              AND DATALENGTH(CAST(ae.name AS nvarchar(1020))) = DATALENGTH(@seg));
+          SET @hit_type = (SELECT type FROM node WHERE node_id = @hit);
+          SET @idx += 1;
+          INSERT INTO @walk VALUES (@idx, @seg, @node, @hit, @hit_type);
+          SET @node = @hit;
+          SET @type = @hit_type;
+        END
+        SELECT idx, seg, parent_id, node_id, node_type FROM @walk ORDER BY idx
     params:
       root: "NodeId to start from (the mount's mount_point)"
       path: "mount-relative path, already normalized to 'a/b/c' — no leading,
@@ -225,6 +267,17 @@ resolution:
                coalesce(n.atime, n.modified_at, n.created_at) AS atime,
                coalesce(n.ctime, n.modified_at, n.created_at) AS ctime,
                (SELECT count(*) FROM active_edge ae WHERE ae.to_id = n.node_id) AS nlink
+        FROM node n
+        LEFT JOIN content c ON c.node_id = n.node_id
+        WHERE n.node_id = :node
+      mssql: |
+        SELECT n.node_id, n.type, n.name, n.created_at,
+               coalesce(n.modified_at, n.created_at) AS modified_at, n.volume_id,
+               c.size as size, c.version AS version, n.metadata AS metadata,
+               n.uid, n.gid, n.mode,
+               coalesce(n.atime, n.modified_at, n.created_at) AS atime,
+               coalesce(n.ctime, n.modified_at, n.created_at) AS ctime,
+               (SELECT count_big(*) FROM active_edge ae WHERE ae.to_id = n.node_id) AS nlink
         FROM node n
         LEFT JOIN content c ON c.node_id = n.node_id
         WHERE n.node_id = :node
@@ -311,6 +364,17 @@ resolution:
             AND cv.version <= :version
           ORDER BY cv.version DESC LIMIT 1)
         ORDER BY pos.i
+      mssql: |
+        SELECT pos.value AS chunk_index, cc.data, cc.N_c, cc.enc_tag
+        FROM content_commit k
+        CROSS APPLY GENERATE_SERIES(CAST(0 AS bigint), k.chunks - 1) AS pos
+        JOIN content_chunk cc ON cc.chunk_hash = (
+            SELECT TOP (1) cv.chunk_hash FROM content_version cv
+            WHERE cv.content_id = :node AND cv.chunk_index = pos.value
+              AND cv.version <= :version
+            ORDER BY cv.version DESC)
+        WHERE k.content_id = :node AND k.version = :version AND k.chunks > 0
+        ORDER BY pos.value
     params:
       node:    "NodeId of an entry"
       version: "the version to reassemble (typically the committed version)"
@@ -368,6 +432,19 @@ resolution:
             AND cv.version <= :version
           ORDER BY cv.version DESC LIMIT 1)
         ORDER BY pos.i
+      mssql: |
+        SELECT pos.value AS chunk_index, cc.data, cc.N_c, cc.enc_tag
+        FROM content_commit k
+        CROSS APPLY GENERATE_SERIES(
+          CAST(:lo AS bigint), least(k.chunks - 1, CAST(:hi AS bigint))) AS pos
+        JOIN content_chunk cc ON cc.chunk_hash = (
+            SELECT TOP (1) cv.chunk_hash FROM content_version cv
+            WHERE cv.content_id = :node AND cv.chunk_index = pos.value
+              AND cv.version <= :version
+            ORDER BY cv.version DESC)
+        WHERE k.content_id = :node AND k.version = :version
+          AND CAST(:lo AS bigint) <= least(k.chunks - 1, CAST(:hi AS bigint))
+        ORDER BY pos.value
     params:
       node:    "NodeId of an entry"
       version: "version to read from"
@@ -409,6 +486,27 @@ resolution:
       LEFT JOIN content_chunk cc ON cc.chunk_hash = cv.chunk_hash
       WHERE c.version > 0
       ORDER BY c.node_id, cv.chunk_index
+    dialects:
+      mssql: |
+        SELECT c.node_id, c.version, c.size, k.chunks,
+               cv.chunk_index, cv.chunk_hash,
+               cc.length AS chunk_length,
+               CASE WHEN cc.chunk_hash IS NOT NULL THEN 1 ELSE 0 END AS present
+        FROM content c
+        JOIN node n ON n.node_id = c.node_id AND n.volume_id = :volume
+        LEFT JOIN content_commit k
+          ON k.content_id = c.node_id AND k.version = c.version
+        LEFT JOIN content_version cv
+          ON cv.content_id = c.node_id AND cv.version <= c.version
+         AND cv.chunk_index < k.chunks
+         AND NOT EXISTS (
+               SELECT 1 FROM content_version x
+               WHERE x.content_id = cv.content_id
+                 AND x.chunk_index = cv.chunk_index
+                 AND x.version > cv.version AND x.version <= c.version)
+        LEFT JOIN content_chunk cc ON cc.chunk_hash = cv.chunk_hash
+        WHERE c.version > 0
+        ORDER BY c.node_id, cv.chunk_index
     params: { volume: "VolumeId" }
     returns: "[{ node_id, version, size, chunks, chunk_index, chunk_hash, chunk_length, present }]"
     consumed_by: [verify]
@@ -462,6 +560,30 @@ resolution:
       SELECT node_id, name, depth, is_root, parent_id
       FROM up
       ORDER BY depth
+    dialects:
+      mssql: |
+        SET NOCOUNT ON;
+        DECLARE @up TABLE (
+          node_id varchar(64) COLLATE Latin1_General_100_BIN2_UTF8, name varchar(1020) COLLATE Latin1_General_100_BIN2_UTF8, parent_id varchar(64) COLLATE Latin1_General_100_BIN2_UTF8,
+          depth bigint, is_root bigint);
+        DECLARE @node varchar(64) = :node, @depth bigint = 0, @root bigint;
+        DECLARE @parent varchar(64), @name nvarchar(1020);
+        WHILE EXISTS (SELECT 1 FROM node WHERE node_id = @node)
+        BEGIN
+          SELECT @parent = NULL, @name = NULL;
+          SELECT TOP (1) @parent = ae.from_id, @name = ae.name
+          FROM active_edge ae WHERE ae.to_id = @node
+          ORDER BY ae.edge_id DESC;
+          SET @root = CASE WHEN EXISTS (SELECT 1 FROM volume v WHERE v.root_node_id = @node)
+                           THEN 1 ELSE 0 END;
+          INSERT INTO @up
+          SELECT n.node_id, coalesce(@name, n.name), @parent, @depth, @root
+          FROM node n WHERE n.node_id = @node;
+          IF @root = 1 OR @depth >= 256 BREAK;
+          SET @node = @parent;
+          SET @depth += 1;
+        END
+        SELECT node_id, name, depth, is_root, parent_id FROM @up ORDER BY depth
     params: { node: "NodeId" }
     returns: "[{ node_id, name, depth, is_root, parent_id }] ordered deepest-last"
     consumed_by: [path_of, "mount_path (MountInfo)"]
@@ -588,6 +710,9 @@ mutation:
       mariadb: |
         INSERT INTO node (node_id, type, name, created_at, modified_at, volume_id, metadata)
         VALUES (:id, :type, :name, :created_at, coalesce(:modified_at, :created_at), :volume, :metadata)
+      mssql: |
+        INSERT INTO node (node_id, type, name, created_at, modified_at, volume_id, metadata)
+        VALUES (:id, :type, :name, :created_at, coalesce(:modified_at, :created_at), :volume, :metadata)
     params:
       id:          "NodeId minted by the host (D-1: MonotonicMint for in-volume, stateless for import)"
       type:        "'container' | 'entry'"
@@ -632,6 +757,10 @@ mutation:
         INSERT INTO content_chunk (chunk_hash, data, length, N_c, enc_tag)
         VALUES (:hash, :data, :length, :n_c, :tag)
         ON DUPLICATE KEY UPDATE chunk_hash = chunk_hash
+      mssql: |
+        INSERT INTO content_chunk (chunk_hash, data, length, N_c, enc_tag)
+        SELECT :hash, :data, :length, :n_c, :tag
+        WHERE NOT EXISTS (SELECT 1 FROM content_chunk WHERE chunk_hash = :hash)
     params:
       hash:   "content address incl. length (hash(len || bytes))"
       data:   "the chunk bytes"
@@ -691,6 +820,16 @@ mutation:
             AND cv.version <= :src_version
           ORDER BY cv.version DESC LIMIT 1)
         FROM pos
+      mssql: |
+        INSERT INTO content_version (content_id, version, chunk_index, chunk_hash)
+        SELECT :dst, :dst_version, pos.value, (
+            SELECT TOP (1) cv.chunk_hash FROM content_version cv
+            WHERE cv.content_id = :src AND cv.chunk_index = pos.value
+              AND cv.version <= :src_version
+            ORDER BY cv.version DESC)
+        FROM content_commit k
+        CROSS APPLY GENERATE_SERIES(CAST(0 AS bigint), k.chunks - 1) AS pos
+        WHERE k.content_id = :src AND k.version = :src_version AND k.chunks > 0
     params:
       dst:         "destination NodeId"
       dst_version: "version to write on the destination"
@@ -739,6 +878,15 @@ mutation:
             AND cv.version <= :src_version
           ORDER BY cv.version DESC LIMIT 1)
         FROM pos
+      mssql: |
+        INSERT INTO content_version (content_id, version, chunk_index, chunk_hash)
+        SELECT :node, :dst_version, pos.value, (
+            SELECT TOP (1) cv.chunk_hash FROM content_version cv
+            WHERE cv.content_id = :node AND cv.chunk_index = pos.value
+              AND cv.version <= :src_version
+            ORDER BY cv.version DESC)
+        FROM GENERATE_SERIES(CAST(:lo AS bigint), CAST(:hi AS bigint)) AS pos
+        WHERE CAST(:lo AS bigint) <= CAST(:hi AS bigint)
     params:
       node:        "NodeId (same node — re-reference one of its own versions)"
       dst_version: "the version being staged"
@@ -782,6 +930,10 @@ mutation:
         SELECT greatest(4611686018427387904,
                    coalesce((SELECT max(version) FROM content_version
                              WHERE content_id = :node), 0)) + 1 AS next
+      mssql: |
+        SELECT greatest(CAST(4611686018427387904 AS bigint),
+                   coalesce((SELECT max(version) FROM content_version
+                             WHERE content_id = :node), 0)) + 1 AS next
     params: { node: "NodeId" }
     returns: "{ next }"
     consumed_by: ["open_write (streaming)"]
@@ -822,6 +974,10 @@ mutation:
       mariadb: |
         INSERT INTO edge (edge_id, from_id, to_id, volume_id, name)
         VALUES (:id, :from_id, :to_id, :volume, coalesce(:name, ''))
+      mssql: |
+        INSERT INTO edge (edge_id, from_id, to_id, volume_id, name)
+        SELECT :id, :from_id, :to_id, :volume,
+               coalesce(:name, (SELECT name FROM node WHERE node_id = :to_id))
     params:
       id:      "EdgeId minted by the host (D-1: same per-volume MonotonicMint as nodes)"
       from_id: "container NodeId (parent)"
@@ -842,6 +998,12 @@ mutation:
       UPDATE edge SET archived = 1
       WHERE from_id = :parent AND to_id = :node AND archived = 0
         AND name = :name
+    dialects:
+      mssql: |
+        UPDATE edge SET archived = 1
+        WHERE from_id = :parent AND to_id = :node AND archived = 0
+          AND name = :name
+          AND DATALENGTH(CAST(name AS nvarchar(1020))) = DATALENGTH(:name)
     params:
       parent: "container NodeId the path resolved through"
       node:   "NodeId being detached"
@@ -927,6 +1089,10 @@ mutation:
       mariadb: |
         INSERT INTO xattr (node_id, name, value) VALUES (:node, :name, :value)
         ON DUPLICATE KEY UPDATE value = VALUES(value)
+      mssql: |
+        UPDATE xattr SET value = :value WHERE node_id = :node AND name = :name;
+        IF @@ROWCOUNT = 0
+          INSERT INTO xattr (node_id, name, value) VALUES (:node, :name, :value)
     params: { node: "NodeId", name: "attribute name (host enforces the user.* namespace at the FUSE boundary)", value: "attribute bytes" }
     returns: rowcount
     consumed_by: [set_xattr]
@@ -970,6 +1136,12 @@ mutation:
       UPDATE edge SET name = :name
       WHERE from_id = :parent AND to_id = :node AND archived = 0
         AND name = :old_name
+    dialects:
+      mssql: |
+        UPDATE edge SET name = :name
+        WHERE from_id = :parent AND to_id = :node AND archived = 0
+          AND name = :old_name
+          AND DATALENGTH(CAST(name AS nvarchar(1020))) = DATALENGTH(:old_name)
     params:
       parent:   "container NodeId the path resolved through"
       node:     "NodeId"
@@ -1003,6 +1175,8 @@ mutation:
       postgres: |
         UPDATE node SET metadata = CAST(:metadata AS jsonb) WHERE node_id = :node
       mariadb: |
+        UPDATE node SET metadata = :metadata WHERE node_id = :node
+      mssql: |
         UPDATE node SET metadata = :metadata WHERE node_id = :node
     params:
       node:     "NodeId (container or entry)"
@@ -1212,6 +1386,27 @@ validation:
                          WHERE a.node_id = vm.mount_point
                            AND a.ancestor_id = :anchor) )
       LIMIT 1
+    dialects:
+      mssql: |
+        WITH up (node_id, depth) AS (
+          SELECT np.parent_id, 1 FROM node_parent np WHERE np.node_id = :anchor
+          UNION ALL
+          SELECT np.parent_id, u.depth + 1
+          FROM up u JOIN node_parent np ON np.node_id = u.node_id
+          WHERE u.depth < 256
+        ), down (node_id, depth) AS (
+          SELECT np.node_id, 1 FROM node_parent np WHERE np.parent_id = :anchor
+          UNION ALL
+          SELECT np.node_id, d.depth + 1
+          FROM down d JOIN node_parent np ON np.parent_id = d.node_id
+          WHERE d.depth < 256
+        )
+        SELECT TOP (1) vm.mount_id
+        FROM valid_mount vm
+        WHERE vm.volume_id = :volume AND vm.access = 'rw'
+          AND ( vm.mount_point = :anchor
+                OR vm.mount_point IN (SELECT node_id FROM up)
+                OR vm.mount_point IN (SELECT node_id FROM down) )
     params:
       volume: "VolumeId being mounted"
       anchor: "NodeId of the proposed mount point"
@@ -1231,6 +1426,11 @@ validation:
       WHERE volume_id = :volume
       ORDER BY created_at, mount_id
       LIMIT 1
+    dialects:
+      mssql: |
+        SELECT TOP (1) mount_id FROM valid_mount
+        WHERE volume_id = :volume
+        ORDER BY created_at, mount_id
     params: { volume: "VolumeId about to be deleted" }
     returns: "{ mount_id } of a valid mount on the volume, or empty"
     consumed_by: [delete_volume]
@@ -1247,6 +1447,18 @@ validation:
         SELECT 1 FROM node_ancestor
         WHERE node_id = :new_parent AND ancestor_id = :moving
       ) AS would_cycle
+    dialects:
+      mssql: |
+        WITH up (node_id, depth) AS (
+          SELECT np.parent_id, 1 FROM node_parent np WHERE np.node_id = :new_parent
+          UNION ALL
+          SELECT np.parent_id, u.depth + 1
+          FROM up u JOIN node_parent np ON np.node_id = u.node_id
+          WHERE u.depth < 256
+        )
+        SELECT CASE WHEN :moving = :new_parent COLLATE Latin1_General_100_BIN2
+                      OR EXISTS (SELECT 1 FROM up WHERE node_id = :moving)
+                    THEN 1 ELSE 0 END AS would_cycle
     params:
       moving:     "NodeId being reparented"
       new_parent: "proposed new parent container NodeId"
@@ -1261,6 +1473,10 @@ validation:
   check_empty:
     sql: |
       SELECT EXISTS (SELECT 1 FROM active_edge WHERE from_id = :container) AS has_children
+    dialects:
+      mssql: |
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM active_edge WHERE from_id = :container)
+                    THEN 1 ELSE 0 END AS has_children
     params: { container: "NodeId" }
     returns: "{ has_children: 0|1 }"
     consumed_by: [remove]
@@ -1269,6 +1485,10 @@ validation:
   has_active_placement:
     sql: |
       SELECT EXISTS (SELECT 1 FROM active_edge WHERE to_id = :node) AS placed
+    dialects:
+      mssql: |
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM active_edge WHERE to_id = :node)
+                    THEN 1 ELSE 0 END AS placed
     params: { node: "NodeId" }
     returns: "{ placed: 0|1 }"
     consumed_by: [purge]
@@ -1279,6 +1499,11 @@ validation:
       SELECT EXISTS (
         SELECT 1 FROM valid_lock WHERE node_id = :node AND mount_id <> :mount
       ) AS held
+    dialects:
+      mssql: |
+        SELECT CASE WHEN EXISTS (
+          SELECT 1 FROM valid_lock WHERE node_id = :node AND mount_id <> :mount
+        ) THEN 1 ELSE 0 END AS held
     params: { node: "NodeId", mount: "the requesting MountId" }
     returns: "{ held: 0|1 }"
     consumed_by: [write_all, open_write, move, remove, set_metadata]
@@ -1290,6 +1515,10 @@ validation:
   check_any_lock:
     sql: |
       SELECT EXISTS (SELECT 1 FROM valid_lock WHERE node_id = :node) AS held
+    dialects:
+      mssql: |
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM valid_lock WHERE node_id = :node)
+                    THEN 1 ELSE 0 END AS held
     params: { node: "NodeId" }
     returns: "{ held: 0|1 }"
     consumed_by: [lock]
@@ -1336,6 +1565,20 @@ validation:
         WHERE mount_id <> :mount
           AND node_id IN (SELECT node_id FROM walk)
         LIMIT 1
+      mssql: |
+        WITH walk (node_id, parent_id, edge_id, depth) AS (
+          SELECT n.node_id, CAST(NULL AS varchar(64)) COLLATE Latin1_General_100_BIN2_UTF8,
+                 CAST(NULL AS varchar(64)) COLLATE Latin1_General_100_BIN2_UTF8, 0
+          FROM node n WHERE n.node_id = :root
+          UNION ALL
+          SELECT np.node_id, np.parent_id, np.edge_id, w.depth + 1
+          FROM walk w JOIN node_parent np ON np.parent_id = w.node_id
+          WHERE w.depth < 256
+        )
+        SELECT TOP (1) node_id
+        FROM valid_lock
+        WHERE mount_id <> :mount
+          AND node_id IN (SELECT node_id FROM walk)
     params: { root: "NodeId at the top of the subtree", mount: "the requesting MountId" }
     returns: "{ node_id } of one locked member, or empty when none is locked"
     consumed_by: [remove_recursive]
@@ -1382,6 +1625,22 @@ recursive:
       mariadb: |
         WITH RECURSIVE walk (node_id, parent_id, edge_id, depth) AS (
           SELECT n.node_id, CAST(NULL AS char(64)), CAST(NULL AS char(64)), 0
+          FROM node n WHERE n.node_id = :root
+          UNION ALL
+          SELECT np.node_id, np.parent_id, np.edge_id, w.depth + 1
+          FROM walk w JOIN node_parent np ON np.parent_id = w.node_id
+          WHERE w.depth < 256
+        )
+        SELECT s.node_id, s.parent_id, s.edge_id, s.depth,
+               coalesce(e.name, n.name) AS name
+        FROM walk s
+        JOIN node n ON n.node_id = s.node_id
+        LEFT JOIN edge e ON e.edge_id = s.edge_id
+        ORDER BY s.depth, s.edge_id, s.node_id
+      mssql: |
+        WITH walk (node_id, parent_id, edge_id, depth) AS (
+          SELECT n.node_id, CAST(NULL AS varchar(64)) COLLATE Latin1_General_100_BIN2_UTF8,
+                 CAST(NULL AS varchar(64)) COLLATE Latin1_General_100_BIN2_UTF8, 0
           FROM node n WHERE n.node_id = :root
           UNION ALL
           SELECT np.node_id, np.parent_id, np.edge_id, w.depth + 1
@@ -1447,6 +1706,19 @@ recursive:
               WHERE w.depth < 256
             )
             SELECT node_id FROM walk)
+      mssql: |
+        WITH walk (node_id, parent_id, edge_id, depth) AS (
+          SELECT n.node_id, CAST(NULL AS varchar(64)) COLLATE Latin1_General_100_BIN2_UTF8,
+                 CAST(NULL AS varchar(64)) COLLATE Latin1_General_100_BIN2_UTF8, 0
+          FROM node n WHERE n.node_id = :root
+          UNION ALL
+          SELECT np.node_id, np.parent_id, np.edge_id, w.depth + 1
+          FROM walk w JOIN node_parent np ON np.parent_id = w.node_id
+          WHERE w.depth < 256
+        )
+        UPDATE edge SET archived = 1
+        WHERE archived = 0
+          AND to_id IN (SELECT node_id FROM walk)
     params: { root: "NodeId at the top of the subtree" }
     returns: rowcount
     consumed_by: [remove_recursive]
@@ -1587,6 +1859,40 @@ maintenance:
         WHERE cv.content_id NOT IN (SELECT node_id FROM valid_lock)
           AND (:volume IS NULL
                OR cv.content_id IN (SELECT node_id FROM node WHERE volume_id = :volume))
+      mssql: |
+        DELETE cv FROM content_version cv
+        JOIN (
+                SELECT cv.content_id, cv.version, cv.chunk_index
+                FROM retention_floor f
+                JOIN content_commit fk
+                  ON fk.content_id = f.content_id AND fk.version = f.floor
+                JOIN content_version cv
+                  ON cv.content_id = f.content_id AND cv.version < f.floor
+                WHERE EXISTS (
+                        SELECT 1 FROM content_commit o
+                        WHERE o.content_id = f.content_id AND o.version < f.floor)
+                  AND (cv.chunk_index >= fk.chunks
+                       OR EXISTS (
+                            SELECT 1 FROM content_version x
+                            WHERE x.content_id = cv.content_id
+                              AND x.chunk_index = cv.chunk_index
+                              AND x.version > cv.version AND x.version <= f.floor))
+                UNION
+                SELECT cv.content_id, cv.version, cv.chunk_index
+                FROM content c
+                JOIN content_version cv
+                  ON cv.content_id = c.node_id AND cv.version > c.version
+                UNION
+                SELECT cv.content_id, cv.version, cv.chunk_index
+                FROM effective_retention er
+                JOIN content_version cv ON cv.content_id = er.node_id
+                WHERE er.keep = 0
+             ) gone
+          ON gone.content_id = cv.content_id AND gone.version = cv.version
+         AND gone.chunk_index = cv.chunk_index
+        WHERE cv.content_id NOT IN (SELECT node_id FROM valid_lock)
+          AND (:volume IS NULL
+               OR cv.content_id IN (SELECT node_id FROM node WHERE volume_id = :volume))
     params: { volume: "VolumeId to scope the sweep, or NULL for all" }
     returns: rowcount
     consumed_by: [prune_content]
@@ -1649,6 +1955,23 @@ maintenance:
           AND (:volume IS NULL
                OR content_id IN (SELECT node_id FROM node WHERE volume_id = :volume))
       mariadb: |
+        DELETE k FROM content_commit k
+        JOIN (
+                SELECT k.content_id, k.version
+                FROM retention_floor f
+                JOIN content_commit k
+                  ON k.content_id = f.content_id AND k.version < f.floor
+                UNION
+                SELECT k.content_id, k.version
+                FROM effective_retention er
+                JOIN content_commit k ON k.content_id = er.node_id
+                WHERE er.keep = 0
+             ) gone
+          ON gone.content_id = k.content_id AND gone.version = k.version
+        WHERE k.content_id NOT IN (SELECT node_id FROM valid_lock)
+          AND (:volume IS NULL
+               OR k.content_id IN (SELECT node_id FROM node WHERE volume_id = :volume))
+      mssql: |
         DELETE k FROM content_commit k
         JOIN (
                 SELECT k.content_id, k.version

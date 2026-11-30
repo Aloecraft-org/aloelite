@@ -2652,3 +2652,76 @@ warnings`, the crate's tests and the shared-store script on MariaDB
 
 Not done: TLS; a wire code for `FsError::Store`; `aloelite-fuse` on a
 server store; reconnecting after a lost connection.
+
+## 2026-11-30 Storage backends, step 5a: SQL Server in the Python engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"; the Rust backends merged in #78), not from the roadmap.
+
+Plan:
+1. Find out whether it is practical: a server to test on here, a driver
+   a small host can install, and how far the statements are from T-SQL.
+2. `schema.mssql.sql`, `backends/mssql.py`, the statements' T-SQL forms.
+3. The whole engine suite on a server through conftest.py, then tests of
+   what this backend does its own way.
+4. CI job, docs.
+
+What step 1 found:
+- SQL Server 2025 installs from Microsoft's apt repository and runs in
+  this container without systemd. `python-tds` is pure Python and
+  connects.
+- The floor is SQL Server 2025 (or Azure SQL): `||`, which the
+  statements use, arrived there. 2022 would need every such statement
+  written again.
+- A comparison pads trailing spaces under every collation, so 'a' and
+  'a ' are one name unless the length is compared too.
+- A recursive step may hold no aggregate, TOP or outer join.
+
+Design decisions:
+- Text is varchar under Latin1_General_100_BIN2_UTF8: UTF-8, code point
+  order. Ids varchar(64), names varchar(1020) (255 four-byte
+  characters), because a key column needs a length.
+- A name is compared with its length in bytes (DATALENGTH), in the
+  schema and in the statements. The xattr primary key cannot do that:
+  two xattrs of one file that differ only in trailing spaces collide.
+- Triggers fire per statement here, so the guards are AFTER triggers
+  over `inserted`/`deleted` that THROW 51000; that ends the transaction,
+  and `rollback` runs only if one is still open. `UPDATE(column)` is the
+  reference's `UPDATE OF column`.
+- 29 statements have a T-SQL form. Two walks (resolve_path, path_of)
+  are a batch with a WHILE loop and a table variable.
+- A recursive walk stops at 100 steps unless its statement says
+  `OPTION (MAXRECURSION 0)`, and a view cannot say it, so the backend
+  appends it to every query that does not already carry an OPTION.
+- The write lock is `sp_getapplock`, owned by the transaction. A new
+  store's first open tries to turn READ_COMMITTED_SNAPSHOT on, so that
+  readers do not wait for a writer; where it may not, readers wait.
+- The driver's cursor is read to the end of its stream on every
+  statement: an error a later statement of a batch raised is only
+  there.
+- `?ssl_ca=/path` or `?ssl_ca=system` encrypts and verifies. The extra
+  caps pyOpenSSL below 26.2, which removed the call python-tds 1.17
+  checks the server's name with.
+
+Done:
+- `aloelite/sql/schema.mssql.sql`, `aloelite/backends/mssql.py`, the
+  `mssql:` dialect of 29 templates, extra `mssql`, registry entry.
+- conftest.py: `_Mssql`, a database per store.
+- tests/test_mssql.py (23 tests). tests/test_schema_parity.py reads the
+  guarded CREATE forms. Two tests' own SQL lost a `LIMIT 1` that
+  `fetchone` already made.
+- CI job `mssql` (2025). doc/REFERENCE.md.
+
+Checks: `pytest tests` with `ALOELITE_TEST_STORE=mssql://...` on SQL
+Server 2025: 487 passed, 46 skipped; on SQLite: 486 passed. `ruff`.
+Tried by hand: the CLI, `aloelite-admin export` in both directions, an
+encrypted connection against a certificate of my own (wrong CA and
+wrong host name are refused).
+
+Not done:
+- Azure SQL itself was not tried: there is no account to try it on.
+- The Rust engine (step 5b). There is no synchronous pure-Rust TDS
+  driver; `tiberius` is async and would bring a runtime into the CLI.
+- No test of the encrypted connection in CI: the service container's
+  certificate is not one the job has.
+- Drive manager and FUSE on a server store, as on the other two.

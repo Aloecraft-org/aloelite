@@ -54,6 +54,15 @@ postgres = [
 mariadb = [
     "PyMySQL>=1.1",
 ]
+# A volume store in a SQL Server or Azure SQL database
+# (aloelite/backends/mssql.py): Aloelite("mssql://..."). Loaded only when
+# such a reference is opened. python-tds is pure Python; pyOpenSSL is what it
+# encrypts a connection with, which Azure SQL requires. python-tds 1.17
+# checks the server's name with a call pyOpenSSL 26.2 removed: hence the cap.
+mssql = [
+    "python-tds>=1.16",
+    "pyOpenSSL>=24,<26.2",
+]
 test = [
     "pytest",
     # Drives manager/test_s3.py as a REAL S3 client. The S3 frontend exists so

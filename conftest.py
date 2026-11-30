@@ -4,10 +4,11 @@ Runs the test suite against a storage backend other than SQLite.
 
     ALOELITE_TEST_STORE=postgresql://user@host/db pytest
     ALOELITE_TEST_STORE=mariadb://user:password@host/db pytest
+    ALOELITE_TEST_STORE=mssql://user:password@host/db pytest
 
 With the variable set, every store a test opens by a SQLite reference
 (":memory:" or a file path) is opened in a store of its own on that server
-instead (a schema on PostgreSQL, a database on MariaDB): a new one per
+instead (a schema on PostgreSQL, a database on the others): a new one per
 ":memory:", the same one for the same path, so a test that closes a file and
 opens it again finds its data. The stores are dropped when the test ends.
 Unset, nothing here does anything.
@@ -103,7 +104,41 @@ class _Mariadb:
         )
 
 
-_SERVERS = {"postgresql": _Postgres, "postgres": _Postgres, "mariadb": _Mariadb}
+class _Mssql(_Mariadb):
+    """Each store is a database of the server, as on MariaDB."""
+
+    schema_file = "schema.mssql.sql"
+
+    def create(self, name):
+        admin = self._admin()
+        admin.execute(f"IF DB_ID('{name}') IS NULL CREATE DATABASE [{name}]")
+        admin.close()
+
+    def drop(self, names):
+        admin = self._admin()
+        for name in names:
+            admin.execute(
+                f"IF DB_ID('{name}') IS NOT NULL BEGIN "
+                f"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+                f"DROP DATABASE [{name}] END"
+            )
+        admin.close()
+
+    def qmark(self, conn, sql, params):
+        from aloelite.backends.mssql import _binds, _sent
+
+        return conn.execute(
+            _binds(sql)[0].replace("?", "%s"),
+            tuple(_sent(value) for value in params) if params else None,
+        )
+
+
+_SERVERS = {
+    "postgresql": _Postgres,
+    "postgres": _Postgres,
+    "mariadb": _Mariadb,
+    "mssql": _Mssql,
+}
 SERVER = _SERVERS[STORE.split("://")[0]]() if STORE else None
 
 
