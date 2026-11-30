@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING
 
 from . import errors
 from . import operations as ops
+from .backends import backend_for
 from .db import Db
 from .descriptor import Descriptor
 from .models import (
@@ -70,7 +71,12 @@ def _spec(primary: str, legacy: str) -> _FsPath:
 
 
 _DEFAULT_TEMPLATES = _spec("config/sql-templates.yaml", "../config/sql-templates.yaml")
-_DEFAULT_SCHEMA = _spec("sql/schema.sql", "../sql/schema.sql")
+
+
+def _default_schema(path: object) -> _FsPath:
+    """The schema script of the backend `path` names."""
+    name = backend_for(path).schema_file
+    return _spec(f"sql/{name}", f"../sql/{name}")
 
 
 class Aloelite:
@@ -81,7 +87,7 @@ class Aloelite:
         path: str | _FsPath = ":memory:",
         *,
         templates_path: str | _FsPath = _DEFAULT_TEMPLATES,
-        schema_path: str | _FsPath | None = _DEFAULT_SCHEMA,
+        schema_path: str | _FsPath | None = None,
         ensure_schema: bool = True,
         check_same_thread: bool = True,
     ) -> None:
@@ -90,7 +96,9 @@ class Aloelite:
         self._db = Db.open(
             path,
             templates_path,
-            schema_path=schema_path if ensure_schema else None,
+            schema_path=(schema_path or _default_schema(path))
+            if ensure_schema
+            else None,
             check_same_thread=check_same_thread,
         )
 
