@@ -103,6 +103,7 @@ pub async fn health(State(app): State<Shared>) -> Response {
 
 pub async fn status(State(app): State<Shared>, req: Req) -> Response {
     let admin = true; // until sign-in: everyone sees what an admin sees
+    let missing = app.mounts.missing();
     let _ = &req;
     let address = app.listen.as_ref().map(|l| {
         json!({
@@ -118,7 +119,15 @@ pub async fn status(State(app): State<Shared>, req: Req) -> Response {
             "version": VERSION,
             "checkout": Value::Null,
             "started": app.started,
-            "mounts": {"on": false, "missing": crate::app::MOUNTS_OFF, "dir": Value::Null},
+            "mounts": {
+                "on": missing.is_none(),
+                "missing": missing,
+                "dir": if missing.is_none() && admin {
+                    json!(app.mounts.dir.as_ref().map(|d| d.to_string_lossy()))
+                } else {
+                    Value::Null
+                },
+            },
             "webdav": {"on": app.webdav},
             "s3": {"on": false},
             "sign_in": {"on": false},
@@ -150,10 +159,10 @@ pub async fn policy(State(app): State<Shared>, req: Req) -> Response {
         "chunk_size".into(),
         json!({"min": low, "max": high, "default": default}),
     );
-    out.insert(
-        "host_mount".into(),
-        json!({"allowed": false, "missing": crate::app::MOUNTS_OFF}),
-    );
+    out.insert("host_mount".into(), {
+        let missing = app.mounts.missing();
+        json!({"allowed": missing.is_none(), "missing": missing})
+    });
     json(200, Value::Object(out))
 }
 

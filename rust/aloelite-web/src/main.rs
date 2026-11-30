@@ -15,9 +15,12 @@
 //!   store     volumes.json, the volume registry
 //!   state     drive-manager.db: the history and Pinned and Recent
 //!   registry  held engine sessions, one connection per attached client
+//!   mounts    FUSE mounts on the host, one aloelite-fuse child each
+//!   host_mounts   a drive's directory and its volumes' mounts in it
 //!   app       what every route shares
 //!   routes    the route table
 //!   service, drives, files   the routes
+//!   mounted_files   the files routes through a host mount
 
 // A refusal is an axum Response all the way up; it is the cold path, so its
 // size does not matter.
@@ -27,6 +30,9 @@ mod app;
 mod config;
 mod drives;
 mod files;
+mod host_mounts;
+mod mounted_files;
+mod mounts;
 mod registry;
 mod routes;
 mod service;
@@ -43,7 +49,7 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_ROOT: &str = ".aloelite";
 pub const USAGE: &str = "\
 usage: aloelite-web [-h] [-v] [-p PORT] [--host HOST] [--root ROOT] [--config PATH]
-                    [--auth {cookie,off}]
+                    [--auth {cookie,off}] [--mount-dir PATH]
 
 Aloelite web manager: browse, upload, and download files in aloelite
 filesystems from a browser.
@@ -60,12 +66,15 @@ options:
                     the data directory, if it exists)
   --auth {cookie,off}
                     client auth for encrypted volume content (default cookie)
+  --mount-dir PATH  mount drives on this host under PATH, made if it is not
+                    there; needs fuse3 and aloelite-fuse beside this program,
+                    and no root. A drive is mounted at PATH/<name>
 
 Environment variables ALOELITE_API_PORT, ALOELITE_API_HOST, ALOELITE_ROOT,
-ALOELITE_CONFIG and ALOELITE_AUTH are honored when the corresponding flag is
-absent.
+ALOELITE_CONFIG, ALOELITE_AUTH and ALOELITE_MNT are honored when the
+corresponding flag is absent.
 
-Not in this build yet: FUSE mounts (--fuse, --mount-dir), sign-in, WebDAV
+Not in this build yet: the container's mounts (--fuse), sign-in, WebDAV
 (--webdav), S3 and TLS. Each one is refused at start rather than ignored.
 ";
 
@@ -76,13 +85,13 @@ pub const FLAGS: &[(&str, &str)] = &[
     ("--root", "ALOELITE_ROOT"),
     ("--config", "ALOELITE_CONFIG"),
     ("--auth", "ALOELITE_AUTH"),
+    ("--mount-dir", "ALOELITE_MNT"),
 ];
 
 /// Settings of the reference this build does not serve yet, and what
 /// asking for one says.
 pub const NOT_YET: &[(&str, &str)] = &[
-    ("--fuse", "FUSE mounts"),
-    ("--mount-dir", "FUSE mounts"),
+    ("--fuse", "the container's mounts"),
     ("--webdav", "WebDAV"),
     ("--tls-cert", "TLS"),
     ("--tls-key", "TLS"),
@@ -90,7 +99,6 @@ pub const NOT_YET: &[(&str, &str)] = &[
     ("--hash-password", "sign-in"),
 ];
 pub const NOT_YET_ENV: &[(&str, &str)] = &[
-    ("ALOELITE_MNT", "FUSE mounts"),
     ("ALOELITE_WEBDAV", "WebDAV"),
     ("ALOELITE_S3", "S3"),
     ("ALOELITE_TLS_CERT", "TLS"),
@@ -211,7 +219,23 @@ fn run() -> Result<(), String> {
         cfg.int("events.keep"),
     )
     .map_err(|e| format!("{}: {e}", state::STATE_NAME))?;
-    let preflight = preflight(&root, &store);
+    let mount_dir = match setting("--mount-dir") {
+        Some(d) => {
+            let d = match d.strip_prefix("~/") {
+                Some(rest) => std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_default()
+                    .join(rest),
+                None => PathBuf::from(d),
+            };
+            let d = std::path::absolute(&d).unwrap_or(d);
+            std::fs::create_dir_all(&d).map_err(|e| format!("--mount-dir {}: {e}", d.display()))?;
+            Some(d)
+        }
+        None => None,
+    };
+    let mounts = mounts::Supervisor::new(mount_dir);
+    let preflight = preflight(&root, &store, &mounts);
     let registry = registry::Registry::default();
     registry.drive_limit.store(
         cfg.int("policy.max_drive_size"),
@@ -233,7 +257,14 @@ fn run() -> Result<(), String> {
         cookie_auth: auth == "cookie",
         webdav: false,
         preflight,
+        mounts,
     });
+    for mounted in host_mounts::auto_mount_all(&app) {
+        match mounted {
+            Ok(mp) => println!("  auto-mounted {mp}"),
+            Err(why) => eprintln!("warning: auto-mount {why}"),
+        }
+    }
     app.state.note(state::Event {
         kind: "manager.started",
         ..Default::default()
@@ -250,7 +281,11 @@ fn run() -> Result<(), String> {
         println!("  config: {source}");
     }
     println!("  sign-in: off (configure an admin to turn it on)");
-    println!("  mode: direct only (browser access)");
+    match (&app.mounts.dir, app.mounts.missing()) {
+        (Some(dir), None) => println!("  mounts: {}", dir.display()),
+        (Some(_), Some(why)) => println!("  mounts: off ({why})"),
+        (None, _) => println!("  mode: direct only (browser access)"),
+    }
     if !service::LOOPBACK.contains(&host.as_str()) {
         eprintln!(
             "warning: binding {host}: the manager API has no authentication — anyone who can \
@@ -298,18 +333,70 @@ fn run() -> Result<(), String> {
             let _ = app.registry.lock(&rec);
         }
     }
+    // and so do the host's mounts
+    end_host_mounts(&app.store, &app.mounts);
+    app.mounts.shutdown();
     Ok(())
 }
 
 /// The start's checks, as GET /health reports them. Direct sessions die
 /// with the process, so a record still marked attached is cleared.
-fn preflight(root: &std::path::Path, store: &store::Store) -> Vec<serde_json::Value> {
-    let mut out = vec![json!({
-        "name": "direct-only mode",
-        "ok": true,
-        "fatal": false,
-        "detail": "FUSE checks skipped (this build makes no FUSE mounts)",
-    })];
+/// Every mount on the host a record says this server holds, ended, and
+/// the records cleared: at the end of a run, and at the start of the next
+/// for whatever an unclean stop left.
+fn end_host_mounts(store: &store::Store, mounts: &mounts::Supervisor) -> usize {
+    let mut ended = 0;
+    for mut rec in store.list() {
+        if rec.mounted && rec.frontend.as_deref() == Some(app::FRONTEND_FUSE) {
+            if let Some(mp) = rec.mountpoint.as_deref() {
+                mounts.unmount(std::path::Path::new(mp));
+            }
+            rec.mounted = false;
+            rec.mountpoint = None;
+            rec.frontend = None;
+            store.put(&rec);
+            ended += 1;
+        }
+    }
+    for mut fsr in store.list_fs() {
+        if let Some(mp) = fsr.mountpoint.take() {
+            mounts.unmount_drive(std::path::Path::new(&mp));
+            fsr.mount_name = None;
+            store.put_fs(&fsr);
+            ended += 1;
+        }
+    }
+    ended
+}
+
+fn preflight(
+    root: &std::path::Path,
+    store: &store::Store,
+    mounts: &mounts::Supervisor,
+) -> Vec<serde_json::Value> {
+    let mut out = vec![match (&mounts.dir, mounts.missing()) {
+        (None, _) => json!({
+            "name": "direct-only mode",
+            "ok": true,
+            "fatal": false,
+            "detail": "FUSE checks skipped (start with --mount-dir PATH to mount)",
+        }),
+        (Some(dir), missing) => json!({
+            "name": format!("FUSE mounts under {}", dir.display()),
+            "ok": missing.is_none(),
+            "fatal": false,
+            "detail": missing.unwrap_or_default(),
+        }),
+    }];
+    let stale = end_host_mounts(store, mounts);
+    if stale > 0 {
+        out.push(json!({
+            "name": "stale host mounts",
+            "ok": true,
+            "fatal": false,
+            "detail": format!("{stale} cleared (mounts end with the manager process)"),
+        }));
+    }
     let probe = root.join(format!(".write-probe-{}", store::new_id()));
     let writable = std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(&probe);

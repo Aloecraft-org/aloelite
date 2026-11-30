@@ -67,6 +67,8 @@ pub struct App {
     /// The host's switch for the WebDAV frontend.
     pub webdav: bool,
     pub preflight: Vec<Value>,
+    /// FUSE mounts on the host (--mount-dir), or none.
+    pub mounts: crate::mounts::Supervisor,
 }
 
 pub type Shared = Arc<App>;
@@ -379,8 +381,15 @@ impl App {
         self.client_guard(req, rec)
     }
 
+    /// Where the host sees a mount: under the mount directory when the
+    /// server mounts on the host itself, else under HOST_MNT_PREFIX (the
+    /// container's /mnt as the host sees it).
     pub fn host_path(&self, leaf: &str) -> String {
-        format!("{}/{leaf}", HOST_MNT_PREFIX.trim_end_matches('/'))
+        let prefix = match &self.mounts.dir {
+            Some(dir) => dir.to_string_lossy().into_owned(),
+            None => HOST_MNT_PREFIX.to_owned(),
+        };
+        format!("{}/{leaf}", prefix.trim_end_matches('/'))
     }
 
     fn under_drive(&self, rec: &VolumeRecord, fsr: Option<&FilesystemRecord>) -> bool {

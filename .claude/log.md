@@ -2335,3 +2335,66 @@ Done in slice 2 (branch claude/project-thread-1cwqmz-2, stacked on -1):
 - Green on Python and on Rust as they were: the Rust server needed no
   change. Once a volume is locked its files routes answer 409 (not
   attached), not 401; the tests say so.
+
+Slice 3 started (branch claude/project-thread-1cwqmz-3, stacked on -1):
+- conformance/manager/test_mounts.py, 14 tests over real kernel mounts
+  with --mount-dir: status and policy, the drive's directory and a
+  volume per subdirectory, the files routes through a mount, an
+  encrypted volume waiting for its PIN, pins, twice/404, one frontend,
+  a host mount ending a browser's session, unmounting a drive or one
+  volume, deleting a drive, the history, mounts ending with the server.
+  Each skips where /health/status says mounts are off. 14/14 on Python
+  (pyfuse3 needed libfuse3-dev from apt in this container).
+- On Rust they fail: --mount-dir is refused at start. Not pushed as a PR
+  until Rust passes, so the manager-rust job stays green.
+Plan for the Rust side, next run:
+- mounts.rs: one `aloelite-fuse -f FILE -v NAME --pin-env VAR MOUNTPOINT`
+  child per volume (PIN in the child's environment only), ready when
+  /proc/mounts lists the mountpoint, a wrong PIN read from the child's
+  exit; unmount with fusermount3 -u then wait; every child unmounted at
+  shutdown. aloelite-fuse found beside aloelite-web, else on PATH.
+- api.py's _volume_dir naming (dedupe to ids), mount_filesystem,
+  unmount_filesystem, the FUSE branch of mount_volume/unmount_volume,
+  persist and auto-mount at start (pin_env/pin_file), preflight's FUSE
+  checks, status/policy mounts on.
+- The files routes' FUSE branch over std::fs under the mountpoint
+  (api.py _files_root/_safe_join), same shapes as the direct branch.
+- rust/aloelite-web/src/mounts.rs written: Supervisor (one aloelite-fuse
+  child per mount, PIN through ALOELITE_MOUNT_PIN + --pin-env, ready on
+  /proc/mounts, "wrong PIN" on the child's stderr -> BadPin, fusermount3
+  -u then -uz, shutdown), unit-tested. Not wired yet, so clippy reports
+  it unused on this branch.
+Left for the next run, in order: App.mounts + --mount-dir/ALOELITE_MNT
+in main.rs (host_path is the mountpoint itself when a mount dir is set:
+api.py host_mnt_prefix); status/policy from Supervisor::missing();
+_dir_name/_volume_dir (MOUNT_NAME_RE [A-Za-z0-9_][A-Za-z0-9._-]{0,127},
+fill "-", fall back to the id); mount_filesystem (name taken 409, pins,
+_mount_to_drive reasons "mounted elsewhere"/"PIN required"/"wrong
+PIN"/"not ready in time", every volume failing -> 500 and the directory
+removed); unmount_filesystem; mount_volume/unmount_volume FUSE branch
+(_fuse_mount ends direct sessions first, events volume.mounted with
+host_path); mount_status ready via is_active; delete drive/volume
+unmounting first; the files routes through the mountpoint; shutdown
+unmounting everything; then test_mounts.py on Rust, CI (manager-rust
+needs fuse3 and /dev/fuse), a PR.
+Stopped at the 60-minute run limit (authority.yaml limits.run_minutes).
+
+Run continued 14:24 UTC on the coordinator's word ("continue with slice
+3 and onward"; Michael's 13:46 message attached). Slice 3 finished:
+- host_mounts.rs (dir_name, volume_dir, fuse_mount ending sessions
+  first, mount_to_drive, unmount_drive, auto_mount_all for persist),
+  mounted_files.rs (the files routes through a mountpoint), the drive
+  and volume mount routes in drives.rs, --mount-dir/ALOELITE_MNT,
+  status/policy from Supervisor::missing(), preflight clearing stale
+  host mounts, every mount ended at shutdown.
+- persist: a test added (mount, restart over the same data folder,
+  mounted again; encrypted needs pin_env or pin_file; a hand unmount
+  forgets it). start_server.again(s) in conftest starts a server over
+  s's data folder.
+- 109/109 on Python and on Rust (through `aloelite web`). Browser checks
+  on Rust: browser_check, drives_check (also with --mount-dir),
+  status_check, ui_check, info_check. CI manager-rust gets fuse3,
+  builds aloelite-fuse, and runs ui_check and info_check too.
+- Not ported in this slice: --fuse (the container layout, mounts under
+  /mnt seen by the host at HOST_MNT_PREFIX) and allow_other; a host mount
+  is for the server's own user.
