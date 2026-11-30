@@ -161,7 +161,10 @@ def run(page, manager):
     check("a page older than the drive manager says it restarted", settles(
         page, "document.querySelector('#statusToggle').innerText.includes('Restarted')"
     ))
-    check("it offers a reload", page.locator("#statusReload").is_visible())
+    # the button is shown on a later tick than the text: wait for it too
+    check("it offers a reload", settles(
+        page, "document.querySelector('#statusReload').offsetParent !== null"
+    ))
     shot(page, "status-restarted.png")
     page.locator("#statusReload").click()
     page.wait_for_selector("#railStatus .rs-dot.ok", timeout=8000)
