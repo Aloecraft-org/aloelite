@@ -25,6 +25,7 @@ tour.
 - [Command Line](#command-line)
 - [FUSE](#fuse)
 - [PostgreSQL](#postgresql)
+- [MariaDB](#mariadb)
 - [WebDAV](#webdav)
 - [Drive Manager](#drive-manager)
     + [API](#api)
@@ -350,6 +351,22 @@ The store is the same tables in the same schema era, so `export` moves a
 volume between a file and a database in either direction. Writers take
 turns, as they do on a file. The drive manager, the Rust build and the
 install script work on files only.
+
+## MariaDB
+
+The Python engine can also keep a volume store in a MariaDB database
+(10.6 or later; MySQL is not supported). One database holds one store:
+
+```bash
+pip install 'aloelite[mariadb]'
+aloelite -f mariadb://user:password@host/dbname volume create photos
+aloelite-admin -f photos.sqlite -v photos export mariadb://user:password@host/dbname
+```
+
+A server on a unix socket is `mariadb://user@/dbname?unix_socket=/path`.
+Everything said of a PostgreSQL store holds here, with two limits of its
+own: a name is at most 255 characters, and a chunk must fit the server's
+`max_allowed_packet`.
 
 ## WebDAV
 

@@ -156,6 +156,47 @@ jobs:
       run: |
         pytest tests
 
+  # The same, against a MariaDB store (aloelite/backends/mariadb.py): there
+  # conftest.py gives each store a database of its own, so the tests connect
+  # as root. 10.6 is the floor the backend accepts.
+  mariadb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        mariadb-version: ["10.6", "11.4"]
+    services:
+      mariadb:
+        image: mariadb:${{ matrix.mariadb-version }}
+        env:
+          MARIADB_ROOT_PASSWORD: mariadb
+          MARIADB_DATABASE: aloelite
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      ALOELITE_TEST_STORE: mariadb://root:mariadb@127.0.0.1:3306/aloelite
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e .[test,mariadb]
+
+    - name: Run the engine tests on MariaDB
+      run: |
+        pytest tests
+
   # Full suite against sqlite at EXACTLY the capability floor (3.45.0, first
   # jsonb release). setup-python's CPython links libsqlite3 dynamically, so
   # LD_LIBRARY_PATH swaps the library without rebuilding Python. Guards the
