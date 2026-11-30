@@ -2094,3 +2094,28 @@ Found and not fixed:
 Checks: ruff 0.15.8, technoproj check, technoproj-changelog check and
 consistency, technoproj release check-workflow; pytest (1008 passed, 6
 skipped). No Rust file changed and cargo was not run here; CI runs it.
+
+## 2026-11-30 keep pull requests into dev current
+
+Plan: #59 went stale with conflicts while #60 to #63 merged into `dev`, and
+nothing noticed. The owner said yes to two fixes: changelog fragments
+(technoproj #28) and bringing every open pull request into `dev` up to
+date whenever `dev` moves. Here, the second: a workflow on push to `dev`.
+
+Done:
+- `.github/workflows/sync-prs.yml` and `script/sync_prs.py`. For each open
+  pull request into `dev` from this repository: a conflict gets the label
+  `conflicts-with-dev` and one comment; a clean one that is behind gets
+  `dev` merged into its branch (the REST "update branch") and CI/CD
+  dispatched on it, since a push made with the workflow token starts no
+  `pull_request` run; a current one loses a stale label. It never merges
+  a pull request and changes no repository setting.
+- tests/test_sync_prs.py: the decision and the calls each action makes.
+- technoproj #28 brought up to date with technoproj main (its changelog
+  conflicted, the case it fixes) and marked ready; 144 tests pass.
+
+Learned: a run whose branch this workflow updated has its next push
+refused until it fetches and merges its own branch.
+
+Next: the owner merges technoproj #28 and cuts a technoproj release; then
+a pull request into `dev` moves the pin and turns on `fragments`.
