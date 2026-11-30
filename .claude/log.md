@@ -2536,3 +2536,20 @@ failed on exactly that. The check now takes the flag from
 ALOELITE_STATUS_MOUNT_FLAG (default --fuse) and the manager-rust step
 sets --mount-dir. Not done: `--fuse` on a plain host in the Rust server,
 which is the Rust port's to add; the setting goes when it has.
+
+## 2026-11-30 aloelite-web: --fuse and the install script
+
+Plan: port PR #65's `--fuse` to the Rust drive manager (mounts under
+`<root>/mounts` on a host, the container layout and its start checks
+only where /mnt is rshared and CAP_SYS_ADMIN holds, the new "start with
+--fuse" wording), hold both servers to it with
+`conformance/manager/test_layout.py`, drop #65's
+`ALOELITE_STATUS_MOUNT_FLAG` stopgap, then ship `aloelite-web` on Linux
+in install.sh and release.yml. Stacked on #65's branch.
+
+Done: all of the above; RELEASING.md's asset table lists
+`aloelite_web_<platform>`; test-installer.sh checks it on dash and bash.
+HTTP suite 238 passed on Rust; test_layout 4/4 on both servers.
+
+Next: Michael decides keep-or-retire for the Python manager now that
+Rust passes the suite.

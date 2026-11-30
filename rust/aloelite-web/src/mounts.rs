@@ -5,7 +5,11 @@
 //! when the server stops.
 //!
 //! Entry points:
-//!   Supervisor::new(dir)          mounts under `dir`, or none when None
+//!   Supervisor::new(dir)          mounts on the host under `dir`, or none
+//!                                 when None (--mount-dir)
+//!   Supervisor::container()       mounts under CONTAINER_MNT (--fuse)
+//!   in_container_layout()         whether --fuse keeps the container's layout
+//!   container_checks()            the container's preflight, as Python's
 //!   Supervisor::missing()         why mounts are off, or None
 //!   Supervisor::mount(...)        one volume at a mountpoint
 //!   Supervisor::unmount(mp)       end one mount, remove its directory
@@ -21,6 +25,13 @@
 //!   STOP_SECONDS      how long a child has to exit once unmounted
 //!   POLL              how often both are looked at
 //!   WRONG_PIN         what the child says when the PIN is wrong
+//!   CONTAINER_MNT     where --fuse mounts in a container, which the host
+//!                     shares (rshared)
+//!   HOST_MNT_NAME     where --fuse mounts on a host: in the data folder
+//!   DEV_FUSE          the device a mount opens
+//!   HOST_SEES         where the host finds CONTAINER_MNT (app::HOST_MNT_PREFIX)
+//!   FUSE_CONF         where a host lets its users ask for allow_other
+//!   CAP_SYS_ADMIN_BIT the capability a container mounts with
 //!
 //! Fan-out: MountErr, what a mount can fail with, and the reason each
 //! gives the routes.
@@ -39,6 +50,13 @@ pub const READY_SECONDS: u64 = 15;
 pub const STOP_SECONDS: u64 = 10;
 pub const POLL: Duration = Duration::from_millis(20);
 pub const WRONG_PIN: &str = "wrong PIN";
+pub const CONTAINER_MNT: &str = "/mnt";
+pub const DEV_FUSE: &str = "/dev/fuse";
+/// where --fuse mounts on a host: this, in the data folder
+pub const HOST_MNT_NAME: &str = "mounts";
+pub const HOST_SEES: &str = crate::app::HOST_MNT_PREFIX;
+pub const FUSE_CONF: &str = "/etc/fuse.conf";
+pub const CAP_SYS_ADMIN_BIT: u32 = 21;
 
 #[derive(Debug)]
 pub enum MountErr {
@@ -67,14 +85,36 @@ impl std::fmt::Display for MountErr {
 }
 
 pub struct Supervisor {
+    /// where mounts are made, or None: no mounts
     pub dir: Option<PathBuf>,
+    /// where the host finds `dir`: itself on the host, HOST_SEES in a
+    /// container
+    pub shown: Option<PathBuf>,
+    /// the container's layout (--fuse), not the host's (--mount-dir)
+    pub container: bool,
+    /// mounts ask for allow_other: always in a container, where other
+    /// containers reach them; on the host only where it lets this user
+    allow_other: bool,
     children: Mutex<HashMap<PathBuf, Child>>,
 }
 
 impl Supervisor {
     pub fn new(dir: Option<PathBuf>) -> Self {
         Supervisor {
+            shown: dir.clone(),
             dir,
+            container: false,
+            allow_other: allow_other_usable(),
+            children: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn container() -> Self {
+        Supervisor {
+            dir: Some(PathBuf::from(CONTAINER_MNT)),
+            shown: Some(PathBuf::from(HOST_SEES)),
+            container: true,
+            allow_other: true,
             children: Mutex::new(HashMap::new()),
         }
     }
@@ -84,8 +124,11 @@ impl Supervisor {
         if self.dir.is_none() {
             return Some(crate::app::MOUNTS_OFF.to_owned());
         }
-        if !Path::new("/dev/fuse").exists() {
+        if !Path::new(DEV_FUSE).exists() {
             return Some("FUSE mounts are off: /dev/fuse is missing".into());
+        }
+        if !dev_fuse_opens() {
+            return Some("FUSE mounts are off: /dev/fuse is not open to this user".into());
         }
         if find_program(UNMOUNT_PROGRAM).is_none() {
             return Some(format!(
@@ -132,6 +175,9 @@ impl Supervisor {
         let program = find_program(FUSE_PROGRAM).expect("checked by missing()");
         let mut cmd = Command::new(program);
         cmd.arg("-f").arg(file).arg("-v").arg(volume);
+        if self.allow_other {
+            cmd.arg("--allow-other");
+        }
         if let Some(pin) = pin {
             cmd.arg("--pin-env").arg(PIN_ENV).env(PIN_ENV, pin);
         } else {
@@ -226,6 +272,139 @@ impl Supervisor {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Child>> {
         self.children.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+// depth: the container's preflight, as manager/engine/preflight.py's
+
+/// (name, ok, fatal, detail) of each check --fuse makes before it starts:
+/// what a container needs to mount where the host sees it.
+pub fn container_checks() -> Vec<(String, bool, bool, String)> {
+    let mut out = Vec::new();
+    let (fuse, detail) = if !Path::new(DEV_FUSE).exists() {
+        (false, "/dev/fuse missing — pass --device /dev/fuse")
+    } else if !dev_fuse_opens() {
+        // fusermount3 opens the device as the user who asked, not as root
+        (false, "/dev/fuse is not open to this user")
+    } else {
+        (true, "")
+    };
+    out.push(("/dev/fuse present".into(), fuse, true, detail.into()));
+    let cap = cap_sys_admin();
+    out.push((
+        "CAP_SYS_ADMIN available".into(),
+        cap.is_ok(),
+        true,
+        cap.err().unwrap_or_default(),
+    ));
+    let mnt = format!("{CONTAINER_MNT} rshared");
+    let shared = rshared(CONTAINER_MNT);
+    out.push((mnt, shared.is_ok(), true, shared.err().unwrap_or_default()));
+    let fusermount = find_program(UNMOUNT_PROGRAM).is_some();
+    out.push((
+        format!("{UNMOUNT_PROGRAM} present"),
+        fusermount,
+        true,
+        if fusermount {
+            String::new()
+        } else {
+            format!("{UNMOUNT_PROGRAM} not on PATH — install fuse3")
+        },
+    ));
+    let allowed = user_allow_other();
+    out.push((
+        "allow_other permitted".into(),
+        allowed.is_ok(),
+        false,
+        allowed
+            .err()
+            .map(|why| format!("{why} (consumer containers may not see the mount)"))
+            .unwrap_or_default(),
+    ));
+    out
+}
+
+/// Whether this process stands where the container's layout needs it: /mnt
+/// is a mount the host shares, and it may mount. --fuse keeps that layout
+/// there, and mounts in the data folder anywhere else.
+pub fn in_container_layout() -> bool {
+    rshared(CONTAINER_MNT).is_ok() && cap_sys_admin().is_ok()
+}
+
+fn dev_fuse_opens() -> bool {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(DEV_FUSE)
+        .is_ok()
+}
+
+fn cap_sys_admin() -> Result<(), String> {
+    let status = std::fs::read_to_string("/proc/self/status")
+        .map_err(|e| format!("cannot read /proc/self/status: {e}"))?;
+    let line = status
+        .lines()
+        .find_map(|l| l.strip_prefix("CapEff:"))
+        .ok_or("CapEff line not found in /proc/self/status")?;
+    let caps = u64::from_str_radix(line.trim(), 16).unwrap_or(0);
+    if caps & (1 << CAP_SYS_ADMIN_BIT) != 0 {
+        Ok(())
+    } else {
+        Err("CAP_SYS_ADMIN not in CapEff — run --privileged or --cap-add SYS_ADMIN".into())
+    }
+}
+
+/// Whether /proc/self/mountinfo gives `mnt` shared propagation: a
+/// `shared:N` tag among the optional fields before ` - `.
+fn rshared(mnt: &str) -> Result<(), String> {
+    let info = std::fs::read_to_string("/proc/self/mountinfo")
+        .map_err(|e| format!("cannot read mountinfo: {e}"))?;
+    rshared_in(&info, mnt)
+}
+
+fn rshared_in(info: &str, mnt: &str) -> Result<(), String> {
+    for line in info.lines() {
+        let Some((pre, _)) = line.split_once(" - ") else {
+            continue;
+        };
+        let fields: Vec<&str> = pre.split_whitespace().collect();
+        if fields.len() < 5 || fields[4] != mnt {
+            continue;
+        }
+        return if fields[6..].iter().any(|t| t.starts_with("shared:")) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{mnt} has no shared propagation — mount with :rshared"
+            ))
+        };
+    }
+    Err(format!("no mountinfo entry for {mnt}"))
+}
+
+fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions and cannot fail
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// Whether FUSE_CONF has an uncommented user_allow_other.
+fn user_allow_other() -> Result<(), String> {
+    let conf = std::fs::read_to_string(FUSE_CONF)
+        .map_err(|_| format!("{FUSE_CONF} unreadable; can't confirm user_allow_other"))?;
+    if conf
+        .lines()
+        .any(|l| l.split('#').next().unwrap_or("").trim() == "user_allow_other")
+    {
+        Ok(())
+    } else {
+        Err(format!("user_allow_other not set in {FUSE_CONF}"))
+    }
+}
+
+/// On the host itself: whether a mount may ask for allow_other. Anyone but
+/// root who asks without the host's leave is refused the whole mount by
+/// fusermount3, so such a mount is made for its own user only.
+fn allow_other_usable() -> bool {
+    is_root() || user_allow_other().is_ok()
 }
 
 // depth: the kernel, the child and the directories
@@ -366,5 +545,33 @@ mod tests {
         let s = Supervisor::new(None);
         assert_eq!(s.missing().as_deref(), Some(crate::app::MOUNTS_OFF));
         assert!(matches!(s.mount_drive("x"), Err(MountErr::Unavailable(_))));
+    }
+
+    #[test]
+    fn the_container_mounts_under_mnt_and_the_host_sees_it_elsewhere() {
+        let s = Supervisor::container();
+        assert_eq!(s.dir.as_deref(), Some(Path::new(CONTAINER_MNT)));
+        assert_eq!(s.shown.as_deref(), Some(Path::new(HOST_SEES)));
+        assert!(s.container && s.allow_other);
+        let h = Supervisor::new(Some("/srv/m".into()));
+        assert_eq!(h.shown, h.dir);
+        assert!(!h.container);
+    }
+
+    #[test]
+    fn rshared_is_read_from_the_optional_fields() {
+        let shared = "36 35 98:0 / /mnt rw,noatime master:1 shared:7 - ext3 /dev/x rw\n";
+        let private = "36 35 98:0 / /mnt rw,noatime - ext3 /dev/x rw\n";
+        assert!(rshared_in(shared, "/mnt").is_ok());
+        assert!(
+            rshared_in(private, "/mnt")
+                .unwrap_err()
+                .contains("no shared propagation")
+        );
+        assert!(
+            rshared_in(private, "/srv")
+                .unwrap_err()
+                .contains("no mountinfo entry")
+        );
     }
 }

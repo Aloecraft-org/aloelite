@@ -412,8 +412,7 @@ jobs:
 
     - name: The status bar, through a restart
       run: |
-        ALOELITE_WEB="$PWD/rust/target/debug/aloelite web" \
-        ALOELITE_STATUS_MOUNT_FLAG=--mount-dir python script/status_check.py
+        ALOELITE_WEB="$PWD/rust/target/debug/aloelite web" python script/status_check.py
 
     # Each on a manager of its own, on another port: ui_check.py wants an
     # empty data root, info_check.py a host policy.

@@ -38,6 +38,8 @@ release() {  # $1 = tag, rest = platforms; the 0.5.0-on layout
     for p in "$@"; do
         fake "$M/$tag/${NAME}_$p" "$NAME" "${tag#v}"
         case "$p" in linux_*) fake "$M/$tag/${NAME}_fuse_$p" "$NAME-fuse" "${tag#v}" ;; esac
+        # the drive manager ships from v1.1.0 on: v1.0.0 is a release without it
+        case "$tag:$p" in v1.0.0:*) ;; *:linux_*) fake "$M/$tag/${NAME}_web_$p" "$NAME-web" "${tag#v}" ;; esac
     done
     printf 'tag: %s\nversion: %s\n' "$tag" "${tag#v}" > "$M/$tag/BUILDINFO.txt"
     sums "$M/$tag" SHA256SUMS.txt
@@ -144,6 +146,7 @@ same "the version directory is readable by everyone" "$(ls -ld "$P/share/$NAME/v
 same "BUILDINFO.txt is kept with the release" "$(head -1 "$P/share/$NAME/versions/v1.1.0/BUILDINFO.txt")" "tag: v1.1.0"
 [ ! -e "$P/bin/BUILDINFO.txt" ] && ok "and not linked into bin" || bad "and not linked into bin"
 linux_only same "the FUSE daemon beside it" "$("$P/bin/$NAME-fuse" --version 2>&1)" "$NAME-fuse 1.1.0"
+linux_only same "and the drive manager" "$("$P/bin/$NAME-web" --version 2>&1)" "$NAME-web 1.1.0"
 
 # v1.0.0 has no gnu Linux build, so on Linux this also takes the musl one.
 $SH "$(stamp install v1.0.0)" --prefix "$P" >/dev/null
@@ -181,7 +184,7 @@ has "the others stay" "$($SH "$SCRIPT" --prefix "$P" check)" "v1.1.0"
 $SH "$SCRIPT" --prefix "$P" use v1.1.0 >/dev/null
 $SH "$SCRIPT" --prefix "$P" remove >/dev/null
 [ ! -d "$P/share/$NAME" ] && ok "remove with no version removes all" || bad "remove with no version removes all"
-left=""; for b in $NAME $NAME-fuse; do [ ! -e "$P/bin/$b" ] && [ ! -L "$P/bin/$b" ] || left="$left $b"; done
+left=""; for b in $NAME $NAME-fuse $NAME-web; do [ ! -e "$P/bin/$b" ] && [ ! -L "$P/bin/$b" ] || left="$left $b"; done
 same "and every link" "$left" ""
 
 mkdir "$T/here"
