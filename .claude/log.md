@@ -2170,3 +2170,27 @@ Done in slice 2 (branch claude/project-thread-1cwqmz-2, stacked on -1):
 - Green on Python and on Rust as they were: the Rust server needed no
   change. Once a volume is locked its files routes answer 409 (not
   attached), not 401; the tests say so.
+
+Slice 3 started (branch claude/project-thread-1cwqmz-3, stacked on -1):
+- conformance/manager/test_mounts.py, 14 tests over real kernel mounts
+  with --mount-dir: status and policy, the drive's directory and a
+  volume per subdirectory, the files routes through a mount, an
+  encrypted volume waiting for its PIN, pins, twice/404, one frontend,
+  a host mount ending a browser's session, unmounting a drive or one
+  volume, deleting a drive, the history, mounts ending with the server.
+  Each skips where /health/status says mounts are off. 14/14 on Python
+  (pyfuse3 needed libfuse3-dev from apt in this container).
+- On Rust they fail: --mount-dir is refused at start. Not pushed as a PR
+  until Rust passes, so the manager-rust job stays green.
+Plan for the Rust side, next run:
+- mounts.rs: one `aloelite-fuse -f FILE -v NAME --pin-env VAR MOUNTPOINT`
+  child per volume (PIN in the child's environment only), ready when
+  /proc/mounts lists the mountpoint, a wrong PIN read from the child's
+  exit; unmount with fusermount3 -u then wait; every child unmounted at
+  shutdown. aloelite-fuse found beside aloelite-web, else on PATH.
+- api.py's _volume_dir naming (dedupe to ids), mount_filesystem,
+  unmount_filesystem, the FUSE branch of mount_volume/unmount_volume,
+  persist and auto-mount at start (pin_env/pin_file), preflight's FUSE
+  checks, status/policy mounts on.
+- The files routes' FUSE branch over std::fs under the mountpoint
+  (api.py _files_root/_safe_join), same shapes as the direct branch.
