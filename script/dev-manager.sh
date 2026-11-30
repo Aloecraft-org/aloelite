@@ -114,27 +114,34 @@ pull() {
 trap 'stop; exit 0' INT TERM
 trap stop EXIT
 
-[ "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" ] || git checkout "$BRANCH"
-ready || { say "installing this checkout ($WHAT) into $VENV"; install || true; }
-if ! ready; then
-  say "the drive manager cannot be imported from $VENV after installing: see above"
-  [ "$WHAT" = "." ] || say "the FUSE extra builds pyfuse3: it needs fuse3, its headers (libfuse3-dev or fuse3-devel), pkg-config, a C compiler and Python's headers"
-  exit 1
-fi
-pull || true
-start "$@"
-while sleep "$EVERY"; do
-  if pull; then
-    stop
-    start "$@"
-  elif [ -n "$SERVER" ] && ! kill -0 "$SERVER" 2>/dev/null; then
-    wait "$SERVER" 2>/dev/null || true
-    SERVER=""
-    if [ $(($(date +%s) - STARTED)) -le "$QUICK" ]; then
-      say "the drive manager stopped right after it started (see above): waiting for $BRANCH to move"
-    else
-      say "the drive manager stopped: starting it again"
-      start "$@"
-    fi
+# depth: the run. One function, called on the last line, so that bash has
+# read the whole file before a pull replaces it underneath.
+main() {
+  [ "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" ] || git checkout "$BRANCH"
+  ready || { say "installing this checkout ($WHAT) into $VENV"; install || true; }
+  if ! ready; then
+    say "the drive manager cannot be imported from $VENV after installing: see above"
+    [ "$WHAT" = "." ] || say "the FUSE extra builds pyfuse3: it needs fuse3, its headers (libfuse3-dev or fuse3-devel), pkg-config, a C compiler and Python's headers"
+    exit 1
   fi
-done
+  pull || true
+  start "$@"
+  while sleep "$EVERY"; do
+    if pull; then
+      stop
+      start "$@"
+    elif [ -n "$SERVER" ] && ! kill -0 "$SERVER" 2>/dev/null; then
+      wait "$SERVER" 2>/dev/null || true
+      SERVER=""
+      if [ $(($(date +%s) - STARTED)) -le "$QUICK" ]; then
+        say "the drive manager stopped right after it started (see above): waiting for $BRANCH to move"
+      else
+        say "the drive manager stopped: starting it again"
+        start "$@"
+      fi
+    fi
+  done
+}
+
+main "$@"
+exit $?
