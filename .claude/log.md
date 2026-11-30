@@ -2194,3 +2194,22 @@ Plan for the Rust side, next run:
   checks, status/policy mounts on.
 - The files routes' FUSE branch over std::fs under the mountpoint
   (api.py _files_root/_safe_join), same shapes as the direct branch.
+- rust/aloelite-web/src/mounts.rs written: Supervisor (one aloelite-fuse
+  child per mount, PIN through ALOELITE_MOUNT_PIN + --pin-env, ready on
+  /proc/mounts, "wrong PIN" on the child's stderr -> BadPin, fusermount3
+  -u then -uz, shutdown), unit-tested. Not wired yet, so clippy reports
+  it unused on this branch.
+Left for the next run, in order: App.mounts + --mount-dir/ALOELITE_MNT
+in main.rs (host_path is the mountpoint itself when a mount dir is set:
+api.py host_mnt_prefix); status/policy from Supervisor::missing();
+_dir_name/_volume_dir (MOUNT_NAME_RE [A-Za-z0-9_][A-Za-z0-9._-]{0,127},
+fill "-", fall back to the id); mount_filesystem (name taken 409, pins,
+_mount_to_drive reasons "mounted elsewhere"/"PIN required"/"wrong
+PIN"/"not ready in time", every volume failing -> 500 and the directory
+removed); unmount_filesystem; mount_volume/unmount_volume FUSE branch
+(_fuse_mount ends direct sessions first, events volume.mounted with
+host_path); mount_status ready via is_active; delete drive/volume
+unmounting first; the files routes through the mountpoint; shutdown
+unmounting everything; then test_mounts.py on Rust, CI (manager-rust
+needs fuse3 and /dev/fuse), a PR.
+Stopped at the 60-minute run limit (authority.yaml limits.run_minutes).

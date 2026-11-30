@@ -15,6 +15,7 @@
 //!   store     volumes.json, the volume registry
 //!   state     drive-manager.db: the history and Pinned and Recent
 //!   registry  held engine sessions, one connection per attached client
+//!   mounts    FUSE mounts on the host, one aloelite-fuse child each
 //!   app       what every route shares
 //!   routes    the route table
 //!   service, drives, files   the routes
@@ -27,6 +28,7 @@ mod app;
 mod config;
 mod drives;
 mod files;
+mod mounts;
 mod registry;
 mod routes;
 mod service;
