@@ -11,6 +11,7 @@
 //! that would otherwise skip a scenario forever.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use aloelite_core::crypto::EncMode;
 use aloelite_core::ops::{self, MountOptions};
@@ -62,12 +63,27 @@ pub struct Rig {
 }
 
 /// Open (or re-open) the scenario database the way a host would: a plain
-/// connection by path, the platform clock, the platform entropy.
+/// connection by path, the platform clock, the platform entropy. Unless
+/// [`open_stores_with`] has said otherwise.
 pub fn open(path: &str) -> Db {
+    if let Some(opener) = OPENER.get() {
+        return opener(path);
+    }
     let conn = Connection::open(path).unwrap_or_else(|e| panic!("open {path}: {e}"));
     Db::open(conn, aloelite_store::clock::system_clock(), SystemEntropy)
         .unwrap_or_else(|e| panic!("Db::open {path}: {e}"))
 }
+
+/// Run the scenarios against another storage backend: from now on, in this
+/// process, every scenario store is opened by `opener`. It is given the path
+/// a SQLite store would have had, which is unique to the scenario and the
+/// same each time the scenario opens its store again; what store that names
+/// is the opener's business. A second call is ignored.
+pub fn open_stores_with(opener: fn(&str) -> Db) {
+    let _ = OPENER.set(opener);
+}
+
+static OPENER: OnceLock<fn(&str) -> Db> = OnceLock::new();
 
 impl Rig {
     /// Build the named harness; `None` for a name this runner does not know.

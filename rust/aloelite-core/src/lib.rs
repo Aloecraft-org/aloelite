@@ -9,13 +9,15 @@
 //!
 //! **The rule this crate lives by:** it compiles to native, `wasm32-wasip2`
 //! and `wasm32-unknown-unknown` with zero `cfg`. It performs no I/O of its
-//! own: it takes a `rusqlite::Connection` that something else opened, a
-//! clock, and an entropy source, and it never asks what platform it is on.
+//! own: it takes a `rusqlite::Connection` that something else opened (or a
+//! [`backend::Backend`] over another database), a clock, and an entropy
+//! source, and it never asks what platform it is on.
 //! Anything that cannot meet that bar belongs in another crate. CI checks it
 //! on every push.
 //!
 //! See doc/RUST_PORT.md for the plan and what exists.
 
+pub mod backend;
 pub mod content;
 pub mod crypto;
 pub mod db;
@@ -27,6 +29,7 @@ pub mod pack;
 pub mod platform;
 pub mod records;
 pub mod resolve;
+pub mod sqlite;
 pub mod templates;
 pub mod types;
 

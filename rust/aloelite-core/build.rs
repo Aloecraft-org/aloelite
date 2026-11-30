@@ -6,6 +6,10 @@
 //! the shipped engine carries no YAML parser. Groups become modules,
 //! `resolve_segment` becomes `resolution::RESOLVE_SEGMENT`.
 //!
+//! Each constant is a `Template`: the statement's name and its reference
+//! text, the `sql` key. A template's `dialects:` overrides are not read
+//! here; a backend that needs them is another crate and reads them itself.
+//!
 //! Only groups that carry executable `sql` are emitted (the reference's
 //! `_SQL_GROUPS`); `host_only` and `meta` are prose and version.
 
@@ -48,7 +52,9 @@ fn main() {
         let entries = doc[group]
             .as_mapping()
             .unwrap_or_else(|| panic!("group {group} is a mapping"));
-        out.push_str(&format!("pub mod {group} {{\n"));
+        out.push_str(&format!(
+            "pub mod {group} {{\n    use crate::backend::Template;\n\n"
+        ));
         for (name, entry) in entries {
             let name = name.as_str().expect("template names are strings");
             let sql = entry["sql"]
@@ -65,7 +71,7 @@ fn main() {
                 .unwrap_or_default();
             let konst = name.to_uppercase();
             out.push_str(&format!(
-                "    /// `{group}.{name}` — consumed by: {consumed_by}\n    pub const {konst}: &str = {sql:?};\n"
+                "    /// `{group}.{name}` — consumed by: {consumed_by}\n    pub const {konst}: Template = Template {{ name: \"{group}.{name}\", sql: {sql:?} }};\n"
             ));
         }
         out.push_str("}\n\n");

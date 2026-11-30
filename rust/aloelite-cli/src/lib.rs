@@ -30,6 +30,7 @@
 pub mod args;
 pub mod fail;
 pub mod pin;
+pub mod store;
 pub mod text;
 pub mod transfer;
 pub mod verbs;

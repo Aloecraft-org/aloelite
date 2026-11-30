@@ -332,7 +332,7 @@ map, must all reach it through the same mount.
 
 ## PostgreSQL
 
-The Python engine can keep a volume store in a PostgreSQL database
+Either engine can keep a volume store in a PostgreSQL database
 (14 or later) instead of a file. Give a `postgresql://` URL wherever a
 file path goes:
 
@@ -349,12 +349,15 @@ with Aloelite("postgresql://user@host/dbname") as fs:
 
 The store is the same tables in the same schema era, so `export` moves a
 volume between a file and a database in either direction. Writers take
-turns, as they do on a file. The drive manager, the Rust build and the
-install script work on files only.
+turns, as they do on a file, and both engines can work on one store.
+
+The Python engine needs the `postgres` extra. The Rust `aloelite` takes
+the URL as it is, and connects without TLS. The drive manager and
+`aloelite-fuse` work on files only.
 
 ## MariaDB
 
-The Python engine can also keep a volume store in a MariaDB database
+Either engine can also keep a volume store in a MariaDB database
 (10.6 or later; MySQL is not supported). One database holds one store:
 
 ```bash
@@ -364,8 +367,9 @@ aloelite-admin -f photos.sqlite -v photos export mariadb://user:password@host/db
 ```
 
 A server on a unix socket is `mariadb://user@/dbname?unix_socket=/path`.
-Everything said of a PostgreSQL store holds here, with two limits of its
-own: a name is at most 255 characters, and a chunk must fit the server's
+The Python engine needs the `mariadb` extra. Everything said of a
+PostgreSQL store holds here, with two limits of its own: a name is at
+most 255 characters, and a chunk must fit the server's
 `max_allowed_packet`.
 
 ## WebDAV

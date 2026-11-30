@@ -87,16 +87,10 @@ pub fn select_volume(db: &mut Db, r: Option<&str>) -> Result<VolumeId> {
 /// does: the Mount API has no query for it short of attempting a mount.
 pub fn is_encrypted(db: &Db, volume: &VolumeId) -> Result<bool> {
     let mode: Option<String> = db
-        .connection()
-        .query_row(GET_VOLUME_CRYPTO, &[(":volume", &volume.0)], |row| {
+        .one(GET_VOLUME_CRYPTO, &[(":volume", &volume.0)], |row| {
             row.get("enc_mode")
         })
-        .map(Some)
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(other),
-        })
-        .map_err(|e| Fail::Engine(FsError::Sqlite(e)))?;
+        .map_err(Fail::Engine)?;
     Ok(mode.is_some_and(|m| m != "none"))
 }
 
