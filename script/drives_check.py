@@ -50,6 +50,19 @@ def check(name, cond):
         failures.append(name)
 
 
+def settles(page, cond, timeout=5.0):
+    """Whether cond() comes true within the timeout. What a click changes is
+    drawn a moment after it: a check that reads the page straight after the
+    click reads it as it was."""
+    waited = 0.0
+    while not cond():
+        if waited >= timeout:
+            return False
+        page.wait_for_timeout(50)
+        waited += 0.05
+    return True
+
+
 def shot(page, name):
     if SHOTS:
         page.screenshot(path=os.path.join(SHOTS, name))
@@ -130,7 +143,7 @@ def run_desktop(page):
     check("chunk size is under Advanced", not dialog.locator("#ndChunk").is_visible())
     create = dialog.get_by_role("button", name="Create drive")
     dialog.locator("#ndVolumes .vt-x").click()
-    check("without a volume, Create drive is disabled", create.is_disabled())
+    check("without a volume, Create drive is disabled", settles(page, create.is_disabled))
     dialog.locator(".vt-add").click()
     names.nth(0).fill(FIRST)
     dialog.locator(".vt-add").click()
@@ -140,7 +153,7 @@ def run_desktop(page):
     second.locator("input[type=password]").nth(0).fill(PIN)
     second.locator("input[type=password]").nth(1).fill(PIN)
     dialog.locator("#ndName").fill(DRIVE)
-    check("with volumes, Create drive is offered", create.is_enabled())
+    check("with volumes, Create drive is offered", settles(page, create.is_enabled))
     shot(page, "drives-new-drive.png")
     create.click()
     dialog.wait_for(state="hidden", timeout=8000)
@@ -183,9 +196,9 @@ def run_desktop(page):
     check("the breadcrumb goes down to the volume", crumbs(page) == ["Drives", DRIVE, FIRST])
     check(
         "the tree is that volume and its top-level folders",
-        tree_volumes(page) == [FIRST]
-        and not page.locator("#tree .rail-fs:visible").count()
-        and page.locator("#tree .rail-folder:visible .rail-vol-name").all_inner_texts() == FOLDERS,
+        settles(page, lambda: page.locator("#tree .rail-folder:visible .rail-vol-name").all_inner_texts() == FOLDERS)
+        and tree_volumes(page) == [FIRST]
+        and not page.locator("#tree .rail-fs:visible").count(),
     )
     shot(page, "drives-volume-list.png")
     page.get_by_role("button", name="grid", exact=True).click()
@@ -210,13 +223,14 @@ def run_desktop(page):
     check("a previewed file is under Recent", listed(page, "recent") == [FILE])
     shot(page, "drives-pinned-recent.png")
     pinned.locator(".rail-group-head").click()
-    check("a list folds", not pinned.locator(".rail-item").first.is_visible())
+    check("a list folds", settles(page, lambda: not pinned.locator(".rail-item").first.is_visible()))
     page.reload()
     page.locator("#explorer").wait_for(state="visible", timeout=8000)
     pinned.locator(".rail-group-head").wait_for(timeout=8000)
     check(
         "and is still folded after a reload, the other still open",
-        not pinned.locator(".rail-item").first.is_visible() and recent.locator(".rail-item").first.is_visible(),
+        settles(page, lambda: recent.locator(".rail-item").first.is_visible())
+        and not pinned.locator(".rail-item").first.is_visible(),
     )
     pinned.locator(".rail-group-head").click()
     page.locator("#crumbs").get_by_role("link", name="Drives").click()
@@ -252,7 +266,7 @@ def run_desktop(page):
     )
     check(
         "what was pinned or recent in a deleted volume is gone",
-        listed(page, "pinned") + listed(page, "recent") == [],
+        settles(page, lambda: listed(page, "pinned") + listed(page, "recent") == []),
     )
     shot(page, "drives-empty-drive.png")
 
