@@ -19,8 +19,9 @@
 # (--webdav, --config PATH, ...). The checkout is installed into the
 # environment, which is made if it is not there, whenever the drive manager
 # cannot be imported from it: on the first run, and in an environment that
-# was there already without it. A pull that changes pyproject.toml installs
-# it again. A pull that cannot fast-forward (local commits, edited files) is
+# was there already without it. An environment without pip (one from `uv
+# venv`) is installed into with uv, or given pip where there is no uv. A
+# pull that changes pyproject.toml installs it again. A pull that cannot fast-forward (local commits, edited files) is
 # said and skipped, and the drive manager keeps running what is there.
 # Reload the page after an update: the browser does not know.
 set -euo pipefail
@@ -38,9 +39,18 @@ SERVER=""
 
 say() { printf '[dev-manager %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 
+# depth: an environment made by `uv venv` has no pip of its own. uv installs
+# into it where uv is there; otherwise the environment is given its pip.
 install() {
   [ -x "$VENV/bin/python" ] || "$PYTHON" -m venv "$VENV"
-  "$VENV/bin/python" -m pip install --quiet --editable .
+  if "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
+    "$VENV/bin/python" -m pip install --quiet --editable .
+  elif command -v uv >/dev/null 2>&1; then
+    uv pip install --quiet --python "$VENV/bin/python" --editable .
+  else
+    "$VENV/bin/python" -m ensurepip --upgrade >/dev/null
+    "$VENV/bin/python" -m pip install --quiet --editable .
+  fi
 }
 
 # Whether the checkout is installed in the environment and the drive manager
