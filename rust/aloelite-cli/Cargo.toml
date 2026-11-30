@@ -20,6 +20,7 @@ rusqlite = { workspace = true }
 # A store on a database server. A WASI build opens files only.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 aloelite-postgres = { path = "../aloelite-postgres" }
+aloelite-mariadb = { path = "../aloelite-mariadb" }
 
 # The PIN prompt turns terminal echo off; termios is a Unix thing, and WASI
 # has no controlling terminal to prompt on anyway.

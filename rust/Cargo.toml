@@ -21,9 +21,10 @@ members = [
     "aloelite-core",
     "aloelite-api",
     "aloelite-store",
-    # A server backend: native only, and outside the eight above. Nothing
-    # that builds for a wasm target depends on it.
+    # The server backends: native only, and outside the layout above.
+    # Nothing that builds for a wasm target depends on them.
     "aloelite-postgres",
+    "aloelite-mariadb",
     "aloelite-conformance",
     "aloelite-fuse",
     "aloelite-wasm",
@@ -110,6 +111,8 @@ hex = "0.4"
 # --- server backends (native only; never in a wasm build) ---
 # The synchronous PostgreSQL client, for aloelite-postgres.
 postgres = "0.19"
+# The synchronous MariaDB client, for aloelite-mariadb: no TLS, pure-Rust zlib.
+mysql = { version = "28", default-features = false, features = ["minimal-rust"] }
 
 # --- native frontends ---
 fuser = "0.19"

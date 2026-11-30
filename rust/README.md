@@ -27,9 +27,10 @@ aloelite-web/           the drive manager's server, started by `aloelite web`.
 | `wasm32-wasip2` | core, api, store, conformance, cli |
 | `wasm32-unknown-unknown` | core, api, store, conformance, wasm |
 
-`aloelite-postgres/` is a ninth crate, outside that layout: a volume store
-in PostgreSQL behind `aloelite-core`'s `Backend`. Native only; the CLI
-links it on native and nothing that builds for a wasm target depends on it.
+`aloelite-postgres/` and `aloelite-mariadb/` are two more, outside that
+layout: a volume store in PostgreSQL or MariaDB behind `aloelite-core`'s
+`Backend`. Native only; the CLI links them on native and nothing that
+builds for a wasm target depends on them.
 
 The two WASI targets are not a choice anyone deferred: Extism instantiates
 core modules over wasmtime's preview-1 layer and cannot load a component,

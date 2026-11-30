@@ -2604,3 +2604,51 @@ Not done:
 - The native `aloelite` binary now links the driver; its size was not
   measured.
 - MariaDB for Rust (4c).
+
+## 2026-11-30 Storage backends, step 4c: MariaDB in the Rust engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"), not from the roadmap. Built on step 4b's branch state while its
+pull request waited; this session pushes one branch.
+
+Plan:
+1. A crate, `rust/aloelite-mariadb`, that implements `Backend` on the
+   sync `mysql` driver and keeps the store `backends/mariadb.py` keeps.
+2. Hold it to the conformance scenarios on a real server.
+3. `aloelite -f mariadb://...` in the Rust CLI.
+4. CI: the crate's tests on MariaDB 10.6 and 11.4, and one store used by
+   both engines in turn.
+
+Design decisions:
+- Every statement is prepared (the binary protocol), so integers come
+  back as integers and a column's type says what its bytes are: a
+  DECIMAL (sum over bigint) is read as an integer, a column in the
+  binary character set is a blob, anything else is text.
+- `:name` becomes `?`; the name bound to each `?` is kept with the
+  rewritten text and looked up on every call, so two callers of one
+  statement may give its values in any order. The Postgres crate's
+  prepared-statement key gained the names for the same reason.
+- The reference is parsed here (`reference.rs`), not by the driver: the
+  scheme and the `unix_socket` key are the Python backend's. `ssl_ca` is
+  refused, because no TLS library is linked.
+- The schema script is split on its DELIMITER lines as the Python
+  backend splits it (`schema.rs`); the stamp is the same hash.
+
+Done:
+- `rust/aloelite-mariadb`: `open`, `open_with`, `options`,
+  `MariadbBackend`, `binds::rewrite`, `reference::parse`,
+  `schema::statements`.
+- Tests: bind rewriting, reference parsing, script splitting and the
+  version string (no server); all 108 conformance scenarios and six
+  open-time tests (era gate, stamp, constraint flag, matched-row count,
+  the write lock) on a server named by `ALOELITE_TEST_STORE`.
+- Rust CLI: every verb takes a `mariadb://` reference.
+- CI job `rust-mariadb` (10.6, 11.4), with the shared-store script.
+- doc/REFERENCE.md, doc/RUST_PORT.md, rust/README.md.
+
+Checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D
+warnings`, the crate's tests and the shared-store script on MariaDB
+10.11. Only 10.11 was run here; CI runs the floor.
+
+Not done: TLS; a wire code for `FsError::Store`; `aloelite-fuse` on a
+server store; reconnecting after a lost connection.
