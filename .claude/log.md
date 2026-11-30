@@ -2213,3 +2213,23 @@ unmounting first; the files routes through the mountpoint; shutdown
 unmounting everything; then test_mounts.py on Rust, CI (manager-rust
 needs fuse3 and /dev/fuse), a PR.
 Stopped at the 60-minute run limit (authority.yaml limits.run_minutes).
+
+Run continued 14:24 UTC on the coordinator's word ("continue with slice
+3 and onward"; Michael's 13:46 message attached). Slice 3 finished:
+- host_mounts.rs (dir_name, volume_dir, fuse_mount ending sessions
+  first, mount_to_drive, unmount_drive, auto_mount_all for persist),
+  mounted_files.rs (the files routes through a mountpoint), the drive
+  and volume mount routes in drives.rs, --mount-dir/ALOELITE_MNT,
+  status/policy from Supervisor::missing(), preflight clearing stale
+  host mounts, every mount ended at shutdown.
+- persist: a test added (mount, restart over the same data folder,
+  mounted again; encrypted needs pin_env or pin_file; a hand unmount
+  forgets it). start_server.again(s) in conftest starts a server over
+  s's data folder.
+- 109/109 on Python and on Rust (through `aloelite web`). Browser checks
+  on Rust: browser_check, drives_check (also with --mount-dir),
+  status_check, ui_check, info_check. CI manager-rust gets fuse3,
+  builds aloelite-fuse, and runs ui_check and info_check too.
+- Not ported in this slice: --fuse (the container layout, mounts under
+  /mnt seen by the host at HOST_MNT_PREFIX) and allow_other; a host mount
+  is for the server's own user.

@@ -270,8 +270,9 @@ jobs:
 
   # The Rust drive manager (rust/aloelite-web) held to the same HTTP suite
   # and browser checks as the Python one. It is started through `aloelite
-  # web`, so the hand-off from the CLI is exercised too. WebDAV, FUSE mounts,
-  # sign-in, S3 and TLS are not in it yet, so webdav_check.py is not run and
+  # web`, so the hand-off from the CLI is exercised too, and it mounts on the
+  # host through the aloelite-fuse built beside it. WebDAV, sign-in, S3 and
+  # TLS are not in it yet, so webdav_check.py is not run and
   # status_check.py restarts it with no switch on.
   manager-rust:
     runs-on: ubuntu-latest
@@ -286,12 +287,15 @@ jobs:
       with:
         workspaces: rust
 
-    - name: System deps (aloelite-web links aloelite-fuse, which links libfuse3)
-      run: sudo apt-get update && sudo apt-get install -y libfuse3-dev pkg-config
+    # libfuse3-dev links aloelite-fuse; fuse3 brings fusermount3, which the
+    # mount tests (conformance/manager/test_mounts.py) need to mount and
+    # unmount as the unprivileged CI user.
+    - name: System deps (libfuse3 for aloelite-fuse, fuse3 for the mounts)
+      run: sudo apt-get update && sudo apt-get install -y libfuse3-dev fuse3 pkg-config
 
-    - name: Build aloelite and aloelite-web
+    - name: Build aloelite, aloelite-web and aloelite-fuse
       working-directory: rust
-      run: cargo build -p aloelite-cli -p aloelite-web
+      run: cargo build -p aloelite-cli -p aloelite-web -p aloelite-fuse
 
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -329,6 +333,21 @@ jobs:
       run: |
         ALOELITE_WEB="$PWD/rust/target/debug/aloelite web" ALOELITE_STATUS_SWITCH= \
           python script/status_check.py
+
+    # Each on a manager of its own, on another port: ui_check.py wants an
+    # empty data root, info_check.py a host policy.
+    - name: The page's controls (ui_check.py)
+      run: |
+        ALOELITE_ROOT="$RUNNER_TEMP/uiroot" ALOELITE_API_PORT=8441 rust/target/debug/aloelite web &
+        for i in $(seq 1 30); do curl -sf http://127.0.0.1:8441/health >/dev/null && break || sleep 1; done
+        ALOELITE_BASE=http://127.0.0.1:8441 python script/ui_check.py
+
+    - name: A volume's info and settings (info_check.py)
+      run: |
+        ALOELITE_POLICY_MAX_DRIVE_SIZE=2M ALOELITE_POLICY_CHUNK_SIZE_MAX=4M \
+          ALOELITE_ROOT="$RUNNER_TEMP/inforoot" ALOELITE_API_PORT=8442 rust/target/debug/aloelite web &
+        for i in $(seq 1 30); do curl -sf http://127.0.0.1:8442/health >/dev/null && break || sleep 1; done
+        ALOELITE_BASE=http://127.0.0.1:8442 python script/info_check.py
 
   # The Rust port (rust/). Two things this job exists to enforce, from before
   # the first line of engine code (doc/DECISIONS.md D-7):

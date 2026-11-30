@@ -15,8 +15,8 @@
 //!   STREAM_CHUNK     bytes read from a drive's file per piece of an export
 //!   SQLITE_MAGIC     the first bytes of any SQLite file
 //!
-//! Fan-out: none. FUSE mounts answer 503 in this build (MOUNTS_OFF); the
-//! mount routes keep the reference's checks ahead of that answer.
+//! Fan-out: none. A mount on the host goes through host_mounts.rs (where
+//! it goes, what it ends first) and mounts.rs (the aloelite-fuse child).
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Multipart, Path, State};
@@ -31,10 +31,11 @@ use aloelite_core::types::VolumeId;
 use aloelite_core::{Db, FsError, ops};
 
 use crate::app::{
-    App, FRONTEND_DIRECT, MOUNTS_OFF, Req, Shared, blocking, body_json, empty, error, field, json,
-    truthy,
+    App, FRONTEND_DIRECT, Req, Shared, blocking, body_json, empty, error, field, json, truthy,
 };
 use crate::config::{chunk_size_range, human_size};
+use crate::host_mounts;
+use crate::mounts::MountErr;
 use crate::registry::{self, Auth, RegErr, lock_client};
 use crate::store::{FilesystemRecord, VolumeRecord, new_id};
 
@@ -306,6 +307,8 @@ fn end_use(app: &App, rec: VolumeRecord) -> VolumeRecord {
     }
     if rec.frontend.as_deref() == Some(FRONTEND_DIRECT) {
         let _ = app.registry.lock(&rec);
+    } else {
+        return host_mounts::unmount_volume(app, &rec);
     }
     app.store.get(&rec.id).unwrap_or(rec)
 }
@@ -332,6 +335,9 @@ pub async fn delete_filesystem(
                 None,
             );
         }
+        if let Some(mp) = fsr.mountpoint.as_deref() {
+            app.mounts.unmount_drive(std::path::Path::new(mp));
+        }
         app.store.delete_fs(&fid);
         unlink_drive(&fsr.sqlite_path);
         app.note(Some(&req), "drive.deleted", None, Some(&fsr), None, None);
@@ -342,6 +348,7 @@ pub async fn delete_filesystem(
 
 pub async fn mount_filesystem(
     State(app): State<Shared>,
+    req: Req,
     Path(fid): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -352,20 +359,104 @@ pub async fn mount_filesystem(
         return error(409, "already mounted");
     }
     let body = body_json(&body);
-    if !matches!(field(&body, "pins"), Value::Object(_) | Value::Null)
-        && truthy(field(&body, "pins"))
+    let pins = match field(&body, "pins") {
+        Value::Object(m) => m.clone(),
+        v if !truthy(v) => Default::default(),
+        _ => return error(400, "pins maps a volume's id to its PIN"),
+    };
+    let name = match field(&body, "name").as_str().filter(|n| !n.is_empty()) {
+        Some(n) => n.to_owned(),
+        None => host_mounts::dir_name(&fsr.display_name, &fsr.id),
+    };
+    if app
+        .store
+        .list_fs()
+        .iter()
+        .any(|o| o.mount_name.as_deref() == Some(name.as_str()))
     {
-        return error(400, "pins maps a volume's id to its PIN");
+        return error(409, "mount name is taken");
     }
-    error(503, MOUNTS_OFF)
+    if !host_mounts::valid_mount_name(&name) {
+        return error(
+            400,
+            format!(
+                "mount name '{name}' is not one directory name (letters, digits, '.', '_', '-'; \
+                 not starting with '.' or '-')"
+            ),
+        );
+    }
+    if let Some(why) = app.mounts.missing() {
+        return error(503, why);
+    }
+    blocking(move || {
+        let mountpoint = match app.mounts.mount_drive(&name) {
+            Ok(p) => p,
+            Err(MountErr::AlreadyMounted) => return error(409, "mount name is taken"),
+            Err(MountErr::Unavailable(why)) => return error(503, why),
+            Err(e) => return error(500, e.to_string()),
+        };
+        let mut fsr = fsr;
+        fsr.mount_name = Some(name.clone());
+        fsr.mountpoint = Some(mountpoint.to_string_lossy().into_owned());
+        app.store.put_fs(&fsr);
+        app.note(
+            Some(&req),
+            "drive.mounted",
+            None,
+            Some(&fsr),
+            fsr.mountpoint.clone(),
+            Some(json!({"host_path": app.host_path(&name)})),
+        );
+        let volumes: Vec<Value> = app
+            .store
+            .volumes_of(&fid)
+            .iter()
+            .map(|rec| {
+                let pin = pins
+                    .get(&rec.id)
+                    .and_then(Value::as_str)
+                    .filter(|p| !p.is_empty());
+                host_mounts::mount_to_drive(&app, Some(&req), rec, &fsr, pin)
+            })
+            .collect();
+        let failed: Vec<&str> = volumes
+            .iter()
+            .filter(|v| v["mounted"] == false)
+            .filter_map(|v| v["reason"].as_str())
+            .filter(|r| !host_mounts::NOT_YET.contains(r))
+            .collect();
+        if !failed.is_empty() && !volumes.iter().any(|v| v["mounted"] == true) {
+            // An empty directory that reads as a mounted drive would be a
+            // lie: it goes again, and the request says what went wrong.
+            let first = failed[0].to_owned();
+            host_mounts::unmount_drive(&app, Some(&req), &fsr);
+            app.note(Some(&req), "drive.unmounted", None, Some(&fsr), None, None);
+            return error(500, first);
+        }
+        json(
+            200,
+            json!({"id": fid, "mount": app.drive_mount(&fsr), "volumes": volumes}),
+        )
+    })
+    .await
 }
 
-pub async fn unmount_filesystem(State(app): State<Shared>, Path(fid): Path<String>) -> Response {
-    match app.store.get_fs(&fid) {
-        None => error(404, "no such filesystem"),
-        Some(f) if f.mountpoint.is_none() => error(404, "not mounted"),
-        Some(_) => error(503, MOUNTS_OFF),
-    }
+pub async fn unmount_filesystem(
+    State(app): State<Shared>,
+    req: Req,
+    Path(fid): Path<String>,
+) -> Response {
+    let fsr = match app.store.get_fs(&fid) {
+        None => return error(404, "no such filesystem"),
+        Some(f) if f.mountpoint.is_none() => return error(404, "not mounted"),
+        Some(f) => f,
+    };
+    blocking(move || {
+        host_mounts::unmount_drive(&app, Some(&req), &fsr);
+        app.note(Some(&req), "drive.unmounted", None, Some(&fsr), None, None);
+        empty(204)
+    })
+    .await
 }
 
 /// The request's `enabled`: true, false or null.
@@ -805,10 +896,7 @@ pub async fn mount_volume(
         .filter(|p| !p.is_empty())
         .map(str::to_owned);
     if field(&body, "mode").as_str() != Some(FRONTEND_DIRECT) {
-        if rec.mounted && rec.frontend.as_deref() != Some(FRONTEND_DIRECT) {
-            return error(409, "already mounted");
-        }
-        return error(503, MOUNTS_OFF);
+        return mount_on_host(app, req, rec, body, pin).await;
     }
     if truthy(field(&body, "persist")) {
         return error(
@@ -871,7 +959,15 @@ pub async fn unmount_volume(
     };
     let direct = rec.frontend.as_deref() == Some(FRONTEND_DIRECT);
     if !direct {
-        return error(404, "not mounted");
+        if !rec.mounted {
+            return error(404, "not mounted");
+        }
+        return blocking(move || {
+            let rec = host_mounts::unmount_volume(&app, &rec);
+            app.note(Some(&req), "volume.unmounted", Some(&rec), None, None, None);
+            empty(204)
+        })
+        .await;
     }
     let token = if app.gated(&rec) {
         req.client_token(&vid)
@@ -924,11 +1020,145 @@ pub async fn unmount_volume(
     }
 }
 
+/// POST /volumes/<vid>/mount without mode=direct: the volume mounted on
+/// the host, under its drive's directory when the drive is mounted, else
+/// at a directory of its own.
+async fn mount_on_host(
+    app: Shared,
+    req: Req,
+    rec: VolumeRecord,
+    body: Value,
+    pin: Option<String>,
+) -> Response {
+    if rec.mounted && rec.frontend.as_deref() != Some(FRONTEND_DIRECT) {
+        return error(409, "already mounted");
+    }
+    let fsr = app.store.get_fs(&rec.fs_id);
+    let mount_name = field(&body, "mount_name")
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned);
+    let persist = truthy(field(&body, "persist"));
+    let (directory, under) = match fsr.as_ref().and_then(|f| f.mountpoint.as_ref().map(|_| f)) {
+        Some(drive) => {
+            if mount_name.is_some() {
+                return error(
+                    400,
+                    "the drive is mounted; its volumes are mounted under it",
+                );
+            }
+            if persist {
+                return error(400, "persist is not supported under a drive's mount");
+            }
+            (
+                host_mounts::volume_dir(&app, &rec),
+                drive.mount_name.clone(),
+            )
+        }
+        None => {
+            let name = mount_name.clone().unwrap_or_else(|| rec.id.clone());
+            if app
+                .store
+                .list_fs()
+                .iter()
+                .any(|o| o.mount_name.as_deref() == Some(name.as_str()))
+            {
+                return error(409, "mount name is taken");
+            }
+            (name, None)
+        }
+    };
+    if !host_mounts::valid_mount_name(&directory) {
+        return error(
+            400,
+            format!(
+                "mount name '{directory}' is not one directory name (letters, digits, '.', '_', \
+                 '-'; not starting with '.' or '-')"
+            ),
+        );
+    }
+    blocking(move || {
+        let mountpoint = match host_mounts::fuse_mount(
+            &app,
+            Some(&req),
+            &rec,
+            pin.as_deref(),
+            &directory,
+            under.as_deref(),
+        ) {
+            Ok(mp) => mp,
+            Err(host_mounts::Refused::BadPin(why)) => return error(400, why),
+            Err(host_mounts::Refused::Mount(e)) => {
+                return match e {
+                    MountErr::AlreadyMounted => error(409, "already mounted"),
+                    MountErr::Unavailable(why) => error(503, why),
+                    MountErr::Timeout => error(503, "mount readiness check timed out"),
+                    MountErr::BadPin => error(400, "wrong PIN"),
+                    MountErr::Failed(why) => error(500, why),
+                };
+            }
+        };
+        let mp = mountpoint.to_string_lossy().into_owned();
+        let mut rec = app.store.get(&rec.id).unwrap_or(rec);
+        rec.mounted = true;
+        rec.mountpoint = Some(mp.clone());
+        rec.frontend = Some(crate::app::FRONTEND_FUSE.into());
+        let text = |key: &str| {
+            field(&body, key)
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
+        let (pin_env, pin_file) = (text("pin_env"), text("pin_file"));
+        if persist {
+            if rec.encrypted && pin_env.is_none() && pin_file.is_none() {
+                // the mount stands; only the host's remembering it is refused
+                app.store.put(&rec);
+                return error(
+                    400,
+                    "persist on an encrypted volume needs pin_env or pin_file",
+                );
+            }
+            rec.auto_mount = true;
+            rec.mount_name = mount_name;
+            rec.pin_env = pin_env;
+            rec.pin_file = pin_file;
+        }
+        app.store.put(&rec);
+        let leaf = match &under {
+            Some(drive) => format!("{drive}/{directory}"),
+            None => directory.clone(),
+        };
+        let host_path = app.host_path(&leaf);
+        app.note(
+            Some(&req),
+            "volume.mounted",
+            Some(&rec),
+            None,
+            Some(mp.clone()),
+            Some(json!({"host_path": host_path})),
+        );
+        json(
+            200,
+            json!({"id": rec.id, "mountpoint": mp, "host_path": host_path}),
+        )
+    })
+    .await
+}
+
 pub async fn mount_status(State(app): State<Shared>, Path(vid): Path<String>) -> Response {
     let Some(rec) = app.store.get(&vid) else {
         return error(404, "no such volume");
     };
-    let ready = rec.frontend.as_deref() == Some(FRONTEND_DIRECT) && app.registry.is_unlocked(&vid);
+    let ready = if rec.frontend.as_deref() == Some(FRONTEND_DIRECT) {
+        app.registry.is_unlocked(&vid)
+    } else {
+        rec.mounted
+            && rec
+                .mountpoint
+                .as_deref()
+                .is_some_and(|m| app.mounts.is_active(std::path::Path::new(m)))
+    };
     json(
         200,
         json!({

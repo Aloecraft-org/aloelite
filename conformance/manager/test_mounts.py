@@ -316,3 +316,58 @@ def test_every_mount_ends_with_the_drive_manager(host):
     server.stop()
     assert not _mounted(f"{mnt}/Ends/notes")
     assert not os.path.exists(f"{mnt}/Ends")
+
+
+# depth: a mount the host makes again at start
+
+
+def test_persist_mounts_a_volume_again_when_the_server_starts(start_server, tmp_path):
+    mnt = tmp_path / "mnt"
+    flags = ("--mount-dir", str(mnt))
+    first = start_server(args=flags, env={"VAULT_PIN": PIN})
+    client = first.client()
+    if not client.get("/health/status").json()["mounts"]["on"]:
+        pytest.skip("mounts are off on this host")
+    made = new_drive(
+        client, "notes", {"name": "vault", "encrypted": True, "pin": PIN}, name="Kept"
+    )
+    notes, vault = (v["id"] for v in made["volumes"])
+    r = client.post(
+        f"/volumes/{notes}/mount",
+        json_body={"mount_name": "kept-notes", "persist": True},
+    )
+    assert r.status == 200, r
+    with open(f"{mnt}/kept-notes/hello.txt", "w") as f:
+        f.write("again")
+    # an encrypted volume is mounted, but not remembered, without a PIN source
+    r = client.post(f"/volumes/{vault}/mount", json_body={"pin": PIN, "persist": True})
+    assert r.status == 400
+    assert (
+        r.json()["error"] == "persist on an encrypted volume needs pin_env or pin_file"
+    )
+    assert _mounted(f"{mnt}/{vault}")
+    assert client.delete(f"/volumes/{vault}/mount").status == 204
+    r = client.post(
+        f"/volumes/{vault}/mount",
+        json_body={"pin": PIN, "persist": True, "pin_env": "VAULT_PIN"},
+    )
+    assert r.status == 200, r
+    first.stop()
+    assert not _mounted(f"{mnt}/kept-notes")
+
+    second = start_server.again(first, args=flags, env={"VAULT_PIN": PIN})
+    client = second.client()
+    for vid, where in [(notes, f"{mnt}/kept-notes"), (vault, f"{mnt}/{vault}")]:
+        status = client.get(f"/volumes/{vid}/mount").json()
+        assert (status["mounted"], status["mountpoint"], status["ready"]) == (
+            True,
+            where,
+            True,
+        )
+    with open(f"{mnt}/kept-notes/hello.txt") as f:
+        assert f.read() == "again"
+    # unmounting it by hand is the end of remembering it
+    assert client.delete(f"/volumes/{notes}/mount").status == 204
+    second.stop()
+    third = start_server.again(first, args=flags, env={"VAULT_PIN": PIN})
+    assert third.client().get(f"/volumes/{notes}/mount").json()["mounted"] is False

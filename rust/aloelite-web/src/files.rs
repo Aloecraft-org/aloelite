@@ -1,7 +1,9 @@
 //! The files inside an attached volume: list a folder, download a file
 //! (whole, one byte range, or inline for a preview), upload into a folder,
 //! make a folder, move or copy, delete. Every call goes through the
-//! client's own engine mount, so a path cannot leave the volume.
+//! client's own engine mount, so a path cannot leave the volume. A volume
+//! mounted on the host is served through its mountpoint instead
+//! (mounted_files.rs).
 //!
 //! Entry points (routes.rs maps the paths):
 //!   list, download, upload, mkdir, remove, transfer
@@ -29,6 +31,7 @@ use aloelite_core::{FsError, ops};
 use crate::app::{
     App, FRONTEND_DIRECT, Req, Shared, blocking, body_json, empty, error, field, json,
 };
+use crate::mounted_files;
 use crate::registry::{self, Auth, Client, RegErr, lock_client};
 use crate::state::norm_path;
 use crate::store::VolumeRecord;
@@ -226,6 +229,9 @@ fn req_path(req: &Req) -> String {
 // ---------------------------------------------------------------------------
 
 pub async fn list(State(app): State<Shared>, req: Req, Path(vid): Path<String>) -> Response {
+    if let Some(root) = mounted_files::root_of(&app, &vid) {
+        return mounted_files::list(root, &req).await;
+    }
     let rec = match attached(&app, &vid) {
         Ok(r) => r,
         Err(e) => return e,
@@ -337,6 +343,9 @@ struct Head {
 }
 
 pub async fn download(State(app): State<Shared>, req: Req, Path(vid): Path<String>) -> Response {
+    if let Some(root) = mounted_files::root_of(&app, &vid) {
+        return mounted_files::download(root, &req).await;
+    }
     let rec = match attached(&app, &vid) {
         Ok(r) => r,
         Err(e) => return e,
@@ -470,9 +479,13 @@ pub async fn upload(
     if let Some(e) = app.upload_too_large(&req) {
         return e;
     }
-    let rec = match attached(&app, &vid) {
-        Ok(r) => r,
-        Err(e) => return e,
+    let fuse_root = mounted_files::root_of(&app, &vid);
+    let rec = match fuse_root {
+        Some(_) => None,
+        None => match attached(&app, &vid) {
+            Ok(r) => Some(r),
+            Err(e) => return e,
+        },
     };
     let Ok(mut parts) = parts else {
         return error(400, "multipart field 'file' is required");
@@ -493,6 +506,10 @@ pub async fn upload(
     if name.is_empty() || name == "." || name == ".." {
         return error(400, "bad filename");
     }
+    let Some(rec) = rec else {
+        let root = fuse_root.expect("one of the two");
+        return mounted_files::upload(root, &req, name, file).await;
+    };
     let dst = format!("{}/{name}", req_path(&req).trim_end_matches('/'));
     let client = match client_for(&app, &req, &rec) {
         Ok(c) => c,
@@ -554,6 +571,9 @@ pub async fn upload(
 }
 
 pub async fn mkdir(State(app): State<Shared>, req: Req, Path(vid): Path<String>) -> Response {
+    if let Some(root) = mounted_files::root_of(&app, &vid) {
+        return mounted_files::mkdir(root, &req).await;
+    }
     let rec = match attached(&app, &vid) {
         Ok(r) => r,
         Err(e) => return e,
@@ -586,6 +606,9 @@ pub async fn mkdir(State(app): State<Shared>, req: Req, Path(vid): Path<String>)
 }
 
 pub async fn remove(State(app): State<Shared>, req: Req, Path(vid): Path<String>) -> Response {
+    if let Some(root) = mounted_files::root_of(&app, &vid) {
+        return mounted_files::remove(root, &req).await;
+    }
     let rec = match attached(&app, &vid) {
         Ok(r) => r,
         Err(e) => return e,
@@ -633,6 +656,9 @@ pub async fn transfer(
     let Some(rec) = app.store.get(&vid) else {
         return error(404, "no such volume");
     };
+    if let Some(root) = mounted_files::root_of(&app, &vid) {
+        return mounted_files::transfer(root, op, src, dst).await;
+    }
     if rec.frontend.as_deref() != Some(FRONTEND_DIRECT) {
         return error(409, "volume is not mounted");
     }
