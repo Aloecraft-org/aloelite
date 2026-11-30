@@ -74,6 +74,15 @@ pub enum FsError {
     // -- this side of the boundary only -----------------------------------
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    /// A store that is not SQLite refused something. `constraint` says the
+    /// refusal was an integrity violation: a key, a foreign key, a CHECK, or
+    /// one of the schema's guards.
+    #[error("{backend}: {message}")]
+    Store {
+        backend: &'static str,
+        message: String,
+        constraint: bool,
+    },
     #[error("internal contract violation: {0}")]
     Internal(String),
     #[error("caller contract violated: {0}")]
@@ -104,7 +113,7 @@ impl FsError {
             MountConflict { .. } => "mount_conflict",
             BadKey => "bad_key",
             EncryptionRequired { .. } => "encryption_required",
-            Sqlite(_) | Internal(_) | Usage(_) => return None,
+            Sqlite(_) | Store { .. } | Internal(_) | Usage(_) => return None,
         })
     }
 
@@ -138,6 +147,18 @@ impl FsError {
     pub fn corrupt(msg: impl Into<String>) -> Self {
         FsError::Corrupt { msg: msg.into() }
     }
+    /// Whether the database refused a statement as an integrity violation:
+    /// a key, a foreign key, a CHECK, or one of the schema's guards.
+    pub fn is_constraint(&self) -> bool {
+        match self {
+            FsError::Sqlite(rusqlite::Error::SqliteFailure(e, _)) => {
+                e.code == rusqlite::ErrorCode::ConstraintViolation
+            }
+            FsError::Store { constraint, .. } => *constraint,
+            _ => false,
+        }
+    }
+
     pub fn unsupported(msg: impl Into<String>) -> Self {
         FsError::Unsupported { msg: msg.into() }
     }

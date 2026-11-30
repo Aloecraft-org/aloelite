@@ -117,8 +117,7 @@ pub fn purge_by_id(db: &mut Db, mount: &MountId, node: &NodeId) -> Result<()> {
         if volume.as_ref() != Some(&m.volume) {
             return Err(FsError::VolumeMismatch);
         }
-        let roots: Vec<Option<NodeId>> =
-            db.all(LIST_VOLUMES, &[], |r| Ok(r.get("root_node_id")?))?;
+        let roots: Vec<Option<NodeId>> = db.all(LIST_VOLUMES, &[], |r| r.get("root_node_id"))?;
         if roots.iter().any(|r| r.as_ref() == Some(node)) {
             return Err(FsError::unsupported("a volume root cannot be purged"));
         }
@@ -243,14 +242,14 @@ pub fn pack(db: &mut Db, mount: &MountId, path: &str) -> Result<NodeId> {
             // retention policy for leaves; ownership only when set
             let names: Vec<String> =
                 db.all(XATTR_LIST, named_params! { ":node": r.node_id }, |row| {
-                    Ok(row.get("name")?)
+                    row.get("name")
                 })?;
             let mut xa = std::collections::BTreeMap::new();
             for name in names {
                 let value: Option<Vec<u8>> = db.one(
                     XATTR_GET,
                     named_params! { ":node": r.node_id, ":name": name },
-                    |row| Ok(row.get("value")?),
+                    |row| row.get("value"),
                 )?;
                 if let Some(value) = value {
                     xa.insert(name, Bin(value));
@@ -261,7 +260,7 @@ pub fn pack(db: &mut Db, mount: &MountId, path: &str) -> Result<NodeId> {
                     .one(
                         GET_CONTENT_META,
                         named_params! { ":node": r.node_id },
-                        |row| Ok(row.get::<_, Option<i64>>("retention_keep")?),
+                        |row| row.get::<_, Option<i64>>("retention_keep"),
                     )?
                     .flatten();
                 (rk, Some(Bin(db.read_content_bytes(&r.node_id)?)))

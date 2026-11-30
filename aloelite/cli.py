@@ -38,7 +38,7 @@ import sys
 
 from . import errors
 from .aloelite import Aloelite, Mount
-from .backends import is_file
+from .backends import is_file, printable
 from .pin import PinError, add_pin_arguments, read_pin
 from .sizes import parse_keep, parse_size
 from .types import VolumeId
@@ -487,17 +487,21 @@ def _cmd_status(fs: Aloelite, args) -> int:
         _apply_retention(fs, v.id, args)
         vols = fs.list_volumes()
         enc = "encrypted" if pin is not None else "unencrypted"
-        print(f"{args.file}: created")
+        shown = printable(args.file)
+        print(f"{shown}: created")
         print(f"  volume 'main' created (default, {enc})")
         if pin is None:
             print(
                 "  for an encrypted volume: "
-                f"aloelite --pin -f {args.file} volume create NAME"
+                f"aloelite --pin -f {shown} volume create NAME"
             )
-        print(f"try: aloelite -f {args.file} ls /")
+        print(f"try: aloelite -f {shown} ls /")
     else:
-        size = os.path.getsize(args.file)
-        print(f"{args.file}: {size} bytes, {len(vols)} volume(s)")
+        if is_file(args.file):
+            size = os.path.getsize(args.file)
+            print(f"{args.file}: {size} bytes, {len(vols)} volume(s)")
+        else:
+            print(f"{printable(args.file)}: {len(vols)} volume(s)")
         for v in vols:
             print("  " + _volume_line(fs, v))
     return 0

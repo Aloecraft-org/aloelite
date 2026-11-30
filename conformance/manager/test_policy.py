@@ -4,6 +4,8 @@
 GET /policy reports and what each route then refuses. The `admins` value
 needs sign-in, and is covered with the users."""
 
+import os
+
 import pytest
 
 from .conftest import attach, new_drive
@@ -167,3 +169,29 @@ def test_max_drive_size(start_server):
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+
+def test_a_small_upload_refused_at_its_commit_leaves_nothing_listed(start_server):
+    """A file smaller than a chunk is stored when it is closed, so it is the
+    commit the full drive refuses; the entry made to write into goes too."""
+    s = start_server(config="policy:\n  max_drive_size: 1M\n")
+    c = s.client()
+    vid = new_drive(c, "v")["volumes"][0]["id"]
+    attach(c, vid)
+    status, n = 201, 0
+    while status == 201 and n < 64:
+        r = c.upload(
+            f"/volumes/{vid}/files/upload",
+            f"fill-{n}",
+            os.urandom(60_000),
+            query={"path": "/"},
+        )
+        status, n = r.status, n + 1
+    assert status == 507
+    refused = f"fill-{n - 1}"
+    late = c.upload(
+        f"/volumes/{vid}/files/upload", "late", os.urandom(60_000), query={"path": "/"}
+    )
+    assert late.status == 507
+    names = [e["name"] for e in c.get(f"/volumes/{vid}/files").json()]
+    assert refused not in names and "late" not in names

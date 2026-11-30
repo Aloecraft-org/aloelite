@@ -1,6 +1,6 @@
 # aloelite-rs — the Rust implementation of the Aloelite Mount API.
 #
-# One workspace, eight crates, four targets. The crates split along the line
+# One workspace, nine crates, four targets. The crates split along the line
 # that keeps WebAssembly first-class rather than aspirational: aloelite-core
 # compiles to every target with zero `cfg`, and anything that cannot is by
 # definition a different crate. CI enforces that from the first commit
@@ -8,7 +8,7 @@
 # later" from becoming a decision nobody made.
 #
 #   target                   crates
-#   x86_64 / aarch64 native  all eight
+#   x86_64 / aarch64 native  all nine
 #   wasm32-wasip1            core, api, extism        (the Extism plug-in)
 #   wasm32-wasip2            core, api, store, conformance, cli
 #   wasm32-unknown-unknown   core, api, store, conformance, wasm
@@ -21,11 +21,16 @@ members = [
     "aloelite-core",
     "aloelite-api",
     "aloelite-store",
+    # The server backends: native only, and outside the layout above.
+    # Nothing that builds for a wasm target depends on them.
+    "aloelite-postgres",
+    "aloelite-mariadb",
     "aloelite-conformance",
     "aloelite-fuse",
     "aloelite-wasm",
     "aloelite-extism",
     "aloelite-cli",
+    "aloelite-web",
 ]
 # The Extism host harness: a separate crate on purpose, because the host SDK
 # brings wasmtime and `cargo test` on the engine should not build a
@@ -103,6 +108,12 @@ serde_norway = "0.9"
 base64 = "0.22"
 hex = "0.4"
 
+# --- server backends (native only; never in a wasm build) ---
+# The synchronous PostgreSQL client, for aloelite-postgres.
+postgres = "0.19"
+# The synchronous MariaDB client, for aloelite-mariadb: no TLS, pure-Rust zlib.
+mysql = { version = "28", default-features = false, features = ["minimal-rust"] }
+
 # --- native frontends ---
 fuser = "0.19"
 libc = "0.2"
@@ -138,6 +149,34 @@ web-sys = "0.3"
 # bytes.
 serde-wasm-bindgen = "0.6"
 
+# --- the drive manager's server (aloelite-web; native only) ---
+# One HTTP stack for the page, the JSON API and, later, WebDAV and S3.
+# tokio runs it on a couple of worker threads; engine calls are blocking and
+# go to tokio's blocking pool, the way Flask's threads ran them.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "sync", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+# TLS for aloelite-web: rustls on ring (no C toolchain beyond cc, small on
+# the ARM64 hosts it targets), rcgen for --tls-self-signed, hyper-util to
+# serve each accepted TLS stream the way axum::serve serves a TCP one.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem", "crypto"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "service"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+time = "0.3"
+# The inline (preview) download's Content-Type, as Python's mimetypes gives it.
+mime_guess = "2"
+# Sign-in's password hashes: `scrypt$<log2 n>$<r>$<p>$<salt>$<hash>`, the
+# format the Python drive manager writes, so a host keeps its users when
+# it switches servers. No features: only the raw KDF.
+scrypt = { version = "0.12", default-features = false }
+roxmltree = "0.20"
+hmac = "0.13"
+httpdate = "1"
+percent-encoding = "2"
+
 # --- shared ---
 thiserror = "2"
 futures = "0.3"
@@ -149,4 +188,16 @@ log = "0.4"
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
+opt-level = 3
+
+# scrypt at the drive manager's cost (2^15) takes seconds unoptimised, and
+# every sign-in in a debug build and the HTTP suite pays it. Optimise the KDF
+# alone, as release does.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.sha2]
 opt-level = 3

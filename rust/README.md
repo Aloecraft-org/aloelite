@@ -1,6 +1,6 @@
 # aloelite-rs
 
-The Rust implementation of the Aloelite Mount API. One workspace, eight
+The Rust implementation of the Aloelite Mount API. One workspace, nine
 crates, four targets. `doc/RUST_PORT.md` is the plan; `doc/DECISIONS.md` D-7 is the
 storage decision this layout follows from.
 
@@ -16,14 +16,21 @@ aloelite-wasm/          browser surface. Dedicated Worker, volume in OPFS
 aloelite-extism/        the Extism plug-in: the Mount API over MessagePack,
                         in a sandbox, from any language. wasm32-wasip1
 aloelite-cli/           the aloelite command. native + wasm32-wasip2
+aloelite-web/           the drive manager's server, started by `aloelite web`.
+                        native only
 ```
 
 | target | crates |
 |---|---|
-| native | all eight |
+| native | all nine |
 | `wasm32-wasip1` | core, api, extism |
 | `wasm32-wasip2` | core, api, store, conformance, cli |
 | `wasm32-unknown-unknown` | core, api, store, conformance, wasm |
+
+`aloelite-postgres/` and `aloelite-mariadb/` are two more, outside that
+layout: a volume store in PostgreSQL or MariaDB behind `aloelite-core`'s
+`Backend`. Native only; the CLI links them on native and nothing that
+builds for a wasm target depends on them.
 
 The two WASI targets are not a choice anyone deferred: Extism instantiates
 core modules over wasmtime's preview-1 layer and cannot load a component,
