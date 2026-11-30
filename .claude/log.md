@@ -2240,3 +2240,10 @@ round two had left unchecked (same, with allow_other). /dev/fuse here is
 0600 root and was opened to 0666 for the ordinary user's run.
 Not checked: `--fuse` inside the container, where the choice rests on
 two checks that are unit-tested with their answers faked.
+
+Later the same day: dev moved under the pull request (#59 and #67), with
+one conflict, here in this log; dev was merged in and both entries kept.
+#67 added a conftest.py at the root, so pytest now leaves a
+`__pycache__/` there, which `.gitignore` (`*/**/__pycache__`) did not
+cover and a session's stop hook reported as untracked. The pattern is
+now `__pycache__`, which holds at every depth.
