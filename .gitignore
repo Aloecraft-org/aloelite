@@ -6,7 +6,7 @@
 x.md
 x.patch
 dist
-*/**/__pycache__
+__pycache__
 **/.nogit
 *.egg-info
 *.sqlite*

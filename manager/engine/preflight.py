@@ -8,12 +8,13 @@ without exiting. `run_preflight` runs them all, logs each, and exits(1) if any
 *fatal* check fails. Warnings (allow_other unverifiable, stale-mount recovery)
 are logged but never fatal.
 
-Two layouts. In the container (the default) mounts are made under /mnt,
-which the host shares with `:rshared`, and the process needs CAP_SYS_ADMIN.
-On the host itself ($ALOELITE_MNT, `aloelite-web --mount-dir`) mounts are
+Two layouts. In the container (`python -m manager`'s default) mounts are
+made under /mnt, which the host shares with `:rshared`, and the process
+needs CAP_SYS_ADMIN. On the host itself ($ALOELITE_MNT: `aloelite-web
+--mount-dir`, or `--fuse` anywhere that is not the container) mounts are
 made under a folder the drive manager's own user can write: nothing has to
 be shared, and anyone but root mounts through fusermount3, so neither of
-those two is asked for (host_checks).
+those two is asked for.
 
 Two deliberate deviations from the spec's "every check is fatal" table, both
 discussed beforehand:
@@ -42,8 +43,12 @@ MANAGER_MNT = "/mnt"
 # host itself (`aloelite-web --mount-dir`). Set, it is also the path a person
 # is shown: there is no second namespace to translate into.
 MNT_ENV = "ALOELITE_MNT"
+# The folder `aloelite-web --fuse` makes mounts in on a host when none is
+# named: this, inside the data folder.
+HOST_MNT_NAME = "mounts"
 CAP_SYS_ADMIN_BIT = 21
 FUSE_CONF = "/etc/fuse.conf"
+DEV_FUSE = "/dev/fuse"
 
 
 @dataclass
@@ -61,20 +66,41 @@ def host_mount_dir() -> str | None:
     return os.path.abspath(os.path.expanduser(path)) if path else None
 
 
+def in_container_layout() -> bool:
+    """Whether this process stands where the container's layout needs it:
+    /mnt is a mount a host shares, and the process may mount. `aloelite-web
+    --fuse` keeps the container's layout where this is so and takes a folder
+    of the user's where it is not (default_host_mount_dir)."""
+    try:
+        return check_mnt_rshared(MANAGER_MNT).ok and check_cap_sys_admin().ok
+    except OSError:
+        return False
+
+
+def default_host_mount_dir(root: str) -> str:
+    """Where mounts go on a host when no folder is named: inside the data
+    folder, so that two drive managers with two data folders never share
+    one, and whoever can write the data can make the mounts."""
+    return os.path.join(os.path.abspath(os.path.expanduser(root)), HOST_MNT_NAME)
+
+
 def _is_root() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
 # --- individual checks (pure; return CheckResult) --------------------------
 def check_dev_fuse(*, host: bool = False) -> CheckResult:
-    ok = os.path.exists("/dev/fuse")
+    ok = os.path.exists(DEV_FUSE)
     fix = "load the fuse module" if host else "pass --device /dev/fuse"
-    return CheckResult(
-        "/dev/fuse present",
-        ok,
-        True,
-        "" if ok else f"/dev/fuse missing — {fix}",
-    )
+    detail = "" if ok else f"/dev/fuse missing — {fix}"
+    if ok and not _dev_fuse_opens():
+        # fusermount3 opens the device as the user who asked, not as root
+        ok, detail = False, "/dev/fuse is not open to this user"
+    return CheckResult("/dev/fuse present", ok, True, detail)
+
+
+def _dev_fuse_opens() -> bool:
+    return os.access(DEV_FUSE, os.R_OK | os.W_OK)
 
 
 def check_mount_privilege() -> CheckResult:
@@ -265,8 +291,10 @@ def fuse_missing() -> str | None:
     """What this host lacks to mount a volume with FUSE, or None. Asked
     before each mount, so a host without FUSE is told so (503) instead of
     failing half way through a mount."""
-    if not os.path.exists("/dev/fuse"):
+    if not os.path.exists(DEV_FUSE):
         return "FUSE is unavailable on this host: no /dev/fuse"
+    if not _dev_fuse_opens():
+        return "FUSE is unavailable on this host: /dev/fuse is not open to this user"
     if shutil.which("fusermount3") is None:
         return "FUSE is unavailable on this host: fusermount3 is not installed"
     if importlib.util.find_spec("pyfuse3") is None:
