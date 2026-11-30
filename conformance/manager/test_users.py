@@ -8,6 +8,7 @@ managers read and write."""
 
 import base64
 import hashlib
+import os
 import secrets
 import subprocess
 
@@ -333,7 +334,12 @@ def test_hash_password_prints_a_hash_anyone_can_check(tmp_path):
 def test_sign_in_off_loopback_needs_tls(tmp_path):
     out = subprocess.run(
         [*command(), "--host", "0.0.0.0", "--port", "1", "--root", str(tmp_path)],
-        env={**__import__("os").environ, **ADMIN_ENV},
+        # none of the caller's ALOELITE_ settings: a TLS or --insecure one
+        # left in the environment by an in-process test would lift the refusal
+        env={
+            **{k: v for k, v in os.environ.items() if not k.startswith("ALOELITE_")},
+            **ADMIN_ENV,
+        },
         capture_output=True,
         text=True,
         timeout=60,
