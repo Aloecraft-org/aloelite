@@ -1,0 +1,26 @@
+[package]
+name = "aloelite-mariadb"
+description = "The MariaDB backend for aloelite-core: a volume store in a MariaDB database. Native only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[build-dependencies]
+serde_norway = { workspace = true }
+
+[dependencies]
+aloelite-core = { path = "../aloelite-core" }
+aloelite-store = { path = "../aloelite-store" }
+ego_platform = { workspace = true }
+rusqlite = { workspace = true }
+# The synchronous client, with the pure-Rust zlib and no TLS feature yet;
+# see the crate docs.
+mysql = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+aloelite-conformance = { path = "../aloelite-conformance" }

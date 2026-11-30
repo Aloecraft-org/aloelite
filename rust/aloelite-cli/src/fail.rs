@@ -52,6 +52,7 @@ fn engine_message(e: &FsError) -> String {
             let code = other.code().unwrap_or(match other {
                 FsError::Usage(_) => "usage",
                 FsError::Sqlite(_) => "sqlite",
+                FsError::Store { backend, .. } => backend,
                 _ => "internal",
             });
             format!("{code}: {other}")

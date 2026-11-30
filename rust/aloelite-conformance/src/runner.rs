@@ -723,9 +723,9 @@ fn inspect(op: &str, args: &Mapping, rig: &Rig, at: &str) {
             let want = args["count"].as_i64().expect("count");
             let got: i64 = rig
                 .primary()
-                .connection()
-                .query_row("SELECT count(*) FROM content_chunk", [], |r| r.get(0))
-                .expect("count pool rows");
+                .scalar("SELECT count(*) FROM content_chunk", &[])
+                .expect("count pool rows")
+                .expect("count(*) has a row");
             assert_eq!(got, want, "{at}: expected {want} pool row(s), found {got}");
         }
         other => panic!("{at}: unimplemented inspection {other:?}"),

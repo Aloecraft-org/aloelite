@@ -1289,7 +1289,7 @@ fn info_of(
         .ok_or(Call::Missing)?;
     let enc: String = db
         .connection()
-        .query_row(GET_VOLUME_CRYPTO, &[(":volume", &volume.0)], |r| {
+        .query_row(GET_VOLUME_CRYPTO.sql, &[(":volume", &volume.0)], |r| {
             r.get("enc_mode")
         })
         .map_err(|e| Call::from(FsError::Sqlite(e)))?;
