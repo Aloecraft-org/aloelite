@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from importlib import import_module
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 # ---------------------------------------------------------------------------
 # surface
@@ -27,9 +27,11 @@ __all__ = [
     "BACKENDS",
     "DEFAULT_BACKEND",
     "Backend",
+    "Row",
     "backend_for",
     "is_file",
     "printable",
+    "row_type",
 ]
 
 # Scheme -> "module:class". Named, not imported: a backend's driver is an
@@ -38,6 +40,7 @@ BACKENDS: dict[str, str] = {
     "sqlite": "aloelite.backends.sqlite:SqliteBackend",
     "postgresql": "aloelite.backends.postgres:PostgresBackend",
     "postgres": "aloelite.backends.postgres:PostgresBackend",
+    "mariadb": "aloelite.backends.mariadb:MariadbBackend",
 }
 
 # What a reference with no scheme means: a path to a file, or ":memory:".
@@ -123,6 +126,35 @@ class Backend:
     def compact(self, conn: Any) -> None:
         """Return space freed by a prune to the host."""
         raise NotImplementedError
+
+
+class Row(tuple):
+    """A result row that answers `row[0]`, `row["column"]` and `.keys()`,
+    as sqlite3.Row does, for a driver whose rows do not. A name is looked up
+    as written and then without regard to case, as SQLite matches it: a
+    server may fold the names it reports."""
+
+    __slots__ = ()
+    _index: dict[str, int] = {}
+    _folded: dict[str, int] = {}
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, str):
+            index = self._index.get(key)
+            if index is None:
+                index = self._folded[key.lower()]
+            return tuple.__getitem__(self, index)
+        return tuple.__getitem__(self, key)
+
+    def keys(self) -> list[str]:
+        return list(self._index)
+
+
+def row_type(columns: Sequence[str]) -> type[Row]:
+    """The Row class of one result set, whose columns are named `columns`."""
+    index = {name: i for i, name in enumerate(columns)}
+    folded = {name.lower(): i for name, i in index.items()}
+    return type("Row", (Row,), {"__slots__": (), "_index": index, "_folded": folded})
 
 
 # ---------------------------------------------------------------------------
