@@ -2451,3 +2451,21 @@ Result:
   the off-loopback refusal without TLS.
 - 190/190 on both servers; users_check and status_check (with its
   WebDAV switch) pass on Rust and join the manager-rust job.
+
+Slice 6, S3 (branch claude/project-thread-1cwqmz-6, stacked on -5), same
+run. Plan:
+1. conformance/manager/test_s3.py from manager/test_s3.py, botocore over
+   HTTP. Green on Python first.
+2. rust/aloelite-web: sigv4.rs (SigV4 with hmac/sha2), s3.rs (path-style
+   buckets as the router fallback, keys and scopes from the same
+   ALOELITE_S3_* variables, multipart staged in memory, activity
+   counters for the Info card).
+3. Suite and s3_check.py green on Rust; the PR, stacked on #71. TLS next
+   if time is left.
+Result:
+- test_s3.py, 33 tests. Found and NOT fixed (Python): a key under an
+  object that is a file (put "a", then get "a/b") answers 500 instead
+  of NoSuchKey, so that test is left out of the suite.
+- 223/223 on Rust; s3_check.py passes on Rust and joins manager-rust.
+- The stale manager-rust comment (WebDAV not ported) is corrected.
+- TLS is the slice's other half and is not started in this run.

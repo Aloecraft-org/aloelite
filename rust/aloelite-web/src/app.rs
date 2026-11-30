@@ -68,6 +68,8 @@ pub struct App {
     pub webdav: bool,
     /// WebDAV's PIN cache and locks.
     pub dav: crate::dav::Dav,
+    /// the S3 frontend, when ALOELITE_S3 turns it on
+    pub s3: Option<crate::s3::S3>,
     pub preflight: Vec<Value>,
     /// Sign-in: off until the host configures an admin.
     pub users: crate::users::Users,

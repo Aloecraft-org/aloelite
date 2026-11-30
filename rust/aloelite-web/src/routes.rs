@@ -14,6 +14,7 @@
 //!             import, attach and mount, a volume's own settings
 //!   files     the files inside an attached volume
 //!   dav       WebDAV at /dav/{*rest}, every method, with --webdav only
+//!   s3        S3, path-style at the root: the fallback, with ALOELITE_S3 only
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Query};
@@ -21,14 +22,15 @@ use axum::http::request::Parts;
 use axum::routing::{any, delete, get, patch, post, put};
 
 use crate::app::{Req, Shared};
-use crate::{dav, drives, files, service};
+use crate::{dav, drives, files, s3, service};
 
 pub fn router(app: Shared) -> Router {
     let mut routes = Router::new();
+    let s3_on = app.s3.is_some();
     if app.webdav {
         routes = routes.route("/dav/{*rest}", any(dav::serve));
     }
-    routes
+    routes = routes
         // the page and the service
         .route("/", get(service::index))
         .route("/admin", get(service::admin))
@@ -102,7 +104,12 @@ pub fn router(app: Shared) -> Router {
         .route("/volumes/{vid}/files/download", get(files::download))
         .route("/volumes/{vid}/files/upload", post(files::upload))
         .route("/volumes/{vid}/files/mkdir", post(files::mkdir))
-        .route("/volumes/{vid}/files/transfer", post(files::transfer))
+        .route("/volumes/{vid}/files/transfer", post(files::transfer));
+    if s3_on {
+        // S3 is path-style at the root: every path no route above claims
+        routes = routes.fallback(s3::serve);
+    }
+    routes
         .layer(DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn_with_state(app.clone(), gate))
         .with_state(app)
@@ -124,8 +131,12 @@ async fn gate(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    // WebDAV takes Basic credentials of its own, never the cookie
-    if !app.users.enabled() || (app.webdav && request.uri().path().starts_with("/dav/")) {
+    // WebDAV and S3 take credentials of their own, never the cookie
+    let path = request.uri().path();
+    if !app.users.enabled()
+        || (app.webdav && path.starts_with("/dav/"))
+        || (app.s3.is_some() && s3::is_bucket_path(path))
+    {
         return next.run(request).await;
     }
     let token = cookie(request.headers(), crate::users::COOKIE);

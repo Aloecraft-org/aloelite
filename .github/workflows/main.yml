@@ -354,9 +354,7 @@ jobs:
   # The Rust drive manager (rust/aloelite-web) held to the same HTTP suite
   # and browser checks as the Python one. It is started through `aloelite
   # web`, so the hand-off from the CLI is exercised too, and it mounts on the
-  # host through the aloelite-fuse built beside it. WebDAV, S3 and TLS are
-  # not in it yet, so webdav_check.py and users_check.py (which needs
-  # WebDAV) are not run and status_check.py restarts it with no switch on.
+  # host through the aloelite-fuse built beside it. TLS is not in it yet.
   manager-rust:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -455,6 +453,14 @@ jobs:
           ALOELITE_ROOT="$RUNNER_TEMP/policyroot" ALOELITE_API_PORT=8444 rust/target/debug/aloelite web &
         for i in $(seq 1 30); do curl -sf http://127.0.0.1:8444/health >/dev/null && break || sleep 1; done
         ALOELITE_BASE=http://127.0.0.1:8444 python script/policy_check.py
+
+    - name: S3 in the page, with an S3 client (s3_check.py)
+      run: |
+        ALOELITE_ROOT="$RUNNER_TEMP/s3root" ALOELITE_API_PORT=8446 ALOELITE_S3=1 \
+          ALOELITE_S3_ACCESS_KEY=AKIACHECK ALOELITE_S3_SECRET_KEY=check-secret \
+          rust/target/debug/aloelite web &
+        for i in $(seq 1 30); do curl -sf http://127.0.0.1:8446/health >/dev/null && break || sleep 1; done
+        ALOELITE_BASE=http://127.0.0.1:8446 python script/s3_check.py
 
   # The Rust port (rust/). Two things this job exists to enforce, from before
   # the first line of engine code (doc/DECISIONS.md D-7):
