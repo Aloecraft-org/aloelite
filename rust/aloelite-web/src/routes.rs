@@ -13,17 +13,22 @@
 //!   drives    drives and volumes: make, list, rename, delete, export,
 //!             import, attach and mount, a volume's own settings
 //!   files     the files inside an attached volume
+//!   dav       WebDAV at /dav/{*rest}, every method, with --webdav only
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Query};
 use axum::http::request::Parts;
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 
 use crate::app::{Req, Shared};
-use crate::{drives, files, service};
+use crate::{dav, drives, files, service};
 
 pub fn router(app: Shared) -> Router {
-    Router::new()
+    let mut routes = Router::new();
+    if app.webdav {
+        routes = routes.route("/dav/{*rest}", any(dav::serve));
+    }
+    routes
         // the page and the service
         .route("/", get(service::index))
         .route("/admin", get(service::admin))
@@ -119,7 +124,8 @@ async fn gate(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    if !app.users.enabled() {
+    // WebDAV takes Basic credentials of its own, never the cookie
+    if !app.users.enabled() || (app.webdav && request.uri().path().starts_with("/dav/")) {
         return next.run(request).await;
     }
     let token = cookie(request.headers(), crate::users::COOKIE);

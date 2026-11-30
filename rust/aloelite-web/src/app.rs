@@ -66,6 +66,8 @@ pub struct App {
     pub cookie_auth: bool,
     /// The host's switch for the WebDAV frontend.
     pub webdav: bool,
+    /// WebDAV's PIN cache and locks.
+    pub dav: crate::dav::Dav,
     pub preflight: Vec<Value>,
     /// Sign-in: off until the host configures an admin.
     pub users: crate::users::Users,

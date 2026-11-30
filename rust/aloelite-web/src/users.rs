@@ -12,6 +12,7 @@
 //!   Users::new(admin, session_days, lockout)
 //!   Users::enabled()
 //!   Users::sign_in(db, name, password)     -> (cookie token, User)
+//!   Users::check_basic(db, name, password) -> User (WebDAV's Basic pair)
 //!   Users::user_for(db, token)             -> Option<User>
 //!   Users::sign_out(db, token)
 //!   Users::list / get / add / set_password / check_password / set_admin / remove
@@ -25,6 +26,8 @@
 //!   FOREVER                             a lockout setting's "no end"
 //!   SESSION_TOUCH_SECONDS               how often a session's expiry moves
 //!   KEPT_FAILURES                       failure records kept before pruning
+//!   BASIC_CACHE_SECONDS                 how long a correct WebDAV pair is remembered
+//!   PAGE, BASIC                         the ways in, each with its own failure count
 //!
 //! Fan-out: UserError, one variant per answer a route gives, each with its
 //! HTTP status (`status`).
@@ -48,6 +51,9 @@ pub const SCRYPT_P: u32 = 1;
 pub const FOREVER: i64 = -1;
 pub const SESSION_TOUCH_SECONDS: f64 = 300.0;
 pub const KEPT_FAILURES: usize = 4096;
+pub const BASIC_CACHE_SECONDS: f64 = 300.0;
+pub const PAGE: &str = "page";
+pub const BASIC: &str = "basic";
 
 const HASH_PREFIX: &str = "scrypt";
 const USERNAME_RULE: &str = "a username is 1 to 64 characters: letters, digits, and . _ @ - (starting with a letter or digit)";
@@ -128,14 +134,20 @@ impl User {
     }
 }
 
+/// A way in and a name: what one failure count is kept for.
+type Slot = (&'static str, String);
+
 pub struct Users {
     /// (name, password hash) of the config file's admin; None: sign-in off.
     admin: Option<(String, String)>,
     ttl: f64,
     /// (attempts, seconds) before and of a pause, read on every failure.
     lockout: Box<dyn Fn() -> (i64, i64) + Send + Sync>,
-    /// name -> (failures so far, paused until)
-    failures: Mutex<HashMap<String, (i64, f64)>>,
+    /// (way in, name) -> (failures so far, paused until)
+    failures: Mutex<HashMap<Slot, (i64, f64)>>,
+    /// keyed hash of a correct Basic pair -> (user, remembered until)
+    basic: Mutex<HashMap<[u8; 32], (String, f64)>>,
+    basic_key: [u8; 32],
     /// What a sign-in for an unknown name is checked against, so it costs
     /// the same as one for a real name.
     decoy: String,
@@ -157,6 +169,8 @@ impl Users {
             ttl: session_days.max(1) as f64 * 86400.0,
             lockout,
             failures: Mutex::new(HashMap::new()),
+            basic: Mutex::new(HashMap::new()),
+            basic_key: random_bytes::<32>(),
             decoy,
         }
     }
@@ -179,7 +193,7 @@ impl Users {
     ) -> Result<(String, User), UserError> {
         let key = normalise_username(name).unwrap_or_default();
         let at = now();
-        let user = self.check(db, &key, password, at)?;
+        let user = self.check(db, PAGE, &key, password, at)?;
         let token = URL_SAFE_NO_PAD.encode(random_bytes::<32>());
         let con = db.con();
         let _ = con.execute(
@@ -197,8 +211,54 @@ impl Users {
         Ok((token, user))
     }
 
-    fn check(&self, db: &State, key: &str, password: &str, at: f64) -> Result<User, UserError> {
-        let until = self.failures().get(key).map_or(0.0, |f| f.1);
+    /// The user a WebDAV request's Basic pair names. A correct pair is
+    /// remembered for BASIC_CACHE_SECONDS as a keyed hash, so a listing is
+    /// not one scrypt per request; failures count apart from the page's.
+    pub fn check_basic(&self, db: &State, name: &str, password: &str) -> Result<User, UserError> {
+        let key = normalise_username(name).unwrap_or_default();
+        let at = now();
+        let mut h = Sha256::new();
+        h.update(self.basic_key);
+        h.update(key.as_bytes());
+        h.update([0u8]);
+        h.update(password.as_bytes());
+        let digest: [u8; 32] = h.finalize().into();
+        let hit = self.basic_cache().get(&digest).cloned();
+        if let Some((name, until)) = hit
+            && until > at
+            && let (Some(user), _) = self.credentials(db, &name)
+        {
+            return Ok(user);
+        }
+        let user = self.check(db, BASIC, &key, password, at)?;
+        let mut cache = self.basic_cache();
+        if cache.len() > KEPT_FAILURES {
+            cache.retain(|_, v| v.1 > at);
+        }
+        cache.insert(digest, (user.name.clone(), at + BASIC_CACHE_SECONDS));
+        Ok(user)
+    }
+
+    /// End every pause and every remembered WebDAV pair of one user.
+    fn forget(&self, name: &str) {
+        self.failures().retain(|k, _| k.1 != name);
+        self.basic_cache().retain(|_, v| v.0 != name);
+    }
+
+    fn basic_cache(&self) -> std::sync::MutexGuard<'_, HashMap<[u8; 32], (String, f64)>> {
+        self.basic.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn check(
+        &self,
+        db: &State,
+        way: &'static str,
+        key: &str,
+        password: &str,
+        at: f64,
+    ) -> Result<User, UserError> {
+        let slot = (way, key.to_owned());
+        let until = self.failures().get(&slot).map_or(0.0, |f| f.1);
         if until > at {
             return Err(UserError::Throttled(
                 (until != f64::INFINITY).then(|| (until - at) as i64 + 1),
@@ -208,7 +268,7 @@ impl Users {
         let ok = verify_password(password, &stored);
         match user {
             Some(user) if ok => {
-                self.failures().remove(key);
+                self.failures().remove(&slot);
                 Ok(user)
             }
             user => {
@@ -217,14 +277,14 @@ impl Users {
                 if failures.len() > KEPT_FAILURES {
                     failures.retain(|_, v| v.1 > at);
                 }
-                let count = failures.get(key).map_or(0, |f| f.0) + 1;
+                let count = failures.get(&slot).map_or(0, |f| f.0) + 1;
                 let paused = attempts != FOREVER && count >= attempts && seconds != 0;
                 let until = match (paused, seconds) {
                     (false, _) => 0.0,
                     (true, FOREVER) => f64::INFINITY,
                     (true, s) => at + s as f64,
                 };
-                failures.insert(key.to_owned(), (if paused { 0 } else { count }, until));
+                failures.insert(slot, (if paused { 0 } else { count }, until));
                 Err(UserError::BadCredentials {
                     paused: user.filter(|_| paused).map(|u| u.name),
                 })
@@ -413,7 +473,7 @@ impl Users {
             params![user.name],
         );
         drop(con);
-        self.failures().remove(&user.name);
+        self.forget(&user.name);
         Ok(user)
     }
 
@@ -444,11 +504,11 @@ impl Users {
         );
         let _ = con.execute("DELETE FROM user WHERE name = ?1", params![user.name]);
         drop(con);
-        self.failures().remove(&user.name);
+        self.forget(&user.name);
         Ok(user)
     }
 
-    fn failures(&self) -> std::sync::MutexGuard<'_, HashMap<String, (i64, f64)>> {
+    fn failures(&self) -> std::sync::MutexGuard<'_, HashMap<Slot, (i64, f64)>> {
         self.failures.lock().unwrap_or_else(|p| p.into_inner())
     }
 }

@@ -33,3 +33,6 @@ scrypt = { workspace = true }
 sha2 = { workspace = true }
 base64 = { workspace = true }
 libc = { workspace = true }
+roxmltree = { workspace = true }
+httpdate = { workspace = true }
+percent-encoding = { workspace = true }
