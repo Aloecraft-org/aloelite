@@ -2043,3 +2043,54 @@ Checked: pytest manager (551), ruff, the changelog and technoproj checks;
 in a browser status_check.py, browser_check.py, webdav_check.py,
 drives_check.py, ui_check.py and info_check.py; and the bar on a drive
 manager run by an ordinary user with a drive really mounted.
+
+## 2026-11-30 A shorter README
+
+Plan: the owner read a from-scratch README draft in the thread "Compare
+similar projects' READMEs and docs", wrote "readme looks good, get it in
+and use this as screenshot", and attached the drive manager screenshot
+the 0.5.0 feedback thread made. Replace README.md with the draft, commit
+the screenshot as doc/drive-manager.png, and lose none of the reference
+the old README carried. Branch from #62's head, because the screenshot
+shows #62's status bar and #62 edits README.md: a draft pull request
+based on that branch, to move to dev when #62 merges.
+
+Done:
+- README.md is the draft (146 lines, 719 words; it was 723 lines on #62's
+  head). Changes from what the owner read: a Reference link in the header
+  and the documentation table, the screenshot's alt text, and "Apache
+  2.0." without a link, because the repo has no LICENSE file to link to.
+- doc/drive-manager.png is the owner's upload, byte for byte the file at
+  /mnt/project-files/readme-screenshot/drive-manager.png (2400x1320).
+  The README names it by its raw URL on main, as it does the logo, so it
+  shows on GitHub and PyPI once this reaches main.
+- doc/REFERENCE.md (new) is the old README from "Implementation Status"
+  to "Design Background", word for word as it stood on #62's head, so it
+  carries #62's "Export drive" and `--mount-dir` text. Only the header,
+  a contents list and one heading level (Python API) are new.
+- doc/GETTING_STARTED.md points at REFERENCE.md where it said the README
+  has the full API surface.
+- CHANGELOG.yaml: a `planned` entry.
+
+Run for real against this tree: the quick start's commands and its
+Python lines, and the first line `aloelite-web` prints. The output in
+the README is theirs with the hint lines left out. Not run: the
+`aloelite-fuse` line (no /dev/fuse in the session).
+
+Found and not fixed:
+- The repo has no LICENSE file. pyproject.toml and the README say Apache
+  2.0. Adding the text is the owner's call.
+- "Versioned" is not in the README's first line: earlier versions are
+  kept until pruned, and nothing reads one back (manager/ui-spec.yaml
+  lists version history as not here yet).
+- doc/REFERENCE.md is a new documentation file. human-surfaces.md wants
+  the owner's ask for one; the owner was asked in the thread, and the
+  pull request stays a draft meanwhile. It is also far past one screen,
+  as the README was. Splitting it by topic into the pages that exist
+  (WEBDAV.md, ENCRYPTION.md, BENCHMARKS.md, volume_manager.md) is later
+  work.
+- The README is about two and a half screens rendered, not one.
+
+Checks: ruff 0.15.8, technoproj check, technoproj-changelog check and
+consistency, technoproj release check-workflow; pytest (1008 passed, 6
+skipped). No Rust file changed and cargo was not run here; CI runs it.

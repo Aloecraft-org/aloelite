@@ -66,6 +66,22 @@ version's entry when it is opened.
   `user_allow_other`. `--fuse` is the container's layout, as before:
   on a host it stopped at its start checks.
 
+### A shorter README
+
+Merged after 0.5.0 and not in a release yet.
+
+- **The README is a front page**, 146 lines where it was over 700: what
+  Aloelite is, a picture of the drive manager, which install gives
+  what, a quick start with its output, what you get, the status, and
+  where each document is. It is also the PyPI page.
+- **The reference it carried is in `doc/REFERENCE.md`**, word for
+  word: the Python API, the Mount API, the commands, FUSE, WebDAV,
+  the drive manager and its routes, the security notes, the
+  performance summary and the design background.
+- **The first example ran into an error on a new file.** `aloelite -f
+  notebook.fs put report.pdf /docs/report.pdf` answers `not_found`
+  until `/docs` exists; the quick start makes it first.
+
 ## [0.5.0] - 2026-11-29
 
 `v0.5.0` &middot; schema era `5`
