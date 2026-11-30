@@ -9,6 +9,9 @@ one (CI sets it to the Rust aloelite-web), as conformance/manager does.
 ALOELITE_STATUS_SWITCH is the flag the restart turns on (default --webdav);
 empty restarts with no switch and leaves out the check that reads it back,
 for a server that does not serve WebDAV.
+ALOELITE_STATUS_MOUNT_FLAG is the flag the bar names for turning mounts on
+(default --fuse; the Rust server does not take --fuse yet and names
+--mount-dir).
 
 It checks the line that is always there, the rows a click opens and that the
 browser remembers them open, what the bar says while the drive manager does
@@ -34,6 +37,7 @@ CHROMIUM = os.environ.get("CHROMIUM")
 SHOTS = os.environ.get("ALOELITE_SHOTS")  # a directory: also save screenshots
 SERVER = shlex.split(os.environ.get("ALOELITE_WEB", "")) or [sys.executable, "-m", "manager.web"]
 SWITCH = os.environ.get("ALOELITE_STATUS_SWITCH", "--webdav")
+MOUNT_FLAG = os.environ.get("ALOELITE_STATUS_MOUNT_FLAG", "--fuse")
 ROWS = ["Version", "Mounts", "WebDAV", "S3", "Sign-in", "Address", "Data folder"]
 failures = []
 page_errors = []
@@ -124,7 +128,7 @@ def run(page, manager):
     got = rows(page)
     check(f"the rows are {ROWS} ({list(got)})", list(got) == ROWS)
     check("mounts are off, with why", got.get("Mounts", "").startswith("Off ")
-          and "--fuse" in got.get("Mounts", ""))
+          and MOUNT_FLAG in got.get("Mounts", ""))
     check("the switches of the host are off", all(
         got.get(k) == "Off" for k in ("WebDAV", "S3", "Sign-in")
     ))

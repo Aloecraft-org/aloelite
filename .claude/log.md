@@ -2526,3 +2526,13 @@ cover and a session's stop hook reported as untracked. The pattern is
 now `__pycache__`, which holds at every depth.
 The merge queue then dropped the pull request when #76 merged ahead of
 it, with the same conflict in this log; dev was merged in again.
+And a third time when the Rust drive manager merged (#68 to #75). That
+merge had a second, silent conflict: CI's manager-rust job runs
+script/status_check.py against the Rust server, the check asks that the
+Mounts row name the flag that turns mounts on, and this pull request
+changed that flag to --fuse where the Rust server, which does not take
+--fuse yet, names --mount-dir. Run here against the Rust server it
+failed on exactly that. The check now takes the flag from
+ALOELITE_STATUS_MOUNT_FLAG (default --fuse) and the manager-rust step
+sets --mount-dir. Not done: `--fuse` on a plain host in the Rust server,
+which is the Rust port's to add; the setting goes when it has.
