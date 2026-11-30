@@ -5,10 +5,12 @@ manager.web — the `aloelite-web` console entrypoint.
 
 `aloelite-web` with no arguments is the lowest-commitment path: direct
 (browser) mode, loopback bind, ~/.aloelite root, no sudo, no FUSE
-preflight. FUSE mounts on the host itself are opt-in with --mount-dir
-(ALOELITE_MNT): the same loopback bind and root, no sudo, mounts under a
-folder of the user's. --fuse (ALOELITE_DIRECT_ONLY=0) is the container's
-layout, which `python3 -m manager` defaults to as before.
+preflight. FUSE mounts on the host itself are opt-in with --fuse
+(ALOELITE_DIRECT_ONLY=0), which makes them under `mounts` in the data
+directory, or --mount-dir (ALOELITE_MNT), which names the folder: the same
+loopback bind and root, no sudo. Where --fuse finds the container's layout
+(a shared /mnt and CAP_SYS_ADMIN) it keeps it, which is also what `python3
+-m manager` defaults to as before.
 
 The env default must land before manager.api is imported, because
 ALOELITE_ROOT is resolved at import time — hence this wrapper module
@@ -102,14 +104,15 @@ def main() -> int:
     ap.add_argument(
         "--fuse",
         action="store_true",
-        help="make FUSE mounts, in the container's layout: under /mnt, which "
-        "the host shares, with CAP_SYS_ADMIN. On a host itself use "
-        "--mount-dir instead.",
+        help="make FUSE mounts. On a host: under 'mounts' in the data "
+        "directory, as --mount-dir would with that folder. In the "
+        "container (a shared /mnt and CAP_SYS_ADMIN): under /mnt.",
     )
     ap.add_argument(
         "--mount-dir",
         metavar="PATH",
-        help="make FUSE mounts on this host, under PATH: a folder the user "
+        help="make FUSE mounts on this host under PATH, not where --fuse "
+        "would: a folder the user "
         "running this can write, made if it is not there. Needs fuse3 and "
         "the [fuse] extra, and no root. A drive is mounted at PATH/<name>. "
         "Other users see a mount only where /etc/fuse.conf has "
@@ -207,6 +210,18 @@ def main() -> int:
     if args.webdav:
         os.environ["ALOELITE_WEBDAV"] = "1"
     os.environ.setdefault("ALOELITE_DIRECT_ONLY", "1")
+    if os.environ["ALOELITE_DIRECT_ONLY"] in ("", "0") and not os.environ.get(
+        "ALOELITE_MNT"
+    ):
+        # Asked to mount, with no folder named. In the container that is
+        # /mnt, as it always was. Anywhere else the container's layout
+        # cannot start, so the mounts get a folder inside the data folder.
+        from .engine.preflight import default_host_mount_dir, in_container_layout
+
+        if not in_container_layout():
+            os.environ["ALOELITE_MNT"] = default_host_mount_dir(
+                os.environ.get("ALOELITE_ROOT") or "~/.aloelite"
+            )
 
     # os.geteuid does not exist on Windows, and this note is a POSIX-only
     # courtesy about /root/.aloelite. Guarding it rather than calling it
