@@ -349,7 +349,7 @@ poll `GET /volumes/<id>/stat`, and export when `mtime` changes.
 
 ## Where to go next
 
-- **README.md** — the full API surface, design discussion, and security
+- **REFERENCE.md** — the full API surface, design discussion, and security
   notes (what's encrypted and what isn't).
 - **TROUBLESHOOTING.md** — FUSE-in-container checklists, common errors,
   and what to do when a mount misbehaves.
