@@ -2094,3 +2094,39 @@ Found and not fixed:
 Checks: ruff 0.15.8, technoproj check, technoproj-changelog check and
 consistency, technoproj release check-workflow; pytest (1008 passed, 6
 skipped). No Rust file changed and cargo was not run here; CI runs it.
+
+## 2026-11-30 The drive manager in Rust: step 0, the HTTP suite
+
+Plan (the owner's word, 13:46 UTC, in the thread "Collect 0.5.0
+feedback": a separate `aloelite-web` beside `aloelite-fuse`, started by
+`aloelite web`; keep or retire the Python manager once Rust passes; this
+is 0.5.1; run autonomously). One pull request per step, each into `dev`,
+stacked where one needs the one before:
+- Step 0 (branch claude/project-thread-1cwqmz): a black-box HTTP suite
+  in conformance/manager/, green against the Python server.
+- Slice 1, on top of it: the `aloelite-web` crate with the page, health
+  and status, policy, drives, volumes, attach, files, export and import,
+  shortcuts and events; the suite and the browser checks green on it.
+- Slices 2 to 6 after it: encrypted volumes and PIN sessions; mounts
+  through aloelite-fuse; sign-in and users; WebDAV; S3 and TLS.
+
+Done in step 0:
+- conformance/manager/: server.py starts a server as a process
+  (`ALOELITE_WEB` names a program, unset is `python -m manager.web`) and
+  speaks plain http.client; 83 tests over the page and its assets, health
+  and status, policy and the settings file, drives and volumes, attach,
+  every files route (ranges, If-Range, inline types), info, prune, stat,
+  checkpoint, mounts, export and import, shortcuts and events. 12 s.
+- pyproject.toml: the directory is a testpath, so `pytest` runs it.
+
+Found and fixed: on an attached volume, POST /files/transfer onto a
+name in use answered 200 and the moved (or copied) file landed beside
+the one in the way as a second entry of that name, the one nobody sees.
+Both engines' move and copy do this; the direct branch now refuses with
+409 as the spec and the FUSE branch do, after a 404 for a missing
+source. Not changed: the engines themselves (a move onto a name in use
+making an invisible twin looks like an engine bug worth its own look).
+
+Found: retention_on_delete defaults to 1, not -1 as one might read from
+api-spec.yaml's "-1 every one, 0 nothing"; the spec does not state the
+default, so nothing is wrong, only easy to misread.
