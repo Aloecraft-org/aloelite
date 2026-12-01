@@ -1,9 +1,8 @@
-name: Keep pull requests into dev current
+name: Flag pull requests that conflict with dev
 
-# Each time `dev` moves, every open pull request into it is merged up to
-# `dev` and its CI dispatched, or labelled `conflicts-with-dev` when it no
-# longer merges. script/sync_prs.py has the rules. This writes to pull
-# request branches only; it never merges a pull request.
+# Each time `dev` moves, every open pull request into it that no longer
+# merges is labelled `conflicts-with-dev` and told once in a comment.
+# script/sync_prs.py has the rules. It pushes nothing and merges nothing.
 
 on:
   push:
@@ -16,10 +15,9 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write        # update-branch merges dev into a PR branch
-  pull-requests: write
+  contents: read
+  pull-requests: read
   issues: write          # the label and the comment
-  actions: write         # dispatching CI on an updated branch
 
 jobs:
   sync:
@@ -29,7 +27,7 @@ jobs:
     - uses: actions/checkout@v4
       with:
         ref: dev
-    - name: Update or flag each open pull request into dev
+    - name: Flag each open pull request into dev that conflicts
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         BASE: dev
