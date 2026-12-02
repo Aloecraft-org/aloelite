@@ -56,7 +56,7 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_ROOT: &str = ".aloelite";
 pub const USAGE: &str = "\
 usage: aloelite-web [-h] [-v] [-p PORT] [--host HOST] [--root ROOT] [--config PATH]
-                    [--auth {cookie,off}] [--mount-dir PATH] [--insecure]
+                    [--auth {cookie,off}] [--mount-dir PATH | --fuse] [--insecure]
                     [--webdav] [--tls-cert CERT --tls-key KEY | --tls-self-signed]
                     [--hash-password]
 
@@ -89,14 +89,17 @@ options:
   --mount-dir PATH  mount drives on this host under PATH, made if it is not
                     there; needs fuse3 and aloelite-fuse beside this program,
                     and no root. A drive is mounted at PATH/<name>
+  --fuse            mount drives. On a host: under 'mounts' in the data
+                    directory, as --mount-dir would with that folder. In the
+                    container (a shared /mnt and CAP_SYS_ADMIN): under /mnt,
+                    seen by the host under /mnt/aloelite, with data in
+                    /aloelite-root and bind 0.0.0.0 unless given
 
 Environment variables ALOELITE_API_PORT, ALOELITE_API_HOST, ALOELITE_ROOT,
 ALOELITE_CONFIG, ALOELITE_AUTH, ALOELITE_MNT, ALOELITE_WEBDAV,
 ALOELITE_TLS_CERT, ALOELITE_TLS_KEY, ALOELITE_TLS_SELF_SIGNED and
-ALOELITE_INSECURE are honored when the corresponding flag is absent.
-
-Not in this build yet: the container's mounts (--fuse). It is refused at
-start rather than ignored.
+ALOELITE_INSECURE are honored when the corresponding flag is absent;
+ALOELITE_DIRECT_ONLY=0 is --fuse.
 ";
 
 /// (flag, its environment variable).
@@ -111,9 +114,10 @@ pub const FLAGS: &[(&str, &str)] = &[
     ("--tls-key", "ALOELITE_TLS_KEY"),
 ];
 
-/// Settings of the reference this build does not serve yet, and what
-/// asking for one says.
-pub const NOT_YET: &[(&str, &str)] = &[("--fuse", "the container's mounts")];
+/// The container's layout (--fuse): its data folder and bind address,
+/// when none is given.
+pub const CONTAINER_ROOT: &str = "/aloelite-root";
+pub const CONTAINER_HOST: &str = "0.0.0.0";
 
 fn main() {
     std::process::exit(match run() {
@@ -132,6 +136,8 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mut insecure = std::env::var("ALOELITE_INSECURE").is_ok_and(|v| !v.is_empty() && v != "0");
     let mut webdav = std::env::var("ALOELITE_WEBDAV").is_ok_and(|v| !v.is_empty() && v != "0");
+    // ALOELITE_DIRECT_ONLY=0 is how the Python drive manager is told to mount
+    let mut fuse = std::env::var("ALOELITE_DIRECT_ONLY").is_ok_and(|v| v == "0");
     let mut self_signed =
         std::env::var("ALOELITE_TLS_SELF_SIGNED").is_ok_and(|v| !v.is_empty() && v != "0");
     while let Some(a) = args.next() {
@@ -151,6 +157,9 @@ fn run() -> Result<(), String> {
             "--webdav" => {
                 webdav = true;
             }
+            "--fuse" => {
+                fuse = true;
+            }
             "--tls-self-signed" => {
                 self_signed = true;
             }
@@ -168,13 +177,6 @@ fn run() -> Result<(), String> {
                     .ok_or_else(|| format!("{f} needs a value"))?;
                 given.insert(FLAGS.iter().find(|x| x.0 == f).unwrap().0, v);
             }
-            f if NOT_YET.iter().any(|x| x.0 == f) => {
-                let what = NOT_YET.iter().find(|x| x.0 == f).unwrap().1;
-                return Err(format!(
-                    "{f}: {what} are not in this build of aloelite-web yet; the Python drive \
-                     manager (pip install aloelite) serves them"
-                ));
-            }
             f => return Err(format!("unrecognized argument: {f}\n\n{USAGE}")),
         }
     }
@@ -185,8 +187,13 @@ fn run() -> Result<(), String> {
             std::env::var(var).ok().filter(|v| !v.is_empty())
         })
     };
+    // --mount-dir names the host's folder and wins over --fuse; --fuse
+    // keeps the container's layout where it stands in one, and mounts in
+    // the data folder anywhere else
+    let container = fuse && setting("--mount-dir").is_none() && mounts::in_container_layout();
     let root = match setting("--root") {
         Some(r) => PathBuf::from(r),
+        None if container => PathBuf::from(CONTAINER_ROOT),
         None => std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default()
@@ -194,7 +201,13 @@ fn run() -> Result<(), String> {
     };
     std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     let root = std::fs::canonicalize(&root).unwrap_or(root);
-    let host = setting("--host").unwrap_or_else(|| DEFAULT_HOST.into());
+    let host = setting("--host").unwrap_or_else(|| {
+        if container {
+            CONTAINER_HOST.into()
+        } else {
+            DEFAULT_HOST.into()
+        }
+    });
     let port: u16 = match setting("--port") {
         Some(p) => p.parse().map_err(|_| format!("--port: not a port: {p}"))?,
         None => DEFAULT_PORT,
@@ -275,10 +288,30 @@ fn run() -> Result<(), String> {
             std::fs::create_dir_all(&d).map_err(|e| format!("--mount-dir {}: {e}", d.display()))?;
             Some(d)
         }
+        None if fuse && !container => {
+            let d = root.join(mounts::HOST_MNT_NAME);
+            std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+            Some(d)
+        }
         None => None,
     };
-    let mounts = mounts::Supervisor::new(mount_dir);
+    let mounts = if container {
+        mounts::Supervisor::container()
+    } else {
+        mounts::Supervisor::new(mount_dir)
+    };
     let preflight = preflight(&root, &store, &mounts);
+    if mounts.container {
+        let failed = preflight
+            .iter()
+            .filter(|c| c["fatal"] == json!(true) && c["ok"] == json!(false))
+            .count();
+        if failed > 0 {
+            return Err(format!(
+                "[preflight] {failed} fatal check(s) failed; exiting."
+            ));
+        }
+    }
     let registry = registry::Registry::default();
     registry.drive_limit.store(
         cfg.int("policy.max_drive_size"),
@@ -334,7 +367,9 @@ fn run() -> Result<(), String> {
     match (&app.mounts.dir, app.mounts.missing()) {
         (Some(dir), None) => println!("  mounts: {}", dir.display()),
         (Some(_), Some(why)) => println!("  mounts: off ({why})"),
-        (None, _) => println!("  mode: direct only (browser access)"),
+        (None, _) => {
+            println!("  mode: direct only (browser access; --fuse to also mount drives here)")
+        }
     }
     if admin.is_none() && !service::LOOPBACK.contains(&host.as_str()) {
         eprintln!(
@@ -521,25 +556,54 @@ fn ask_quietly(prompt: &str) -> Result<String, String> {
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
+/// The container's checks (mounts::container_checks), printed as the
+/// Python drive manager prints them, for GET /health.
+fn container_preflight() -> Vec<serde_json::Value> {
+    mounts::container_checks()
+        .into_iter()
+        .map(|(name, ok, fatal, detail)| {
+            let tag = match (ok, fatal) {
+                (true, _) => "OK  ",
+                (false, true) => "FAIL",
+                (false, false) => "WARN",
+            };
+            let tail = if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" — {detail}")
+            };
+            println!("[preflight] {tag} {name}{tail}");
+            json!({"name": name, "ok": ok, "fatal": fatal, "detail": detail})
+        })
+        .collect()
+}
+
 fn preflight(
     root: &std::path::Path,
     store: &store::Store,
     mounts: &mounts::Supervisor,
 ) -> Vec<serde_json::Value> {
-    let mut out = vec![match (&mounts.dir, mounts.missing()) {
-        (None, _) => json!({
-            "name": "direct-only mode",
-            "ok": true,
-            "fatal": false,
-            "detail": "FUSE checks skipped (start with --mount-dir PATH to mount)",
-        }),
-        (Some(dir), missing) => json!({
-            "name": format!("FUSE mounts under {}", dir.display()),
-            "ok": missing.is_none(),
-            "fatal": false,
-            "detail": missing.unwrap_or_default(),
-        }),
-    }];
+    let mut out = if mounts.container {
+        container_preflight()
+    } else {
+        Vec::new()
+    };
+    if !mounts.container {
+        out.push(match (&mounts.dir, mounts.missing()) {
+            (None, _) => json!({
+                "name": "direct-only mode",
+                "ok": true,
+                "fatal": false,
+                "detail": "FUSE checks skipped (start with --mount-dir PATH to mount)",
+            }),
+            (Some(dir), missing) => json!({
+                "name": format!("FUSE mounts under {}", dir.display()),
+                "ok": missing.is_none(),
+                "fatal": false,
+                "detail": missing.unwrap_or_default(),
+            }),
+        });
+    }
     let stale = end_host_mounts(store, mounts);
     if stale > 0 {
         out.push(json!({

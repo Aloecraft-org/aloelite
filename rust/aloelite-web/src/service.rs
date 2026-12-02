@@ -127,7 +127,7 @@ pub async fn status(State(app): State<Shared>, req: Req) -> Response {
                 "on": missing.is_none(),
                 "missing": missing,
                 "dir": if missing.is_none() && admin {
-                    json!(app.mounts.dir.as_ref().map(|d| d.to_string_lossy()))
+                    json!(app.mounts.shown.as_ref().map(|d| d.to_string_lossy()))
                 } else {
                     Value::Null
                 },

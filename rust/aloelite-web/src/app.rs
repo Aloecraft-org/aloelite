@@ -41,7 +41,7 @@ pub const POLICY_WHO: &[(&str, &str)] = &[
 ];
 pub const DAV_PREFIX: &str = "/dav";
 pub const HOST_MNT_PREFIX: &str = "/mnt/aloelite";
-pub const MOUNTS_OFF: &str = "FUSE mounts are off: start with --mount-dir PATH";
+pub const MOUNTS_OFF: &str = "FUSE mounts are off: start with --fuse";
 
 pub const FRONTEND_DIRECT: &str = "direct";
 pub const FRONTEND_FUSE: &str = "fuse";
@@ -414,7 +414,7 @@ impl App {
     /// server mounts on the host itself, else under HOST_MNT_PREFIX (the
     /// container's /mnt as the host sees it).
     pub fn host_path(&self, leaf: &str) -> String {
-        let prefix = match &self.mounts.dir {
+        let prefix = match &self.mounts.shown {
             Some(dir) => dir.to_string_lossy().into_owned(),
             None => HOST_MNT_PREFIX.to_owned(),
         };
