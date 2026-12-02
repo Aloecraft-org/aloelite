@@ -225,6 +225,7 @@ is `<os>_<arch>[_<libc>]`, not Rust triples, and a profile token comes last.
 | `aloelite-V-py3-none-any.whl`, `aloelite-V.tar.gz` | the Python package — the one pair that keeps a version, because PyPI mandates the name |
 | `aloelite_linux_x86_64_gnu`, `_arm64_gnu`, `_x86_64_musl` | the `aloelite` CLI, one bare binary each |
 | `aloelite_fuse_linux_x86_64_gnu`, `_arm64_gnu`, `_x86_64_musl` | the FUSE daemon, same three |
+| `aloelite_web_linux_x86_64_gnu`, `_arm64_gnu`, `_x86_64_musl` | the drive manager, same three |
 | `aloelite_darwin_arm64`, `aloelite_darwin_x86_64` | the CLI on macOS |
 | `aloelite_windows_x86_64.exe` | the CLI on Windows |
 | `aloelite_complete_<platform>.tar.gz` (`.zip` on Windows) | every binary built for that platform, plus `BUILDINFO.txt` |
