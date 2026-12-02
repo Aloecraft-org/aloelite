@@ -41,6 +41,7 @@ BACKENDS: dict[str, str] = {
     "postgresql": "aloelite.backends.postgres:PostgresBackend",
     "postgres": "aloelite.backends.postgres:PostgresBackend",
     "mariadb": "aloelite.backends.mariadb:MariadbBackend",
+    "mssql": "aloelite.backends.mssql:MssqlBackend",
 }
 
 # What a reference with no scheme means: a path to a file, or ":memory:".

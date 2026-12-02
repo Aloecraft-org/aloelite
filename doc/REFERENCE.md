@@ -26,6 +26,7 @@ tour.
 - [FUSE](#fuse)
 - [PostgreSQL](#postgresql)
 - [MariaDB](#mariadb)
+- [SQL Server](#sql-server)
 - [WebDAV](#webdav)
 - [Drive Manager](#drive-manager)
     + [API](#api)
@@ -371,6 +372,27 @@ The Python engine needs the `mariadb` extra. Everything said of a
 PostgreSQL store holds here, with two limits of its own: a name is at
 most 255 characters, and a chunk must fit the server's
 `max_allowed_packet`.
+
+## SQL Server
+
+Either engine can also keep a volume store in a SQL Server 2025
+database, and the Python engine in an Azure SQL database. One database
+holds one store:
+
+```bash
+pip install 'aloelite[mssql]'
+aloelite -f mssql://user:password@host/dbname volume create photos
+aloelite -f 'mssql://user:password@name.database.windows.net/dbname?ssl_ca=system' ls /
+```
+
+`?ssl_ca=system` encrypts the connection and verifies the server against
+the authorities the host trusts, which Azure SQL requires;
+`?ssl_ca=/path/ca.pem` verifies against a CA of your own. Without either,
+nothing on the connection is encrypted, the password included. Everything said
+of a PostgreSQL store holds here, with limits of its own: a name is at
+most 1020 bytes, and two extended attributes of one file may not differ
+only in trailing spaces. The Rust `aloelite` connects without TLS and
+refuses `?ssl_ca=`, so it does not reach Azure SQL.
 
 ## WebDAV
 

@@ -2719,3 +2719,136 @@ HTTP suite 238 passed on Rust; test_layout 4/4 on both servers.
 
 Next: Michael decides keep-or-retire for the Python manager now that
 Rust passes the suite.
+
+## 2026-11-30 Storage backends, step 5a: SQL Server in the Python engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"; the Rust backends merged in #78), not from the roadmap.
+
+Plan:
+1. Find out whether it is practical: a server to test on here, a driver
+   a small host can install, and how far the statements are from T-SQL.
+2. `schema.mssql.sql`, `backends/mssql.py`, the statements' T-SQL forms.
+3. The whole engine suite on a server through conftest.py, then tests of
+   what this backend does its own way.
+4. CI job, docs.
+
+What step 1 found:
+- SQL Server 2025 installs from Microsoft's apt repository and runs in
+  this container without systemd. `python-tds` is pure Python and
+  connects.
+- The floor is SQL Server 2025 (or Azure SQL): `||`, which the
+  statements use, arrived there. 2022 would need every such statement
+  written again.
+- A comparison pads trailing spaces under every collation, so 'a' and
+  'a ' are one name unless the length is compared too.
+- A recursive step may hold no aggregate, TOP or outer join.
+
+Design decisions:
+- Text is varchar under Latin1_General_100_BIN2_UTF8: UTF-8, code point
+  order. Ids varchar(64), names varchar(1020) (255 four-byte
+  characters), because a key column needs a length.
+- A name is compared with its length in bytes (DATALENGTH), in the
+  schema and in the statements. The xattr primary key cannot do that:
+  two xattrs of one file that differ only in trailing spaces collide.
+- Triggers fire per statement here, so the guards are AFTER triggers
+  over `inserted`/`deleted` that THROW 51000; that ends the transaction,
+  and `rollback` runs only if one is still open. `UPDATE(column)` is the
+  reference's `UPDATE OF column`.
+- 29 statements have a T-SQL form. Two walks (resolve_path, path_of)
+  are a batch with a WHILE loop and a table variable.
+- A recursive walk stops at 100 steps unless its statement says
+  `OPTION (MAXRECURSION 0)`, and a view cannot say it, so the backend
+  appends it to every query that does not already carry an OPTION.
+- The write lock is `sp_getapplock`, owned by the transaction. A new
+  store's first open tries to turn READ_COMMITTED_SNAPSHOT on, so that
+  readers do not wait for a writer; where it may not, readers wait.
+- The driver's cursor is read to the end of its stream on every
+  statement: an error a later statement of a batch raised is only
+  there.
+- `?ssl_ca=/path` or `?ssl_ca=system` encrypts and verifies. The extra
+  caps pyOpenSSL below 26.2, which removed the call python-tds 1.17
+  checks the server's name with.
+
+Done:
+- `aloelite/sql/schema.mssql.sql`, `aloelite/backends/mssql.py`, the
+  `mssql:` dialect of 29 templates, extra `mssql`, registry entry.
+- conftest.py: `_Mssql`, a database per store.
+- tests/test_mssql.py (23 tests). tests/test_schema_parity.py reads the
+  guarded CREATE forms. Two tests' own SQL lost a `LIMIT 1` that
+  `fetchone` already made.
+- CI job `mssql` (2025). doc/REFERENCE.md.
+
+Checks: `pytest tests` with `ALOELITE_TEST_STORE=mssql://...` on SQL
+Server 2025: 487 passed, 46 skipped; on SQLite: 486 passed. `ruff`.
+Tried by hand: the CLI, `aloelite-admin export` in both directions, an
+encrypted connection against a certificate of my own (wrong CA and
+wrong host name are refused).
+
+Not done:
+- Azure SQL itself was not tried: there is no account to try it on.
+- The Rust engine: step 5b, the next entry.
+- No test of the encrypted connection in CI: the service container's
+  certificate is not one the job has.
+- Drive manager and FUSE on a server store, as on the other two.
+
+## 2026-11-30 Storage backends, step 5b: SQL Server in the Rust engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"), not from the roadmap. Lands on #80 with step 5a: the session
+may push one branch.
+
+Plan:
+1. Read the driver (`tiberius` 0.13) before assuming its API: what it
+   costs to link, how it types a bind, how it reads a UTF-8 column.
+2. `rust/aloelite-mssql`, the twin of `backends/mssql.py`, shaped like
+   the two server crates beside it.
+3. The conformance scenarios and the open-time tests on a server.
+4. CLI, the shared-store script with the Python engine, CI job, docs.
+
+What step 1 found:
+- The driver is asynchronous only. A connection owns a single-threaded
+  tokio runtime and waits on it per statement (`session.rs`), which is
+  what the `postgres` crate does inside itself.
+- Its `rustls` feature names aws-lc as the crypto provider; the release
+  builds carry ring and no aws-lc. So this crate links no TLS, like its
+  two siblings, and refuses `?ssl_ca=`. Azure SQL takes only encrypted
+  connections: the Rust engine does not reach it yet, the Python engine
+  does.
+- It reads a varchar column through the collation's pre-UTF-8 code page
+  (Windows-1252 for Latin1_General) and does not know the UTF-8 flag.
+  Every byte has a character in that page, so `values.rs` encodes the
+  text back to its bytes and reads them as UTF-8. Tested with names
+  outside ASCII, through the server.
+- A NULL bind needs a type. nvarchar, the driver's default, is refused
+  by a varbinary column; varbinary converts unasked to every column
+  type the store has, so a NULL goes as that.
+
+Design decisions:
+- Binds are numbered (`@P1`), one number per name however often the
+  statement uses it; values are looked up by name on each call.
+- Session settings, BEGIN, COMMIT, the lock and the schema's batches go
+  as plain batches: inside sp_executesql a SET does not last and a
+  transaction may not be left open.
+- A statement's count is the sum of its statements' counts (the
+  UPDATE-then-INSERT upsert reports 1 either way).
+- `Session` is public: a test makes and drops its database with it, as
+  `aloelite_mariadb::options` serves the MariaDB tests.
+
+Done:
+- `rust/aloelite-mssql` (lib, binds, reference, schema, session,
+  values; tests conformance, store).
+- `aloelite-cli` opens `mssql://`.
+- CI job `rust-mssql` (2025), with the shared-store script.
+- doc/REFERENCE.md, doc/RUST_PORT.md, rust/README.md.
+
+Checks, on SQL Server 2025 here: all 108 conformance scenarios, 7 store
+tests, 12 unit tests; `script/test-shared-store.sh` with the Python
+engine. `cargo fmt`, `cargo clippy -D warnings`. The release `aloelite`
+grows from 8.9 MB to 10.4 MB.
+
+Not done:
+- TLS in any of the three Rust server crates, and so Azure SQL from
+  Rust.
+- `.claude/CLAUDE.md` still says eight crates; that is a PROPOSAL pull
+  request of its own.

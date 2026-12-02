@@ -21,6 +21,7 @@ rusqlite = { workspace = true }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 aloelite-postgres = { path = "../aloelite-postgres" }
 aloelite-mariadb = { path = "../aloelite-mariadb" }
+aloelite-mssql = { path = "../aloelite-mssql" }
 
 # The PIN prompt turns terminal echo off; termios is a Unix thing, and WASI
 # has no controlling terminal to prompt on anyway.
