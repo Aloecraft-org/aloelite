@@ -47,6 +47,31 @@ def test_the_folder_named_is_absolute(monkeypatch, tmp_path):
     assert preflight.host_mount_dir() == str(tmp_path / "m")
 
 
+def test_fuse_alone_keeps_the_containers_layout_only_in_the_container(monkeypatch):
+    ok = preflight.CheckResult("x", True, True)
+    no = preflight.CheckResult("x", False, True, "no")
+    monkeypatch.setattr(preflight, "check_mnt_rshared", lambda mnt: ok)
+    monkeypatch.setattr(preflight, "check_cap_sys_admin", lambda: ok)
+    assert preflight.in_container_layout()
+    # a host: /mnt is nobody's shared mount
+    monkeypatch.setattr(preflight, "check_mnt_rshared", lambda mnt: no)
+    assert not preflight.in_container_layout()
+    # an ordinary user, even where /mnt is shared
+    monkeypatch.setattr(preflight, "check_mnt_rshared", lambda mnt: ok)
+    monkeypatch.setattr(preflight, "check_cap_sys_admin", lambda: no)
+    assert not preflight.in_container_layout()
+
+
+def test_the_folder_fuse_takes_is_inside_the_data_folder(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert preflight.default_host_mount_dir("~/.aloelite") == str(
+        tmp_path / ".aloelite" / "mounts"
+    )
+    assert preflight.default_host_mount_dir(str(tmp_path / "d")) == str(
+        tmp_path / "d" / "mounts"
+    )
+
+
 # --- the checks -------------------------------------------------------------
 def test_anyone_but_root_mounts_through_fusermount3(monkeypatch):
     monkeypatch.setattr(preflight, "_is_root", lambda: False)
@@ -65,6 +90,21 @@ def test_root_mounts_with_its_own_capability(monkeypatch):
     assert not r.ok and r.fatal
     cap.ok = True
     assert preflight.check_mount_privilege().ok
+
+
+def test_a_device_the_user_cannot_open_is_said(monkeypatch):
+    """fusermount3 opens /dev/fuse as the user who asked: a device that is
+    there and closed to them fails every mount."""
+    monkeypatch.setattr(preflight.os.path, "exists", lambda path: True)
+    monkeypatch.setattr(preflight.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(preflight.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(preflight, "_dev_fuse_opens", lambda: False)
+    r = preflight.check_dev_fuse(host=True)
+    assert not r.ok and r.fatal and "not open to this user" in r.detail
+    assert "not open to this user" in preflight.fuse_missing()
+    monkeypatch.setattr(preflight, "_dev_fuse_opens", lambda: True)
+    assert preflight.check_dev_fuse(host=True).ok
+    assert preflight.fuse_missing() is None
 
 
 def test_the_mount_folder_is_made(tmp_path):
@@ -109,6 +149,7 @@ def test_the_host_run_asks_for_no_share_and_no_capability(monkeypatch, tmp_path,
     monkeypatch.setattr(preflight, "_is_root", lambda: False)
     monkeypatch.setattr(preflight.shutil, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(preflight.os.path, "exists", lambda path: True)
+    monkeypatch.setattr(preflight, "_dev_fuse_opens", lambda: True)
     mnt = str(tmp_path / "mounts")
     results = preflight.run_preflight(
         store, aloelite_root=str(tmp_path), mnt=mnt, host=True, log=lambda line: None
@@ -217,3 +258,57 @@ def test_in_the_container_mounts_are_under_mnt(monkeypatch, tmp_path, store):
     finally:
         supervisor.shutdown()
         state.close()
+
+
+# --- aloelite-web: what --fuse means where --------------------------------------
+@pytest.fixture
+def web_main(monkeypatch, tmp_path):
+    """web_main(*flags) runs aloelite-web's argument handling up to the hand
+    over to the server and returns the ALOELITE_* environment it left. The
+    environment is put back afterwards: web.main writes os.environ itself."""
+    import os
+
+    import manager.web as web
+
+    before = dict(os.environ)
+    for key in [k for k in os.environ if k.startswith("ALOELITE_")]:
+        monkeypatch.delenv(key)
+    monkeypatch.setattr(entry, "main", lambda: 0)
+
+    def run(*flags):
+        monkeypatch.setattr(
+            "sys.argv", ["aloelite-web", "--root", str(tmp_path), *flags]
+        )
+        assert web.main() == 0
+        return {k: v for k, v in os.environ.items() if k.startswith("ALOELITE_")}
+
+    yield run
+    os.environ.clear()
+    os.environ.update(before)
+
+
+def test_no_flag_makes_no_mounts(web_main):
+    env = web_main()
+    assert env["ALOELITE_DIRECT_ONLY"] == "1" and preflight.MNT_ENV not in env
+
+
+def test_fuse_on_a_host_takes_a_folder_in_the_data_folder(
+    monkeypatch, web_main, tmp_path
+):
+    monkeypatch.setattr(preflight, "in_container_layout", lambda: False)
+    env = web_main("--fuse")
+    assert env["ALOELITE_DIRECT_ONLY"] == "0"
+    assert env[preflight.MNT_ENV] == str(tmp_path / "mounts")
+
+
+def test_fuse_in_the_container_keeps_mnt(monkeypatch, web_main):
+    monkeypatch.setattr(preflight, "in_container_layout", lambda: True)
+    env = web_main("--fuse")
+    assert env["ALOELITE_DIRECT_ONLY"] == "0" and preflight.MNT_ENV not in env
+
+
+def test_a_folder_that_is_named_is_the_one_used(monkeypatch, web_main, tmp_path):
+    monkeypatch.setattr(preflight, "in_container_layout", lambda: True)
+    env = web_main("--mount-dir", str(tmp_path / "elsewhere"))
+    assert env["ALOELITE_DIRECT_ONLY"] == "0"
+    assert env[preflight.MNT_ENV] == str(tmp_path / "elsewhere")

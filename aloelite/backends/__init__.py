@@ -17,18 +17,31 @@ from __future__ import annotations
 
 import re
 from importlib import import_module
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 # ---------------------------------------------------------------------------
 # surface
 # ---------------------------------------------------------------------------
 
-__all__ = ["BACKENDS", "DEFAULT_BACKEND", "Backend", "backend_for"]
+__all__ = [
+    "BACKENDS",
+    "DEFAULT_BACKEND",
+    "Backend",
+    "Row",
+    "backend_for",
+    "is_file",
+    "printable",
+    "row_type",
+]
 
 # Scheme -> "module:class". Named, not imported: a backend's driver is an
 # optional dependency and is loaded only when a reference asks for it.
 BACKENDS: dict[str, str] = {
     "sqlite": "aloelite.backends.sqlite:SqliteBackend",
+    "postgresql": "aloelite.backends.postgres:PostgresBackend",
+    "postgres": "aloelite.backends.postgres:PostgresBackend",
+    "mariadb": "aloelite.backends.mariadb:MariadbBackend",
+    "mssql": "aloelite.backends.mssql:MssqlBackend",
 }
 
 # What a reference with no scheme means: a path to a file, or ":memory:".
@@ -45,6 +58,18 @@ def backend_for(db_ref: object) -> "Backend":
             f"no storage backend for {scheme!r} (known: {', '.join(sorted(BACKENDS))})"
         ) from None
     return getattr(import_module(module), cls)()
+
+
+def is_file(db_ref: object) -> bool:
+    """Whether the reference names a file on this host, which a caller may
+    look for before opening. Any other store exists once it is reachable."""
+    return _scheme_of(str(db_ref)) == DEFAULT_BACKEND and str(db_ref) != ":memory:"
+
+
+def printable(db_ref: object) -> str:
+    """The reference as it may be shown or logged: a URL without its
+    password."""
+    return _PASSWORD.sub(r"\1***", str(db_ref))
 
 
 class Backend:
@@ -104,12 +129,45 @@ class Backend:
         raise NotImplementedError
 
 
+class Row(tuple):
+    """A result row that answers `row[0]`, `row["column"]` and `.keys()`,
+    as sqlite3.Row does, for a driver whose rows do not. A name is looked up
+    as written and then without regard to case, as SQLite matches it: a
+    server may fold the names it reports."""
+
+    __slots__ = ()
+    _index: dict[str, int] = {}
+    _folded: dict[str, int] = {}
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, str):
+            index = self._index.get(key)
+            if index is None:
+                index = self._folded[key.lower()]
+            return tuple.__getitem__(self, index)
+        return tuple.__getitem__(self, key)
+
+    def keys(self) -> list[str]:
+        return list(self._index)
+
+
+def row_type(columns: Sequence[str]) -> type[Row]:
+    """The Row class of one result set, whose columns are named `columns`."""
+    index = {name: i for i, name in enumerate(columns)}
+    folded = {name.lower(): i for name, i in index.items()}
+    return type("Row", (Row,), {"__slots__": (), "_index": index, "_folded": folded})
+
+
 # ---------------------------------------------------------------------------
 # depth: reading the scheme
 # ---------------------------------------------------------------------------
 
 # Two letters at least, so a Windows drive ("C:\...") is a path.
 _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]+)://")
+
+
+# "user:secret@" in the authority, or "password=secret" in the query.
+_PASSWORD = re.compile(r"(://[^:/?#@]*:|[?&]password=)[^@&#]*")
 
 
 def _scheme_of(db_ref: str) -> str:

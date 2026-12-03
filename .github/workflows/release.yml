@@ -26,6 +26,7 @@ name: Release
 #   Python wheel + sdist          `python -m build`
 #   aloelite_<platform>           the CLI, one bare binary per platform
 #   aloelite_fuse_<platform>      the FUSE daemon, where it builds
+#   aloelite_web_<platform>       the drive manager, on Linux
 #   aloelite_complete_<platform>  every binary for that platform, + BUILDINFO
 #   aloelite_wasi.wasm            the CLI as a WASI component
 #   aloelite_web.tar.gz           the browser package (ES module, .wasm, .d.ts)
@@ -150,8 +151,10 @@ jobs:
           path: buildinfo/BUILDINFO.txt
       # The platform vocabulary of ALIGNMENT.md §4, as data rather than as a
       # `strategy.matrix` literal, because a -dev.<n> build takes the first
-      # row and nothing else: one platform, no cross-compilation (§7). Rows
-      # are ordered so that slicing is all it takes. `platform` is carried
+      # two rows and nothing else: linux x86_64, and linux arm64 because
+      # Aloelite is deployed on ARM64 hosts (§7 allows a second deployed
+      # architecture, cross-compiled). Rows are ordered so that slicing is
+      # all it takes. `platform` is carried
       # rather than derived -- a Rust triple is not a platform name, and
       # mapping one to the other in bash is how the two drift.
       - id: matrix
@@ -161,16 +164,16 @@ jobs:
           [
             {"os": "ubuntu-latest",  "target": "x86_64-unknown-linux-gnu",
              "platform": "linux_x86_64_gnu",
-             "crates": "-p aloelite-cli -p aloelite-fuse",
-             "bins": "aloelite aloelite-fuse"},
+             "crates": "-p aloelite-cli -p aloelite-fuse -p aloelite-web",
+             "bins": "aloelite aloelite-fuse aloelite-web"},
             {"os": "ubuntu-latest",  "target": "aarch64-unknown-linux-gnu",
              "platform": "linux_arm64_gnu", "cross": true,
-             "crates": "-p aloelite-cli -p aloelite-fuse",
-             "bins": "aloelite aloelite-fuse"},
+             "crates": "-p aloelite-cli -p aloelite-fuse -p aloelite-web",
+             "bins": "aloelite aloelite-fuse aloelite-web"},
             {"os": "ubuntu-latest",  "target": "x86_64-unknown-linux-musl",
              "platform": "linux_x86_64_musl", "musl": true,
-             "crates": "-p aloelite-cli -p aloelite-fuse",
-             "bins": "aloelite aloelite-fuse"},
+             "crates": "-p aloelite-cli -p aloelite-fuse -p aloelite-web",
+             "bins": "aloelite aloelite-fuse aloelite-web"},
             {"os": "macos-latest",   "target": "aarch64-apple-darwin",
              "platform": "darwin_arm64",
              "crates": "-p aloelite-cli", "bins": "aloelite"},
@@ -182,7 +185,7 @@ jobs:
              "crates": "-p aloelite-cli", "bins": "aloelite.exe"}
           ]
           JSON
-          N=$([[ "${{ needs.preflight.outputs.dev }}" == "true" ]] && echo 1 || echo 99)
+          N=$([[ "${{ needs.preflight.outputs.dev }}" == "true" ]] && echo 2 || echo 99)
           python -c 'import json,sys; print("include=" + json.dumps(json.load(open(sys.argv[1]))[:int(sys.argv[2])]))' \
             "$RUNNER_TEMP/platforms.json" "$N" \
             | tee -a "$GITHUB_OUTPUT"
@@ -250,7 +253,7 @@ jobs:
     strategy:
       fail-fast: false
       # One row per platform, sliced by `plan`: everything for a release, the
-      # first row alone for a -dev.<n> build. The list itself lives there.
+      # first two rows (linux x86_64 and arm64) for a -dev.<n> build. The list itself lives there.
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
@@ -314,8 +317,8 @@ jobs:
           name: dist-native-${{ matrix.target }}
           path: dist/*
 
-  # Skipped for a -dev.<n> build: the suffix is what buys skipping wasm and
-  # the cross-compiled half (ALIGNMENT.md §7). Everything downstream of this
+  # Skipped for a -dev.<n> build: the suffix is what buys skipping wasm
+  # (ALIGNMENT.md §7). Everything downstream of this
   # job therefore runs under `always()` and judges its needs by result.
   wasm:
     needs: preflight

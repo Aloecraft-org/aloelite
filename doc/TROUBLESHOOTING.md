@@ -215,15 +215,16 @@ already created.
 `aloelite-web` runs direct-only by default: it makes no FUSE mounts, the
 page offers none, and the mount routes answer 503. The status bar at the
 foot of the side panel says "Mounts off" and why.
-On a host, start with `aloelite-web --mount-dir PATH`: mounts are made
-under PATH, a folder you can write, with fuse3 and the `[fuse]` extra
-installed and no root. `aloelite-web --fuse` is the container's layout
-(`/dev/fuse`, CAP_SYS_ADMIN, rshared `/mnt`), as the Docker manager runs.
+Start with `aloelite-web --fuse`, with fuse3 and the `[fuse]` extra
+installed and no root: mounts are made under `mounts` in the data
+directory, or under the folder `--mount-dir PATH` names. Inside the
+container (`/dev/fuse`, CAP_SYS_ADMIN, rshared `/mnt`) `--fuse` mounts
+under `/mnt`, as the Docker manager does.
 
 ### "CAP_SYS_ADMIN not in CapEff" or "/mnt rshared" at start
 
-`--fuse` was given on a host, not in the container. Use
-`--mount-dir PATH` instead.
+`python -m manager` is the container's entrypoint and was run on a host.
+Use `aloelite-web --fuse` there.
 
 ### Only I can see a mount
 

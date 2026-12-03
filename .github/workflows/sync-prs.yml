@@ -1,0 +1,34 @@
+name: Flag pull requests that conflict with dev
+
+# Each time `dev` moves, every open pull request into it that no longer
+# merges is labelled `conflicts-with-dev` and told once in a comment.
+# script/sync_prs.py has the rules. It pushes nothing and merges nothing.
+
+on:
+  push:
+    branches: [ dev ]
+  workflow_dispatch:
+
+# A newer move of `dev` supersedes a pass still running for an older one.
+concurrency:
+  group: sync-prs
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write          # the label and the comment
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: dev
+    - name: Flag each open pull request into dev that conflicts
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        BASE: dev
+      run: python3 script/sync_prs.py

@@ -257,9 +257,7 @@ pub fn delete_volume(db: &mut Db, volume: &VolumeId, force: bool) -> Result<()> 
     });
     match deleted {
         Ok(()) => {}
-        Err(FsError::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
-            if e.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
+        Err(e) if e.is_constraint() => {
             return Err(FsError::corrupt(format!(
                 "something outside volume {volume} still references it; \
                  nothing was deleted (see health_check)"

@@ -104,7 +104,7 @@ pub fn link(db: &mut Db, mount: &MountId, src: &str, dst: &str) -> Result<()> {
         }
         let own_name: Option<String> =
             db.one(GET_NODE, named_params! { ":node": found.node }, |r| {
-                Ok(r.get("name")?)
+                r.get("name")
             })?;
         let differs = own_name.as_deref() != Some(parent.name.as_str());
         let override_name = if differs {
@@ -207,7 +207,7 @@ pub fn get_xattr(db: &mut Db, mount: &MountId, path: &str, name: &str) -> Result
     db.one(
         XATTR_GET,
         named_params! { ":node": node, ":name": name },
-        |r| Ok(r.get("value")?),
+        |r| r.get("value"),
     )
 }
 
@@ -215,7 +215,7 @@ pub fn list_xattrs(db: &mut Db, mount: &MountId, path: &str) -> Result<Vec<Strin
     let m = require_mount(db, mount, false)?;
     let node = resolve(db, &m.mount_point, path)?.node;
     db.all(XATTR_LIST, named_params! { ":node": node }, |r| {
-        Ok(r.get("name")?)
+        r.get("name")
     })
 }
 
@@ -305,7 +305,7 @@ pub fn move_(db: &mut Db, mount: &MountId, src: &str, dst: &str) -> Result<()> {
             )));
         }
         let own_name: Option<String> =
-            db.one(GET_NODE, named_params! { ":node": found.node }, |r| Ok(r.get("name")?))?;
+            db.one(GET_NODE, named_params! { ":node": found.node }, |r| r.get("name"))?;
         let renamed = own_name.is_some_and(|n| n != parent.name);
         let override_name = if renamed { Some(parent.name.as_str()) } else { None };
         link_child(db, &m, &parent.container, &found.node, override_name)?;

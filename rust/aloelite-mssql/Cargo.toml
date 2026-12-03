@@ -1,0 +1,30 @@
+[package]
+name = "aloelite-mssql"
+description = "The SQL Server backend for aloelite-core: a volume store in a SQL Server database. Native only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[build-dependencies]
+serde_norway = { workspace = true }
+
+[dependencies]
+aloelite-core = { path = "../aloelite-core" }
+aloelite-store = { path = "../aloelite-store" }
+ego_platform = { workspace = true }
+rusqlite = { workspace = true }
+# The TDS client. It is asynchronous only, so a connection carries a
+# single-threaded runtime of its own to wait on it; see src/session.rs.
+tiberius = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true, features = ["compat"] }
+# The code page the driver reads a varchar column in; see src/values.rs.
+encoding_rs = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+aloelite-conformance = { path = "../aloelite-conformance" }

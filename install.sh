@@ -12,7 +12,8 @@
 # know what it is. The checkout's copy is an unstamped start script.
 #
 # It installs the Rust CLI, `aloelite`, and on Linux the FUSE daemon,
-# `aloelite-fuse`. The Python package is `pip install aloelite` instead;
+# `aloelite-fuse`, and the drive manager, `aloelite-web` (which `aloelite
+# web` starts). The Python package is `pip install aloelite` instead;
 # both answer to `aloelite`, and `check` says which one PATH finds.
 #
 # The same script for Windows is install.ps1. The port it follows is
@@ -52,7 +53,8 @@ usage: $SELF [command] [--version VERSION] [--prefix DIR] [--libc gnu|musl]
   --libc gnu|musl   on Linux, which build to take (default: the host's;
                     on glibc, gnu first and musl if the release has no gnu)
 
-An install puts aloelite in DIR/bin, and aloelite-fuse beside it on Linux.
+An install puts aloelite in DIR/bin, and on Linux aloelite-fuse and the
+drive manager, aloelite-web ('aloelite web' starts it), beside it.
 
 Env: ALOELITE_VERSION, ALOELITE_PREFIX, ALOELITE_LIBC, ALOELITE_MIRROR
 (file:// URLs work) and ALOELITE_MIRROR_ONLY=1 (never fall back to GitHub).
@@ -77,7 +79,7 @@ RAW="https://raw.githubusercontent.com/$REPO"
 SELFTEST=--version
 # Every executable a release may carry, the CLI first. Only these are
 # linked into DIR/bin; BUILDINFO.txt stays in the version directory.
-BINS="aloelite aloelite-fuse"
+BINS="aloelite aloelite-fuse aloelite-web"
 PREFIX="${ALOELITE_PREFIX:-}"
 LIBC="${ALOELITE_LIBC:-}"
 
@@ -104,7 +106,7 @@ dispatch() {
 platform() {
     EXTRAS=""
     case "$(uname -s)" in
-        Linux)  os=linux; EXTRAS=fuse ;;
+        Linux)  os=linux; EXTRAS="fuse web" ;;
         Darwin) os=darwin ;;
         MINGW*|MSYS*|CYGWIN*)
             die "on Windows, use install.ps1: irm $MIRROR/latest/start.ps1 | iex" ;;

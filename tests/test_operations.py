@@ -887,7 +887,7 @@ def _hashes(db, nid, version):
         out.append(
             c.execute(
                 "SELECT chunk_hash FROM content_version WHERE content_id=? "
-                "AND chunk_index=? AND version<=? ORDER BY version DESC LIMIT 1",
+                "AND chunk_index=? AND version<=? ORDER BY version DESC",
                 (nid, i, version),
             ).fetchone()[0]
         )

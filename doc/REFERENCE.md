@@ -24,6 +24,9 @@ tour.
 - [Mount API](#mount-api)
 - [Command Line](#command-line)
 - [FUSE](#fuse)
+- [PostgreSQL](#postgresql)
+- [MariaDB](#mariadb)
+- [SQL Server](#sql-server)
 - [WebDAV](#webdav)
 - [Drive Manager](#drive-manager)
     + [API](#api)
@@ -41,7 +44,7 @@ tour.
 - **Encryption** — at-rest at the storage boundary (ChaCha20-Poly1305, Argon2id, per-volume wrapped key), with convergent and random nonce modes.
 - **FUSE** — O_RDWR access through a dirty-extent handle (memory bounded by dirty bytes, flushed atomically on fsync/release); symlinks and permission bits (chmod, executables) persist across remounts; honors utimens; streaming writes commit at flush time, synchronously with the application's `close()`, so a crashed daemon loses only truly in-flight data; hardened handlers return EIO rather than detaching the mount. Hard links are first-class (a leaf may be placed many times, each placement carrying its own name). Shared-writable mmap works within one mount, which is what WAL-mode SQLite needs. Shared mappings and byte-range locks are not coordinated across separate mounts of one volume.
 - **CLI** — covers the library verbs for scripting.
-- **Rust** (`rust/`) — eight crates on four targets. `aloelite-core` is the engine and compiles unchanged for native, WASI and the browser; `aloelite-api` is the Mount API dispatched by name, which every frontend shares; `aloelite-cli` and `aloelite-fuse` are the native frontends, parsed from the same verb contract as the Python ones; `aloelite-wasm` is the browser surface, and `aloelite-extism` is an Extism plug-in that puts the engine in a sandbox any language can call. The conformance suite is what holds the two implementations to one behaviour, and `doc/BENCHMARKS.md` measures them against each other.
+- **Rust** (`rust/`) — nine crates on four targets. `aloelite-core` is the engine and compiles unchanged for native, WASI and the browser; `aloelite-api` is the Mount API dispatched by name, which every frontend shares; `aloelite-cli` and `aloelite-fuse` are the native frontends, parsed from the same verb contract as the Python ones; `aloelite-web` is the drive manager's server, held to the same HTTP suite as the Python one (`conformance/manager/`); `aloelite-wasm` is the browser surface, and `aloelite-extism` is an Extism plug-in that puts the engine in a sandbox any language can call. The conformance suite is what holds the two implementations to one behaviour, and `doc/BENCHMARKS.md` measures them against each other.
 - **Drive manager** (`manager/`) — an HTTP API + web UI with two frontends per volume: **direct** (a held engine session serving the browser file explorer — no FUSE, no privileges, runs anywhere Python does) and **FUSE** (volumes exposed as directories for Docker/Podman consumers). Filesystem files can be imported and exported through the WebUI.
 
 Reserved but not yet realized:
@@ -328,6 +331,69 @@ One limit remains: file locks and shared mappings are arbitrated per
 mount. Programs that share a database, or any other file they lock or
 map, must all reach it through the same mount.
 
+## PostgreSQL
+
+Either engine can keep a volume store in a PostgreSQL database
+(14 or later) instead of a file. Give a `postgresql://` URL wherever a
+file path goes:
+
+```bash
+pip install 'aloelite[postgres]'
+aloelite -f postgresql://user@host/dbname volume create photos
+aloelite-admin -f photos.sqlite -v photos export postgresql://user@host/dbname
+```
+
+```python
+with Aloelite("postgresql://user@host/dbname") as fs:
+    ...
+```
+
+The store is the same tables in the same schema era, so `export` moves a
+volume between a file and a database in either direction. Writers take
+turns, as they do on a file, and both engines can work on one store.
+
+The Python engine needs the `postgres` extra. The Rust `aloelite` takes
+the URL as it is, and connects without TLS. The drive manager and
+`aloelite-fuse` work on files only.
+
+## MariaDB
+
+Either engine can also keep a volume store in a MariaDB database
+(10.6 or later; MySQL is not supported). One database holds one store:
+
+```bash
+pip install 'aloelite[mariadb]'
+aloelite -f mariadb://user:password@host/dbname volume create photos
+aloelite-admin -f photos.sqlite -v photos export mariadb://user:password@host/dbname
+```
+
+A server on a unix socket is `mariadb://user@/dbname?unix_socket=/path`.
+The Python engine needs the `mariadb` extra. Everything said of a
+PostgreSQL store holds here, with two limits of its own: a name is at
+most 255 characters, and a chunk must fit the server's
+`max_allowed_packet`.
+
+## SQL Server
+
+Either engine can also keep a volume store in a SQL Server 2025
+database, and the Python engine in an Azure SQL database. One database
+holds one store:
+
+```bash
+pip install 'aloelite[mssql]'
+aloelite -f mssql://user:password@host/dbname volume create photos
+aloelite -f 'mssql://user:password@name.database.windows.net/dbname?ssl_ca=system' ls /
+```
+
+`?ssl_ca=system` encrypts the connection and verifies the server against
+the authorities the host trusts, which Azure SQL requires;
+`?ssl_ca=/path/ca.pem` verifies against a CA of your own. Without either,
+nothing on the connection is encrypted, the password included. Everything said
+of a PostgreSQL store holds here, with limits of its own: a name is at
+most 1020 bytes, and two extended attributes of one file may not differ
+only in trailing spaces. The Rust `aloelite` connects without TLS and
+refuses `?ssl_ca=`, so it does not reach Azure SQL.
+
 ## WebDAV
 
 Mount a volume as a network drive from any OS — no FUSE, no privileges, no
@@ -390,11 +456,11 @@ aloelite-web
 That's the whole setup: direct mode, bound to `127.0.0.1:8080`, data in
 `~/.aloelite`. No sudo, no directories to prepare. Flags (see
 `aloelite-web --help`): `-p/--port`, `--host`, `--root`, `--webdav`,
-`--tls-self-signed` / `--tls-cert` + `--tls-key`, `--mount-dir PATH` to
-also mount drives on this host under a folder of yours (needs fuse3 and
-`pip install 'aloelite[fuse]'`, no root), and `--fuse` for the container's
-FUSE layout; the matching `ALOELITE_*` environment variables are honored
-when a flag is absent.
+`--tls-self-signed` / `--tls-cert` + `--tls-key`, and `--fuse` to also
+mount drives on this host (needs fuse3 and `pip install 'aloelite[fuse]'`,
+no root; mounts go under `mounts` in the data directory, or under the
+folder `--mount-dir PATH` names); the matching `ALOELITE_*` environment
+variables are honored when a flag is absent.
 The manager API has no authentication — keep the default loopback bind
 and put a reverse proxy with auth in front if you need remote access.
 

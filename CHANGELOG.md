@@ -56,15 +56,17 @@ version's entry when it is opened.
   serving it. Where things are on the host is shown to an admin only
   once sign-in is on.
 - **Direct-only mode refuses a FUSE mount** with 503 and says to start
-  with `--mount-dir`. It used to try one under `/mnt`.
-- **FUSE mounts on a host, without root.** `aloelite-web --mount-dir
-  PATH` (`ALOELITE_MNT`) makes mounts under a folder the user running
-  it can write, and shows them at that path. It keeps the loopback
-  bind and `~/.aloelite`, asks for fuse3 and the `[fuse]` extra, and
-  asks for neither CAP_SYS_ADMIN nor a shared `/mnt`. A mount made by
-  anyone but root is theirs alone unless `/etc/fuse.conf` has
-  `user_allow_other`. `--fuse` is the container's layout, as before:
-  on a host it stopped at its start checks.
+  with `--fuse`. It used to try one under `/mnt`.
+- **FUSE mounts on a host, without root.** `aloelite-web --fuse` on a
+  host makes mounts under `mounts` in the data directory, and
+  `--mount-dir PATH` (`ALOELITE_MNT`) under a folder that is named:
+  one the user running it can write, shown at that path. It keeps
+  the loopback bind and `~/.aloelite`, asks for fuse3 and the
+  `[fuse]` extra, and asks for neither CAP_SYS_ADMIN nor a shared
+  `/mnt`. A mount made by anyone but root is theirs alone unless
+  `/etc/fuse.conf` has `user_allow_other`. `--fuse` used to stop at
+  its start checks anywhere but the container; there (a shared `/mnt`
+  and CAP_SYS_ADMIN) it mounts under `/mnt` as before.
 
 ### A shorter README
 
@@ -81,6 +83,63 @@ Merged after 0.5.0 and not in a release yet.
 - **The first example ran into an error on a new file.** `aloelite -f
   notebook.fs put report.pdf /docs/report.pdf` answers `not_found`
   until `/docs` exists; the quick start makes it first.
+
+### The drive manager in Rust
+
+Work toward 0.5.1, on `dev` and not in a release yet: the drive
+manager's server rewritten in Rust as `aloelite-web`, beside
+`aloelite-fuse`, serving the same page and API.
+
+- **One HTTP suite for both drive managers**, in
+  `conformance/manager/`: it starts a server as a process and holds
+  it to `manager/api-spec.yaml` over HTTP, so the Python drive
+  manager and the Rust one answer to the same tests. `ALOELITE_WEB`
+  names the server to start.
+- **Moving or copying onto a name in use is refused** with 409, as
+  `api-spec.yaml` says and as a FUSE mount already did. On an
+  attached volume the moved file used to land beside the one in the
+  way and could not be seen, while the request answered 200.
+- **`aloelite-web` in Rust serves the page, drives, volumes,
+  encrypted volumes with their PIN sessions, files, export and
+  import**, over the same data folder, and passes the HTTP suite and
+  the page's browser checks. `aloelite web` in the Rust build runs
+  it.
+- **`aloelite-web` mounts drives on the host** with `--mount-dir`,
+  through the `aloelite-fuse` installed beside it: a drive is one
+  directory with a volume in each subdirectory, an encrypted volume
+  mounts with its PIN, `persist` mounts a volume again at the next
+  start, and every mount ends with the server. The HTTP suite holds
+  both drive managers to this over real mounts.
+- **`aloelite-web` has sign-in and users**, with the same accounts,
+  sessions and `scrypt$...` password hashes as the Python drive
+  manager, so a host keeps its users when it switches servers.
+  `aloelite-web --hash-password` prints a hash for
+  `admin.password_hash`.
+- **`aloelite-web` serves WebDAV** with `--webdav`: the same
+  `/dav/<volume>` URLs, class 2 locks, the PIN as an encrypted
+  volume's password, and a drive manager user's name and password
+  once sign-in is on, with WebDAV's failed sign-ins counted apart
+  from the page's.
+- **`aloelite-web` serves S3** with `ALOELITE_S3`: the same
+  path-style buckets at the server root, SigV4 keys from the same
+  environment variables, per-key bucket scopes, multipart uploads
+  and batch deletes, and the same reasons a volume is not served.
+- **`aloelite-web` serves HTTPS** with `--tls-cert` and `--tls-key`,
+  or `--tls-self-signed`, which makes a certificate under
+  `<root>/tls` and reuses it as the Python drive manager does, so a
+  host keeps the certificate its clients trust when it switches
+  servers. TLS adds about 1.5 MB to the stripped binary.
+- **`aloelite-web` takes `--fuse`** as the Python drive manager does:
+  mounts under `mounts` in the data folder on a host, or under `/mnt`
+  with the container's start checks where `/mnt` is shared and it
+  has CAP_SYS_ADMIN. Without it, mounts are off and the status says
+  to start with `--fuse`.
+- **The install script and the release ship `aloelite-web`** on
+  Linux, as `aloelite_web_<platform>` beside `aloelite-fuse`.
+- **A write a full drive refuses at its commit no longer leaves its
+  file locked in the Rust engine.** A small upload to a drive at its
+  size limit used to leave an empty file behind that could not be
+  removed; it now goes, as it always did with the Python engine.
 
 ## [0.5.0] - 2026-11-29
 

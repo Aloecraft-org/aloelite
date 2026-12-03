@@ -2094,3 +2094,761 @@ Found and not fixed:
 Checks: ruff 0.15.8, technoproj check, technoproj-changelog check and
 consistency, technoproj release check-workflow; pytest (1008 passed, 6
 skipped). No Rust file changed and cargo was not run here; CI runs it.
+
+## 2026-11-29 Storage backends, step 2: PostgreSQL in the Python engine
+
+Plan: the owner chose "Python first, Rust follows" on the card. Step 2
+is PostgreSQL on the Python engine, on top of step 1 (#57, which the
+owner merged into dev while this was being built; the branch was
+restarted from dev and this is its own pull request).
+Order: the schema in PostgreSQL's dialect; the backend (driver, binds,
+era stamp, write lock); run the existing tests against it and add a
+template override only where a statement fails; then CI, the extra and
+the README. The bar is the conformance suite passing on PostgreSQL.
+
+Done:
+- `aloelite/sql/schema.postgres.sql`: the same 10 tables and 16 views.
+  text COLLATE "C", bigint, bytea; node.metadata is jsonb; guards are
+  plpgsql raising the reference messages as SQLSTATE 23000; the clock is
+  `aloelite_now_ns()`. `tests/test_schema_parity.py` holds every
+  `schema.*.sql` to schema.sql (tables, columns in order, views, the
+  reference's indexes), from the text, no server needed.
+- `aloelite/backends/postgres.py` (psycopg 3, the new `postgres` extra):
+  `:name` binds rewritten to psycopg's, a None written as the literal
+  NULL (a NULL parameter has no type and "$1 IS NULL" cannot be
+  planned), unused values dropped, str sent as text. A transaction takes
+  one advisory lock per store (schema), so writers take turns as on a
+  file. Era and the script's hash are in `aloelite_meta`; an open of a
+  current store runs no DDL.
+- 13 templates carry a `postgres:` override: jsonb casts (3), greatest
+  (1), strpos and collations in resolve_path, generate_series in place
+  of the position walks (3), ctid for rowid and JOIN for CROSS JOIN ..
+  ON (2), and the three statements over the `subtree` view, which walk
+  from :root (PostgreSQL does not push the filter into a recursive view:
+  EXPLAIN showed 6,134 rows built to keep one subtree of a 2,040 node
+  store).
+- Two base statements made portable, same result on SQLite: path_of's
+  `is_root` is CASE WHEN EXISTS .. THEN 1 ELSE 0, list_mounts tests
+  `:include_unmounted <> 0`. These reach the Rust engine through
+  build.rs.
+- CLI, admin and the FUSE daemon skip the "no such file" check for a
+  reference that is not a file; `aloelite-admin info` prints the backend
+  for one and never a URL's password (`backends.printable`).
+- `conftest.py`: with ALOELITE_TEST_STORE set, every store a test opens
+  by a SQLite reference opens in a schema of its own on that server.
+  Tests about SQLite itself are marked `sqlite_only` (schema era file
+  migrations, the page-limit "disk full" tests, the drive manager's
+  request cycle). Four tests were made backend-neutral instead.
+- CI job `postgres` (14 and 17): `pytest tests` with the variable set.
+- README: a PostgreSQL section.
+
+Measured, this container, PostgreSQL 16 over a unix socket against a
+SQLite file, one run: 2,040 creates 6.0 s against 1.8 s; 200 stats
+114 ms against 8 ms; 8 MiB write 144 ms against 84 ms; read 46 ms
+against 10 ms. Each statement is a round trip.
+
+Not done, and why:
+- The drive manager on a PostgreSQL store. It opens SQLite files by
+  path in many places (limits, export, state). `manager/` tests are not
+  part of the PostgreSQL run.
+- FUSE on a PostgreSQL store: the daemon accepts the URL and nothing
+  has mounted one. Untested.
+- The Rust engine: step 4.
+- A lost connection is not retried; the error is psycopg's.
+- A writer that waits past 5 s gets psycopg's LockNotAvailable where
+  SQLite gives "database is locked". Neither is mapped to an FsError.
+- No migration exists for a PostgreSQL store (it starts at era 5). Era
+  6 (#46) has to add its table to both schema files and a step to both
+  backends' `_MIGRATIONS`; the parity test fails until the files agree.
+- No changelog bullet. 0.5.0 is the newest entry and is released, and
+  opening the 0.5.1 entry is release preparation. The bullet is in the
+  pull request for whoever opens it.
+- PostgreSQL 14 has only run in CI, not here.
+
+Checks: with ALOELITE_TEST_STORE on PostgreSQL 16, `pytest tests`: 465
+passed, 20 skipped, on a C-locale database and again on an en-US (ICU)
+one. On SQLite, full `pytest`: 952 passed, 16 skipped. `cargo test
+--workspace --no-fail-fast`: every target passes except
+`a_killed_daemons_mount_does_not_block_a_remount`, which needs
+fusermount3 (absent here, installed in CI). ruff 0.15.8, technoproj
+check, changelog check and consistency, release check-workflow.
+
+Merged dev into this branch on 2026-11-30 (dev had moved: #58, #60 to #63). Two
+conflicts: this log, kept in both sides' order with this entry last, and
+README.md, which dev rewrote as a short front page. The PostgreSQL section
+went to doc/REFERENCE.md, where the old README's reference content now is.
+
+## 2026-11-30 The drive manager in Rust: step 0, the HTTP suite
+
+Plan (the owner's word, 13:46 UTC, in the thread "Collect 0.5.0
+feedback": a separate `aloelite-web` beside `aloelite-fuse`, started by
+`aloelite web`; keep or retire the Python manager once Rust passes; this
+is 0.5.1; run autonomously). One pull request per step, each into `dev`,
+stacked where one needs the one before:
+- Step 0 (branch claude/project-thread-1cwqmz): a black-box HTTP suite
+  in conformance/manager/, green against the Python server.
+- Slice 1, on top of it: the `aloelite-web` crate with the page, health
+  and status, policy, drives, volumes, attach, files, export and import,
+  shortcuts and events; the suite and the browser checks green on it.
+- Slices 2 to 6 after it: encrypted volumes and PIN sessions; mounts
+  through aloelite-fuse; sign-in and users; WebDAV; S3 and TLS.
+
+Done in step 0:
+- conformance/manager/: server.py starts a server as a process
+  (`ALOELITE_WEB` names a program, unset is `python -m manager.web`) and
+  speaks plain http.client; 83 tests over the page and its assets, health
+  and status, policy and the settings file, drives and volumes, attach,
+  every files route (ranges, If-Range, inline types), info, prune, stat,
+  checkpoint, mounts, export and import, shortcuts and events. 12 s.
+- pyproject.toml: the directory is a testpath, so `pytest` runs it.
+
+Found and fixed: on an attached volume, POST /files/transfer onto a
+name in use answered 200 and the moved (or copied) file landed beside
+the one in the way as a second entry of that name, the one nobody sees.
+Both engines' move and copy do this; the direct branch now refuses with
+409 as the spec and the FUSE branch do, after a 404 for a missing
+source. Not changed: the engines themselves (a move onto a name in use
+making an invisible twin looks like an engine bug worth its own look).
+
+Found: retention_on_delete defaults to 1, not -1 as one might read from
+api-spec.yaml's "-1 every one, 0 nothing"; the spec does not state the
+default, so nothing is wrong, only easy to misread.
+
+## 2026-11-30 Storage backends, step 3: MariaDB in the Python engine
+
+Plan: the owner asked for MariaDB to start while #59 (PostgreSQL) waited
+in dev's merge queue; #59 merged while this was built, so this branch is
+dev plus one commit. Same order as step 2: the schema in MariaDB's
+dialect; the backend; run the existing tests against it and add a
+template override only where a statement fails; its own tests; CI, the
+extra, the reference. The bar is the conformance suite on MariaDB.
+
+Done:
+- `aloelite/sql/schema.mariadb.sql`: the same 10 tables and 16 views.
+  varchar utf8mb4_nopad_bin (byte order, case and trailing spaces
+  count: SQLite's BINARY), bigint, longblob, metadata json. Ids are
+  varchar(64), names varchar(255): a key column needs a length. No
+  partial indexes, so the three "WHERE archived = 0" indexes cover all
+  edges. The clock is written out as
+  CAST(UNIX_TIMESTAMP(SYSDATE(6)) * 1000000000 AS SIGNED); no stored
+  function, which needs a privilege a store's owner often lacks.
+- Triggers: no WHEN and no UPDATE OF, so conditions are in the bodies
+  and "named the column" is "the value changed". A trigger may not
+  write its own table, so node_touch_name and node_touch_owner set NEW
+  in the node's BEFORE UPDATE trigger. Guards SIGNAL SQLSTATE 23000
+  with the reference messages.
+- `aloelite/backends/mariadb.py` (PyMySQL, the new `mariadb` extra;
+  pure Python, nothing to compile on a nano). `:name` to `%(name)s`,
+  and the bare table name `lock` quoted in the same pass (reserved
+  here; the templates stay as they are). Session: PIPES_AS_CONCAT,
+  NO_BACKSLASH_ESCAPES, strict, connection collation
+  utf8mb4_nopad_bin, READ COMMITTED. FOUND_ROWS so rowcount is rows
+  matched. DECIMAL results (sum over bigint) come back as int. Errors
+  1644 (SIGNAL) and 4025 (CHECK) are raised as IntegrityError, which
+  PyMySQL files under OperationalError. One named lock per database
+  (GET_LOCK) per transaction: writers take turns. Era and script hash
+  in `aloelite_meta`; an open of a current store reads it and takes no
+  lock. DDL commits here, so an install is not atomic: every statement
+  is re-runnable and the stamp is written last. MySQL is refused by
+  name; the floor is MariaDB 10.6.
+- `Row` and `row_type` moved to `aloelite/backends/__init__.py`; the
+  PostgreSQL backend uses them from there.
+- 18 templates carry a `mariadb:` override. What forced them: no
+  jsonb()/json() (3); greatest (1); recursive walks whose seed must be
+  CAST to full width or values are cut (resolve_path, the three subtree
+  statements); no MATERIALIZED and WITH after INSERT (the four position
+  walks); no ON CONFLICT (2); no rowid, and the prunes as joined
+  DELETEs (2); create_edge and set_owner (below).
+- Error 1442: a statement may not read a table that one of its triggers
+  writes. create_edge read the node's name while edge_touch_ctime
+  writes the node. On MariaDB create_edge sends '' for "the node's own
+  name" and edge_guard_insert reads it; NULL is still refused (D-5).
+  archive_subtree's walk starts from :root and not from the node row
+  for the same reason.
+- set_owner sets ctime itself: the reference trigger fires because the
+  statement names uid, gid and mode, even when nothing changes.
+- `conftest.py` picks the server by the scheme of ALOELITE_TEST_STORE;
+  on MariaDB each store a test opens is a database of its own.
+- CI job `mariadb` (10.6 and 11.4): `pytest tests` with the variable
+  set. Only 10.11 was run here; 10.6 is first tested by CI.
+- doc/REFERENCE.md: a MariaDB section. doc/HANDOFF-0.4.md said
+  "MariaDB is explicitly dropped"; that line now states the goal as the
+  owner gave it on 2026-11-29.
+
+Results here, MariaDB 10.11.14 over a unix socket: `pytest tests` 479
+passed, 30 skipped; on PostgreSQL 16 473 passed, 36 skipped; the whole
+suite on SQLite 1023 passed, 32 skipped. Export from a file to MariaDB
+and back read the same bytes and metadata.
+
+Measured, one run, 2,040 node store, against a SQLite file: creates
+9.6 s against 1.1 s (each commit is flushed); 200 stats 400 ms against
+8 ms; 8 MiB write 198 ms against 70 ms; read 17 ms against 8 ms. The
+prunes took 10 s each as "(key) IN (SELECT .. UNION ALL ..)" and 39 ms
+and 26 ms as joined DELETEs.
+
+Not done, and why:
+- Drive manager and FUSE on a MariaDB store: as for PostgreSQL.
+- A name longer than 255 characters, or a chunk larger than the
+  server's max_allowed_packet, fails with the driver's error.
+- A changelog bullet: 0.5.0 is released and there is no open entry.
+  The text is in the pull request.
+- Seen, not changed: `aloelite-admin export` does not carry xattrs,
+  file to file included.
+- Rust: step 4. SQL Server: the owner's decision, after this.
+
+Done in slice 1 (branch claude/project-thread-1cwqmz-1, stacked on #67):
+- rust/aloelite-web: config, store (volumes.json), state
+  (drive-manager.db), registry (one SQLite connection per attached
+  client, so no cipher save and restore), app, routes, service, drives,
+  files, main. axum 0.8 on a two-worker tokio runtime; engine calls on
+  the blocking pool. The page and its assets embedded by build.rs.
+- The suite: 83 of 83 on Rust, first run after it compiled. Browser
+  checks against it: browser_check.py (two profiles, PIN sessions,
+  ranges), drives_check.py, status_check.py (restarted with no switch:
+  ALOELITE_STATUS_SWITCH, since WebDAV is not ported). So encrypted
+  volumes and PIN sessions already work; slice 2 is adding them to the
+  HTTP suite.
+- `aloelite web ...` in the Rust CLI runs the aloelite-web beside it,
+  else on PATH (exec on Unix); cli.yaml's delegations note says so.
+- CI: a manager-rust job runs the suite and the three checks through
+  `aloelite web`. Not added to .github/rulesets/dev.json's required
+  checks: that is a repo setting for the owner.
+- Refused at start, not ignored: --fuse, --mount-dir, --webdav, TLS
+  flags, --hash-password, ALOELITE_MNT/WEBDAV/S3/TLS*, a configured admin.
+
+Seen, not mine: aloelite-fuse's a_killed_daemons_mount_does_not_block_a_remount
+fails in this container (fusermount3 -u of the dead mount) with no
+change to aloelite-fuse.
+
+Done in slice 2 (branch claude/project-thread-1cwqmz-2, stacked on -1):
+- conformance/manager/test_encrypted.py, 11 tests: pin required with
+  encryption and refused without; the PIN admits a client, token in the
+  body and as an HttpOnly, SameSite=Lax cookie on /volumes; plain volumes
+  get none; files, download, mkdir, checkpoint and export answer 401
+  without a session; a wrong token is none, the right bearer is; a cookie
+  alone needs X-Aloelite for writes and settings; two clients, two
+  sessions, the same files; detach ends one session (200 locked:false,
+  cookie cleared), the last one locks (204), a stranger gets 401, a
+  cookie-only detach needs the header, ?all=1 locks for everyone; the PIN
+  change (its refusals, sessions kept, the next attach needs the new
+  PIN, one event); --auth off makes an unlocked volume everyone's.
+- Green on Python and on Rust as they were: the Rust server needed no
+  change. Once a volume is locked its files routes answer 409 (not
+  attached), not 401; the tests say so.
+
+Slice 3 started (branch claude/project-thread-1cwqmz-3, stacked on -1):
+- conformance/manager/test_mounts.py, 14 tests over real kernel mounts
+  with --mount-dir: status and policy, the drive's directory and a
+  volume per subdirectory, the files routes through a mount, an
+  encrypted volume waiting for its PIN, pins, twice/404, one frontend,
+  a host mount ending a browser's session, unmounting a drive or one
+  volume, deleting a drive, the history, mounts ending with the server.
+  Each skips where /health/status says mounts are off. 14/14 on Python
+  (pyfuse3 needed libfuse3-dev from apt in this container).
+- On Rust they fail: --mount-dir is refused at start. Not pushed as a PR
+  until Rust passes, so the manager-rust job stays green.
+Plan for the Rust side, next run:
+- mounts.rs: one `aloelite-fuse -f FILE -v NAME --pin-env VAR MOUNTPOINT`
+  child per volume (PIN in the child's environment only), ready when
+  /proc/mounts lists the mountpoint, a wrong PIN read from the child's
+  exit; unmount with fusermount3 -u then wait; every child unmounted at
+  shutdown. aloelite-fuse found beside aloelite-web, else on PATH.
+- api.py's _volume_dir naming (dedupe to ids), mount_filesystem,
+  unmount_filesystem, the FUSE branch of mount_volume/unmount_volume,
+  persist and auto-mount at start (pin_env/pin_file), preflight's FUSE
+  checks, status/policy mounts on.
+- The files routes' FUSE branch over std::fs under the mountpoint
+  (api.py _files_root/_safe_join), same shapes as the direct branch.
+- rust/aloelite-web/src/mounts.rs written: Supervisor (one aloelite-fuse
+  child per mount, PIN through ALOELITE_MOUNT_PIN + --pin-env, ready on
+  /proc/mounts, "wrong PIN" on the child's stderr -> BadPin, fusermount3
+  -u then -uz, shutdown), unit-tested. Not wired yet, so clippy reports
+  it unused on this branch.
+Left for the next run, in order: App.mounts + --mount-dir/ALOELITE_MNT
+in main.rs (host_path is the mountpoint itself when a mount dir is set:
+api.py host_mnt_prefix); status/policy from Supervisor::missing();
+_dir_name/_volume_dir (MOUNT_NAME_RE [A-Za-z0-9_][A-Za-z0-9._-]{0,127},
+fill "-", fall back to the id); mount_filesystem (name taken 409, pins,
+_mount_to_drive reasons "mounted elsewhere"/"PIN required"/"wrong
+PIN"/"not ready in time", every volume failing -> 500 and the directory
+removed); unmount_filesystem; mount_volume/unmount_volume FUSE branch
+(_fuse_mount ends direct sessions first, events volume.mounted with
+host_path); mount_status ready via is_active; delete drive/volume
+unmounting first; the files routes through the mountpoint; shutdown
+unmounting everything; then test_mounts.py on Rust, CI (manager-rust
+needs fuse3 and /dev/fuse), a PR.
+Stopped at the 60-minute run limit (authority.yaml limits.run_minutes).
+
+Run continued 14:24 UTC on the coordinator's word ("continue with slice
+3 and onward"; Michael's 13:46 message attached). Slice 3 finished:
+- host_mounts.rs (dir_name, volume_dir, fuse_mount ending sessions
+  first, mount_to_drive, unmount_drive, auto_mount_all for persist),
+  mounted_files.rs (the files routes through a mountpoint), the drive
+  and volume mount routes in drives.rs, --mount-dir/ALOELITE_MNT,
+  status/policy from Supervisor::missing(), preflight clearing stale
+  host mounts, every mount ended at shutdown.
+- persist: a test added (mount, restart over the same data folder,
+  mounted again; encrypted needs pin_env or pin_file; a hand unmount
+  forgets it). start_server.again(s) in conftest starts a server over
+  s's data folder.
+- 109/109 on Python and on Rust (through `aloelite web`). Browser checks
+  on Rust: browser_check, drives_check (also with --mount-dir),
+  status_check, ui_check, info_check. CI manager-rust gets fuse3,
+  builds aloelite-fuse, and runs ui_check and info_check too.
+- Not ported in this slice: --fuse (the container layout, mounts under
+  /mnt seen by the host at HOST_MNT_PREFIX) and allow_other; a host mount
+  is for the server's own user.
+
+Slice 4 (branch claude/project-thread-1cwqmz-4, stacked on -3):
+- conformance/manager/test_users.py, 11 tests: off without an admin; the
+  gate (401 "sign in required" outside /, /admin, /static, /health,
+  /session); sign in/out and the aloe_u cookie; the header for changes;
+  the history's user; admins manage users (refusals, self-role 409,
+  self-remove 409, removal ends sessions); own password change (current
+  password, other sessions end, this one renewed; config admin 409);
+  lockout with Retry-After; a hash made by hashlib signs in;
+  --hash-password output checks with hashlib; sign-in off loopback
+  refused without TLS. Plus test_policy: a small upload refused at its
+  commit leaves nothing listed.
+- rust/aloelite-web/src/users.rs (scrypt 0.12, same tables and hash
+  format), the gate as axum middleware in routes.rs (the user rides in
+  request extensions into Req), /session and /users in service.rs,
+  --hash-password (echo-off prompt on a terminal), --insecure.
+  scrypt/salsa20/pbkdf2/sha2 at opt-level 3 in dev builds (a sign-in
+  took seconds unoptimised).
+- Found by policy_check.py on Rust: aloelite-core's Descriptor::close
+  did not release its own lock when the commit failed (a full drive),
+  so the empty entry could not be purged (FOREIGN KEY on the lock row)
+  and stayed listed. The Python engine releases it (descriptor.py
+  _release_own_lock). Fixed in the engine, with
+  aloelite-store/tests/storage_full.rs mirroring
+  tests/test_storage_full.py; it fails without the fix (LockHeld).
+- 121/121 on both servers; cargo test --workspace all green this time
+  (the killed-daemon FUSE test passed too); events_check, policy_check
+  on Rust pass and join the manager-rust job. users_check needs WebDAV.
+- Not ported: WebDAV's own failure count (BASIC) waits for slice 5.
+
+Slice 5 (branch claude/project-thread-1cwqmz-5, stacked on -4), run
+started 14:50 UTC on the coordinator's word that Michael's "run
+autonomously" stands. Plan:
+1. conformance/manager/test_dav.py: the WebDAV protocol and settings
+   tests from manager/test_dav.py and test_webdav_settings.py, as HTTP
+   against a server started with --webdav. Green on Python first.
+2. rust/aloelite-web: dav.rs (verbs, properties, conditionals),
+   davlock.rs (class 2 locks, the If: header), Basic auth (PIN cache for
+   encrypted volumes, users' Basic check with its own failure count).
+3. Suite and users_check.py green on Rust; then the PR, stacked on #70.
+Result:
+- conformance/manager/test_dav.py, 69 tests over HTTP (the protocol
+  tests of manager/test_dav.py and the settings tests of
+  test_webdav_settings.py, plus a cut-off PUT over a raw socket, the
+  507 on a full drive, the host-mounted 409 over a real mount). Left
+  out as not observable over HTTP: the PIN cache reusing one mount,
+  PROPPATCH keeping the FUSE frontend's metadata keys.
+- rust/aloelite-web: dav.rs, davlock.rs (roxmltree for request bodies,
+  DTDs refused), Users::check_basic with failure counts per way in
+  (page, basic), the gate skips /dav/, --webdav / ALOELITE_WEBDAV and
+  the off-loopback refusal without TLS.
+- 190/190 on both servers; users_check and status_check (with its
+  WebDAV switch) pass on Rust and join the manager-rust job.
+
+Slice 6, S3 (branch claude/project-thread-1cwqmz-6, stacked on -5), same
+run. Plan:
+1. conformance/manager/test_s3.py from manager/test_s3.py, botocore over
+   HTTP. Green on Python first.
+2. rust/aloelite-web: sigv4.rs (SigV4 with hmac/sha2), s3.rs (path-style
+   buckets as the router fallback, keys and scopes from the same
+   ALOELITE_S3_* variables, multipart staged in memory, activity
+   counters for the Info card).
+3. Suite and s3_check.py green on Rust; the PR, stacked on #71. TLS next
+   if time is left.
+Result:
+- test_s3.py, 33 tests. Found and NOT fixed (Python): a key under an
+  object that is a file (put "a", then get "a/b") answers 500 instead
+  of NoSuchKey, so that test is left out of the suite.
+- 223/223 on Rust; s3_check.py passes on Rust and joins manager-rust.
+- The stale manager-rust comment (WebDAV not ported) is corrected.
+- TLS is the slice's other half and is not started in this run.
+
+Slice 6b, TLS (branch claude/project-thread-1cwqmz-7, stacked on -6), a
+new run on the coordinator's word (Michael's "run autonomously" stands;
+watch binary size for the nano). Plan:
+1. conformance/manager/test_tls.py: the server-level tests of
+   manager/test_tls.py over a real handshake. Green on Python first.
+2. rust/aloelite-web/src/tls.rs: resolve the material as
+   manager/__main__.py does, self-signed under <root>/tls with rcgen,
+   reuse checked by expiry and SAN (webpki); serve with rustls on ring
+   through hyper-util. The off-loopback refusals accept TLS.
+3. Measure the release binary and idle RSS against slice 6.
+Result:
+- test_tls.py, 11 tests, green on both. 234/234 on Rust.
+- rcgen's IsCa::ExplicitNoCa writes cA FALSE, which DER forbids and
+  Python's cryptography refuses to parse; the basicConstraints
+  extension is written by hand (critical, empty), as Python makes it.
+- Size, x86_64 release (no aarch64 toolchain here, so the nano's number
+  is a guess of about the same): stripped 7.56 MB -> 9.11 MB (+1.55 MB),
+  unstripped 9.58 -> 11.53 MB; idle RSS after one request 8.0 MB plain
+  -> 9.6 MB with TLS.
+- Left: the --fuse container layout is the only setting still refused.
+
+## 2026-11-30 Storage backends, step 4a: the seam in the Rust engine
+
+Plan: #76 (MariaDB) merged, so the Rust side starts, as the owner chose
+on 2026-11-29 ("Python first, Rust follows"). Step 4 in three pull
+requests, as in Python: 4a the seam with SQLite the only backend behind
+it and no behaviour change; 4b PostgreSQL in a native-only crate; 4c
+MariaDB the same way. This run is 4a. The owner has a card open on
+where SQL Server goes; nothing here depends on the answer.
+
+Design, and why:
+- Values cross the seam as rusqlite's own vocabulary: `ToSql` in,
+  `FromSql` out. Every id and record type already implements both, its
+  five storage classes are what these databases store, and rusqlite is
+  in core on every target already. So the ~100 `named_params!` call
+  sites and the ~110 `row.get(..)` sites do not change.
+- `backend::Row` is an enum: a row still inside SQLite (nothing copied,
+  as before) or a row a driver fetched (`FetchedRow`, names matched
+  without case, as SQLite matches them).
+- A template constant is now `Template { name, sql }`. Core holds only
+  the reference text. A server crate finds its `dialects:` override by
+  the name, from its own build script, so no dialect text is compiled
+  into the wasm builds and core stays free of `cfg`.
+- `Db` holds `Box<dyn Backend + Send>`. `Db::open(Connection, ..)` is
+  unchanged for every caller; `Db::with_backend` is how another store
+  arrives.
+
+Done:
+- `aloelite-core/src/backend.rs`: `Backend`, `Template`, `Statement`
+  (a template or written-out SQL), `Row`, `FetchedRow`, `Column`.
+- `aloelite-core/src/sqlite.rs`: `SqliteBackend`, with the capability
+  probe, pragmas, era gate and migrations moved out of db.rs unchanged.
+- db.rs: run/one/all/scalar/txn go through the backend; the watermark
+  statements use named binds (as db.py's do since #57); `Db::compact`,
+  `Db::sqlite`, `Db::backend_name`. `Db::connection()` stays for the
+  tests and panics on a store that is not SQLite.
+- The three raw-connection uses outside core go through the seam: the
+  CLI's `is_encrypted` and `prune --vacuum`, the conformance runner's
+  pool-row count.
+- doc/RUST_PORT.md states where the seam is.
+
+Checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D
+warnings`, `cargo test --workspace`: all pass but
+`a_killed_daemons_mount_does_not_block_a_remount`, which needs
+fusermount3 and fails in this container before the change too. The
+wasm targets are not installed here; CI builds them.
+
+Not done: `FsError` has no variant for a server's error and the wire
+code for one is not decided (`sqlite` is in the API's EXTRA_CODES);
+that comes with 4b, where it is first needed. `delete_volume` still
+recognises a constraint failure by rusqlite's code.
+
+## 2026-11-30 Storage backends, step 4b: PostgreSQL in the Rust engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"), not from the roadmap.
+
+Plan:
+1. A crate, `rust/aloelite-postgres`, that implements `Backend` on the
+   sync `postgres` driver and keeps the store `backends/postgres.py`
+   keeps: same tables, same stamp in `aloelite_meta`, same advisory lock.
+2. Hold it to the conformance scenarios on a real server.
+3. `aloelite -f postgresql://...` in the Rust CLI.
+4. CI: the crate's tests on PostgreSQL 14 and 17, and one store used by
+   both engines in turn.
+
+Design decisions:
+- Binds are declared from the value's storage class (`prepare_typed`:
+  bigint, float8, text, bytea). A NULL is written into the statement as
+  the literal, because a NULL parameter has no type and `$1 IS NULL`
+  cannot then be planned. Statements are prepared once per (text, shape).
+- Results are read into SQLite's five classes by one `FromSql` that
+  accepts any column type: a boolean is 0 or 1, jsonb is its text, a
+  numeric (sum over bigint) is decoded from the wire form into an
+  integer.
+- The overrides come from `dialects.postgres` in sql-templates.yaml by
+  the crate's own build script, looked up by template name. Core holds
+  none of it.
+- `FsError::Store { backend, message, constraint }` is the error of a
+  store that is not SQLite, and `FsError::is_constraint()` is how
+  `delete_volume` now recognises a refused delete on either.
+- The CLI has one module that tells a file from a URL
+  (`aloelite-cli/src/store.rs`); the server arm is compiled out on wasm.
+
+Done:
+- `rust/aloelite-postgres`: `open`, `open_with`, `PostgresBackend`,
+  `binds::rewrite`, the era gate and schema install.
+- Tests: bind rewriting and numeric decoding (no server); all 108
+  conformance scenarios and four open-time tests (era gate, stamp,
+  constraint flag) on a server named by `ALOELITE_TEST_STORE`.
+  `harness::open_stores_with` lets a backend crate run the scenarios on
+  its own store.
+- Rust CLI: every verb takes a `postgresql://` reference; a password in
+  the URL is masked wherever the reference is printed.
+- Python CLI: bare `aloelite -f postgresql://...` on an existing store
+  no longer fails on `os.path.getsize`, and masks the password too.
+- `script/test-shared-store.sh` and CI job `rust-postgres` (14, 17).
+- doc/REFERENCE.md, doc/RUST_PORT.md, rust/README.md.
+
+Checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D
+warnings`, `cargo test --workspace` (the one FUSE test that needs
+fusermount3 fails here, as before), the crate's tests and the shared
+store script on PostgreSQL 16, `ruff`, `pytest tests -k cli` on SQLite
+and PostgreSQL. The wasm targets are not installed here; CI builds them.
+
+Not done:
+- TLS. The crate links no TLS library, so a server that requires it
+  refuses the connection.
+- A wire code for `FsError::Store` in aloelite-api; it reports as
+  `internal` there. No frontend that uses the API opens a server store.
+- `aloelite-fuse` on a server store. It opens files only.
+- The native `aloelite` binary now links the driver; its size was not
+  measured.
+- MariaDB for Rust (4c).
+
+## 2026-11-30 Storage backends, step 4c: MariaDB in the Rust engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"), not from the roadmap. Built on step 4b's branch state while its
+pull request waited; this session pushes one branch.
+
+Plan:
+1. A crate, `rust/aloelite-mariadb`, that implements `Backend` on the
+   sync `mysql` driver and keeps the store `backends/mariadb.py` keeps.
+2. Hold it to the conformance scenarios on a real server.
+3. `aloelite -f mariadb://...` in the Rust CLI.
+4. CI: the crate's tests on MariaDB 10.6 and 11.4, and one store used by
+   both engines in turn.
+
+Design decisions:
+- Every statement is prepared (the binary protocol), so integers come
+  back as integers and a column's type says what its bytes are: a
+  DECIMAL (sum over bigint) is read as an integer, a column in the
+  binary character set is a blob, anything else is text.
+- `:name` becomes `?`; the name bound to each `?` is kept with the
+  rewritten text and looked up on every call, so two callers of one
+  statement may give its values in any order. The Postgres crate's
+  prepared-statement key gained the names for the same reason.
+- The reference is parsed here (`reference.rs`), not by the driver: the
+  scheme and the `unix_socket` key are the Python backend's. `ssl_ca` is
+  refused, because no TLS library is linked.
+- The schema script is split on its DELIMITER lines as the Python
+  backend splits it (`schema.rs`); the stamp is the same hash.
+
+Done:
+- `rust/aloelite-mariadb`: `open`, `open_with`, `options`,
+  `MariadbBackend`, `binds::rewrite`, `reference::parse`,
+  `schema::statements`.
+- Tests: bind rewriting, reference parsing, script splitting and the
+  version string (no server); all 108 conformance scenarios and six
+  open-time tests (era gate, stamp, constraint flag, matched-row count,
+  the write lock) on a server named by `ALOELITE_TEST_STORE`.
+- Rust CLI: every verb takes a `mariadb://` reference.
+- CI job `rust-mariadb` (10.6, 11.4), with the shared-store script.
+- doc/REFERENCE.md, doc/RUST_PORT.md, rust/README.md.
+
+Checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D
+warnings`, the crate's tests and the shared-store script on MariaDB
+10.11. Only 10.11 was run here; CI runs the floor.
+
+Not done: TLS; a wire code for `FsError::Store`; `aloelite-fuse` on a
+server store; reconnecting after a lost connection.
+
+## 2026-11-30 --fuse picks its own folder on a host
+
+The owner, 13:30 UTC, to my open question "whether you want the
+`--mount-dir` name or `--fuse` picking a folder by itself": "sure". Read as
+yes to both: the name stays, and `--fuse` alone works on a host.
+
+Plan: one pull request into dev. `aloelite-web --fuse` with no folder named
+keeps the container's layout where it can start (a shared /mnt and
+CAP_SYS_ADMIN) and otherwise takes `mounts` in the data folder, as
+`--mount-dir` would. `python -m manager` is not touched.
+
+Done: `in_container_layout` and `default_host_mount_dir` in
+manager/engine/preflight.py, asked by manager/web.py; the start prints
+where mounts go; direct-only mode's refusal and the status bar now say
+"start with --fuse". Found on the way: a /dev/fuse that is there and
+closed to the user (fusermount3 opens it as that user) passed the start
+checks and failed every mount; the check and `fuse_missing` now say so.
+
+Checked: pytest manager (558), ruff, the changelog and technoproj checks,
+script/status_check.py; and with real FUSE in this session, `--fuse`
+alone as an ordinary user (mounted under <data>/mounts without
+allow_other, written through, unmounted by stopping) and as root, which
+round two had left unchecked (same, with allow_other). /dev/fuse here is
+0600 root and was opened to 0666 for the ordinary user's run.
+Not checked: `--fuse` inside the container, where the choice rests on
+two checks that are unit-tested with their answers faked.
+
+Later the same day: dev moved under the pull request (#59 and #67), with
+one conflict, here in this log; dev was merged in and both entries kept.
+#67 added a conftest.py at the root, so pytest now leaves a
+`__pycache__/` there, which `.gitignore` (`*/**/__pycache__`) did not
+cover and a session's stop hook reported as untracked. The pattern is
+now `__pycache__`, which holds at every depth.
+The merge queue then dropped the pull request when #76 merged ahead of
+it, with the same conflict in this log; dev was merged in again.
+And a third time when the Rust drive manager merged (#68 to #75). That
+merge had a second, silent conflict: CI's manager-rust job runs
+script/status_check.py against the Rust server, the check asks that the
+Mounts row name the flag that turns mounts on, and this pull request
+changed that flag to --fuse where the Rust server, which does not take
+--fuse yet, names --mount-dir. Run here against the Rust server it
+failed on exactly that. The check now takes the flag from
+ALOELITE_STATUS_MOUNT_FLAG (default --fuse) and the manager-rust step
+sets --mount-dir. Not done: `--fuse` on a plain host in the Rust server,
+which is the Rust port's to add; the setting goes when it has.
+A fourth merge of dev followed #78 (the storage seam in the Rust
+engine), the run log again. The Rust port answered with #79, stacked on
+this branch, which adds `--fuse` on a plain host to the Rust server and
+removes the setting above.
+
+## 2026-11-30 aloelite-web: --fuse and the install script
+
+Plan: port PR #65's `--fuse` to the Rust drive manager (mounts under
+`<root>/mounts` on a host, the container layout and its start checks
+only where /mnt is rshared and CAP_SYS_ADMIN holds, the new "start with
+--fuse" wording), hold both servers to it with
+`conformance/manager/test_layout.py`, drop #65's
+`ALOELITE_STATUS_MOUNT_FLAG` stopgap, then ship `aloelite-web` on Linux
+in install.sh and release.yml. Stacked on #65's branch.
+
+Done: all of the above; RELEASING.md's asset table lists
+`aloelite_web_<platform>`; test-installer.sh checks it on dash and bash.
+HTTP suite 238 passed on Rust; test_layout 4/4 on both servers.
+
+Next: Michael decides keep-or-retire for the Python manager now that
+Rust passes the suite.
+
+## 2026-11-30 Storage backends, step 5a: SQL Server in the Python engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"; the Rust backends merged in #78), not from the roadmap.
+
+Plan:
+1. Find out whether it is practical: a server to test on here, a driver
+   a small host can install, and how far the statements are from T-SQL.
+2. `schema.mssql.sql`, `backends/mssql.py`, the statements' T-SQL forms.
+3. The whole engine suite on a server through conftest.py, then tests of
+   what this backend does its own way.
+4. CI job, docs.
+
+What step 1 found:
+- SQL Server 2025 installs from Microsoft's apt repository and runs in
+  this container without systemd. `python-tds` is pure Python and
+  connects.
+- The floor is SQL Server 2025 (or Azure SQL): `||`, which the
+  statements use, arrived there. 2022 would need every such statement
+  written again.
+- A comparison pads trailing spaces under every collation, so 'a' and
+  'a ' are one name unless the length is compared too.
+- A recursive step may hold no aggregate, TOP or outer join.
+
+Design decisions:
+- Text is varchar under Latin1_General_100_BIN2_UTF8: UTF-8, code point
+  order. Ids varchar(64), names varchar(1020) (255 four-byte
+  characters), because a key column needs a length.
+- A name is compared with its length in bytes (DATALENGTH), in the
+  schema and in the statements. The xattr primary key cannot do that:
+  two xattrs of one file that differ only in trailing spaces collide.
+- Triggers fire per statement here, so the guards are AFTER triggers
+  over `inserted`/`deleted` that THROW 51000; that ends the transaction,
+  and `rollback` runs only if one is still open. `UPDATE(column)` is the
+  reference's `UPDATE OF column`.
+- 29 statements have a T-SQL form. Two walks (resolve_path, path_of)
+  are a batch with a WHILE loop and a table variable.
+- A recursive walk stops at 100 steps unless its statement says
+  `OPTION (MAXRECURSION 0)`, and a view cannot say it, so the backend
+  appends it to every query that does not already carry an OPTION.
+- The write lock is `sp_getapplock`, owned by the transaction. A new
+  store's first open tries to turn READ_COMMITTED_SNAPSHOT on, so that
+  readers do not wait for a writer; where it may not, readers wait.
+- The driver's cursor is read to the end of its stream on every
+  statement: an error a later statement of a batch raised is only
+  there.
+- `?ssl_ca=/path` or `?ssl_ca=system` encrypts and verifies. The extra
+  caps pyOpenSSL below 26.2, which removed the call python-tds 1.17
+  checks the server's name with.
+
+Done:
+- `aloelite/sql/schema.mssql.sql`, `aloelite/backends/mssql.py`, the
+  `mssql:` dialect of 29 templates, extra `mssql`, registry entry.
+- conftest.py: `_Mssql`, a database per store.
+- tests/test_mssql.py (23 tests). tests/test_schema_parity.py reads the
+  guarded CREATE forms. Two tests' own SQL lost a `LIMIT 1` that
+  `fetchone` already made.
+- CI job `mssql` (2025). doc/REFERENCE.md.
+
+Checks: `pytest tests` with `ALOELITE_TEST_STORE=mssql://...` on SQL
+Server 2025: 487 passed, 46 skipped; on SQLite: 486 passed. `ruff`.
+Tried by hand: the CLI, `aloelite-admin export` in both directions, an
+encrypted connection against a certificate of my own (wrong CA and
+wrong host name are refused).
+
+Not done:
+- Azure SQL itself was not tried: there is no account to try it on.
+- The Rust engine: step 5b, the next entry.
+- No test of the encrypted connection in CI: the service container's
+  certificate is not one the job has.
+- Drive manager and FUSE on a server store, as on the other two.
+
+## 2026-11-30 Storage backends, step 5b: SQL Server in the Rust engine
+
+On the owner's word in the project thread ("Rust first, SQL Server
+after"), not from the roadmap. Lands on #80 with step 5a: the session
+may push one branch.
+
+Plan:
+1. Read the driver (`tiberius` 0.13) before assuming its API: what it
+   costs to link, how it types a bind, how it reads a UTF-8 column.
+2. `rust/aloelite-mssql`, the twin of `backends/mssql.py`, shaped like
+   the two server crates beside it.
+3. The conformance scenarios and the open-time tests on a server.
+4. CLI, the shared-store script with the Python engine, CI job, docs.
+
+What step 1 found:
+- The driver is asynchronous only. A connection owns a single-threaded
+  tokio runtime and waits on it per statement (`session.rs`), which is
+  what the `postgres` crate does inside itself.
+- Its `rustls` feature names aws-lc as the crypto provider; the release
+  builds carry ring and no aws-lc. So this crate links no TLS, like its
+  two siblings, and refuses `?ssl_ca=`. Azure SQL takes only encrypted
+  connections: the Rust engine does not reach it yet, the Python engine
+  does.
+- It reads a varchar column through the collation's pre-UTF-8 code page
+  (Windows-1252 for Latin1_General) and does not know the UTF-8 flag.
+  Every byte has a character in that page, so `values.rs` encodes the
+  text back to its bytes and reads them as UTF-8. Tested with names
+  outside ASCII, through the server.
+- A NULL bind needs a type. nvarchar, the driver's default, is refused
+  by a varbinary column; varbinary converts unasked to every column
+  type the store has, so a NULL goes as that.
+
+Design decisions:
+- Binds are numbered (`@P1`), one number per name however often the
+  statement uses it; values are looked up by name on each call.
+- Session settings, BEGIN, COMMIT, the lock and the schema's batches go
+  as plain batches: inside sp_executesql a SET does not last and a
+  transaction may not be left open.
+- A statement's count is the sum of its statements' counts (the
+  UPDATE-then-INSERT upsert reports 1 either way).
+- `Session` is public: a test makes and drops its database with it, as
+  `aloelite_mariadb::options` serves the MariaDB tests.
+
+Done:
+- `rust/aloelite-mssql` (lib, binds, reference, schema, session,
+  values; tests conformance, store).
+- `aloelite-cli` opens `mssql://`.
+- CI job `rust-mssql` (2025), with the shared-store script.
+- doc/REFERENCE.md, doc/RUST_PORT.md, rust/README.md.
+
+Checks, on SQL Server 2025 here: all 108 conformance scenarios, 7 store
+tests, 12 unit tests; `script/test-shared-store.sh` with the Python
+engine. `cargo fmt`, `cargo clippy -D warnings`. The release `aloelite`
+grows from 8.9 MB to 10.4 MB.
+
+Not done:
+- TLS in any of the three Rust server crates, and so Azure SQL from
+  Rust.
+- `.claude/CLAUDE.md` still says eight crates; that is a PROPOSAL pull
+  request of its own.

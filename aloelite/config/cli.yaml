@@ -87,8 +87,10 @@ exit_codes:
 delegations:
   note: |
     `aloelite fuse|web|admin ...` hand off to aloelite-fuse / aloelite-web /
-    aloelite-admin in Python. Rust ships aloelite-fuse as its own binary and
-    has no web or admin; its `aloelite` names the right command and exits 1.
+    aloelite-admin in Python. Rust ships aloelite-fuse and aloelite-web as
+    binaries of their own: its `aloelite web ...` runs the aloelite-web beside
+    it (else on PATH) with the same arguments; for fuse and admin it names the
+    right command and exits 1.
   names: [fuse, web, admin]
 
 known_differences:

@@ -31,6 +31,7 @@ pub fn errno(e: &FsError) -> i32 {
         | LockInvalid { .. }
         | Corrupt { .. }
         | Sqlite(_)
+        | Store { .. }
         | Internal(_)
         | Usage(_) => libc::EIO,
     }
