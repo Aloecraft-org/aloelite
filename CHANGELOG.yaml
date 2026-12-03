@@ -67,7 +67,7 @@ planned:
   - title: "Drive manager: drives first"
     summary: |
       Merged after 0.5.0 and not in a release yet. These move into the next
-      version's entry when it is opened.
+      version's entry when it is released.
 
       - **A drive is created as a drive.** "New drive" asks for the drive's
         name and a table of the volumes it starts with, one named `main`
@@ -192,6 +192,16 @@ planned:
         removed; it now goes, as it always did with the Python engine.
 
 releases:
+  - version: "0.5.1"
+    date: null
+    status: unreleased
+    stable: false
+    api_version: 5
+    summary: |
+      Open, not released. A merge to `main` from here cuts a
+      `v0.5.1-dev.<n>` build. What it carries so far is listed under
+      `planned` and moves into this entry when it is released.
+
   - version: "0.5.0"
     date: "2026-11-29"
     status: released

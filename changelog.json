@@ -8,6 +8,20 @@
   ],
   "releases": [
     {
+      "version": "0.5.1",
+      "tag": null,
+      "date": null,
+      "status": "unreleased",
+      "stable": false,
+      "mirror": null,
+      "api_version": 5,
+      "summary": "Open, not released. A merge to `main` from here cuts a\n`v0.5.1-dev.<n>` build. What it carries so far is listed under\n`planned` and moves into this entry when it is released.\n",
+      "upgrading": null,
+      "latest": false,
+      "sections": {},
+      "notes_md": "## [0.5.1] - unreleased (prerelease)\n\n`v0.5.1` &middot; schema era `5`\n\nOpen, not released. A merge to `main` from here cuts a\n`v0.5.1-dev.<n>` build. What it carries so far is listed under\n`planned` and moves into this entry when it is released.\n"
+    },
+    {
       "version": "0.5.0",
       "tag": null,
       "date": "2026-11-29",

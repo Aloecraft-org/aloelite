@@ -2852,3 +2852,25 @@ Not done:
   Rust.
 - `.claude/CLAUDE.md` still says eight crates; that is a PROPOSAL pull
   request of its own.
+
+## 2026-12-03 a dev build for the lkx cluster
+
+Plan: the owner wants a dev build on main to start the lkx cluster on
+(thread "Cut a dev build for the lkx cluster"). Dev was green with no open
+PRs. Two gaps, and he chose to fix both before the cut: (1) `.technoproj`
+still said 0.5.0, already released, so the merge would cut
+`v0.5.0-dev.27`, which sorts below 0.5.0; (2) a dev build takes only the
+first row of release.yml's matrix (linux x86_64 gnu), per ALIGNMENT.md §7,
+so it ships nothing for his ARM64 t4g.nano boxes.
+Steps: 1. bump to 0.5.1 with an unreleased entry (branch -1, into dev);
+2. technoproj PR so §7 lets a dev build also take linux arm64 gnu;
+3. aloelite release.yml slice plus the re-copied ALIGNMENT.md (branch -2,
+into dev, after 2); 4. the dev to main PR.
+
+Done (step 1): version 0.5.1 in .technoproj, pyproject.toml,
+rust/Cargo.toml and the workspace crates in Cargo.lock; a 0.5.1 entry,
+`status: unreleased`, whose summary points at `planned`; regenerated.
+`technoproj release dev-tag --if-changed` now prints `v0.5.1-dev.27`.
+
+Learned: the SQL backends merged into dev (#57, #59, #76, #78, #80) have no
+changelog bullets, in `planned` or anywhere. To add before 0.5.1 ships.
