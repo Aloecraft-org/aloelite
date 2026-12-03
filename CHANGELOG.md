@@ -15,7 +15,7 @@ migration rather than a compatible change.
 ### Drive manager: drives first
 
 Merged after 0.5.0 and not in a release yet. These move into the next
-version's entry when it is opened.
+version's entry when it is released.
 
 - **A drive is created as a drive.** "New drive" asks for the drive's
   name and a table of the volumes it starts with, one named `main`
@@ -140,6 +140,15 @@ manager's server rewritten in Rust as `aloelite-web`, beside
   file locked in the Rust engine.** A small upload to a drive at its
   size limit used to leave an empty file behind that could not be
   removed; it now goes, as it always did with the Python engine.
+
+## [0.5.1] - unreleased (prerelease)
+
+`v0.5.1` &middot; schema era `5`
+
+Open, not released. A merge to `main` from here cuts a
+`v0.5.1-dev.<n>` build. What it carries so far is listed under
+`planned` and moves into this entry when it is released.
+
 
 ## [0.5.0] - 2026-11-29
 
