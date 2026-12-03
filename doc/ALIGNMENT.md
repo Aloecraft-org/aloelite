@@ -611,7 +611,14 @@ dominates: `0.4.0.dev104 < 0.5.0.dev105`.
 ### The suffix decides the rigor
 
 A `dev` tag builds one platform and skips cross-compilation, wasm and the
-slow suites. Everything else runs the full gate. Better than a dispatch
+slow suites. Everything else runs the full gate.
+
+One exception: a project that is deployed on a second architecture also
+builds that one in a dev build, cross-compiled if it must be, because a
+dev build that cannot run where the project runs gets nothing into
+anyone's hands. The project names it in its release workflow, next to the
+first platform, and nowhere else. aloelite builds `linux_arm64_gnu` this
+way for its ARM64 hosts. Wasm and the slow suites stay skipped. Better than a dispatch
 checkbox — diluvium's `run_tests` input is the only fast path any repository
 has today, and what it decided is invisible once the run is over.
 

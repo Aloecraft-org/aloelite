@@ -277,7 +277,7 @@ tag:
 |---|---|---|
 | `CHANGELOG.yaml` entry | required; `release-check` refuses a tag without one | none, ever; checked against the newest entry, and refused if its `X.Y.Z` differs |
 | release body | rendered from the entry | a generated note that it is not a release |
-| platforms | all six | `linux_x86_64_gnu` alone, no cross-compilation |
+| platforms | all six | `linux_x86_64_gnu` and `linux_arm64_gnu` (cross-compiled) |
 | wasm | both leaves | skipped |
 | image | amd64 + arm64 | amd64 |
 | `CI/CD` | runs on the tag, and `release.yml` waits for it | does not run, and is not waited for |
