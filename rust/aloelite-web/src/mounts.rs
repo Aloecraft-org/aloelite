@@ -15,6 +15,7 @@
 //!   Supervisor::unmount(mp)       end one mount, remove its directory
 //!   Supervisor::mount_drive / unmount_drive   a drive's directory
 //!   Supervisor::is_active(mp)     whether the kernel serves it
+//!   Supervisor::child_pids()      the processes that hold this server's mounts
 //!   Supervisor::shutdown()        end every mount
 //!
 //! Configurable values:
@@ -251,6 +252,12 @@ impl Supervisor {
             Some(child) => matches!(child.try_wait(), Ok(None)),
             None => true,
         }
+    }
+
+    /// The process of each mount this server holds, so that a probe can
+    /// tell its sessions from a stranger's.
+    pub fn child_pids(&self) -> std::collections::HashSet<u32> {
+        self.lock().values().map(Child::id).collect()
     }
 
     /// Every mount this process holds, ended; the mountpoints it ended.

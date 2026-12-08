@@ -141,6 +141,38 @@ manager's server rewritten in Rust as `aloelite-web`, beside
   size limit used to leave an empty file behind that could not be
   removed; it now goes, as it always did with the Python engine.
 
+### Probes for a monitoring service
+
+On `dev` and not in a release yet: a monitoring service can ask
+whether Aloelite is up, whether it is ready, and what state its
+drives, volumes, mounts, frontends and replication are in. Both
+drive managers and both commands carry all of it.
+
+- **`GET /health/live` and `GET /health/ready`** on the drive
+  manager, open to anyone. Ready is 503 only when the drive manager
+  cannot work at all (`down`); it stays 200 and says `degraded` when
+  something a person set up is not working.
+- **`GET /health/detail`** lists every drive, volume, FUSE mount and
+  frontend, the disk and the TLS certificate, with a reason for each
+  thing wrong: a drive's file missing or unreadable, a mount whose
+  process died, a session held by a process that is gone, a disk
+  nearly full, a certificate about to expire. It shows sessions that
+  another program holds on a volume, such as an `aloelite-fuse` run
+  beside the drive manager. With sign-in on it is for an admin, or
+  for a monitor that sends the new `health.token` setting.
+- **`GET /health/metrics`** gives the same as Prometheus text, with
+  request counts per frontend, once `metrics.enabled` is set.
+- **Replication is watched, not done.** `replication.watch` names
+  buckets a replica writes to through S3 and how long each may be
+  quiet before the drive manager reports degraded.
+  `replication.litestream_metrics` reads a litestream on the same
+  host and reports its sync errors for each drive file.
+- **`aloelite status`** gives the same states for one volume store
+  on a host with no drive manager: exit 0 ok, 3 degraded, 1 down,
+  with `--json`, or `--prom` for node_exporter's textfile collector.
+  It works on a file and on a database server's URL.
+- **`GET /health/status` carries `overall`**, the same state.
+
 ## [0.5.1] - unreleased (prerelease)
 
 `v0.5.1` &middot; schema era `5`

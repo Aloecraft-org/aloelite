@@ -232,6 +232,23 @@ pub const VERBS: &[Verb] = &[
         help: "list durable mounts in the file (--all: include retired)",
     },
     Verb {
+        name: "status",
+        scope: Scope::File,
+        args: &[],
+        flags: &[
+            Flag {
+                name: "json",
+                opts: &["--json"],
+            },
+            Flag {
+                name: "prom",
+                opts: &["--prom"],
+            },
+        ],
+        sub: &[],
+        help: "the store's state for a monitoring service: its volumes and the sessions on them (--json, or --prom for node_exporter's textfile collector; exit 0 ok, 3 degraded, 1 down)",
+    },
+    Verb {
         name: "prune",
         scope: Scope::File,
         args: &[],

@@ -6,10 +6,14 @@
 //!   router(app)   the whole server as one axum Router
 //!   open_path     what answers without a signed-in user (the gate)
 //!
+//! Configurable values:
+//!   OPEN_PATHS    the paths the gate lets anyone reach
+//!
 //! Fan-out: the table below. A route is one line here and one function in
 //! the module that owns its part of the API:
 //!   service   the page, its assets, health, status, policy, session, S3
 //!             status, the history, Pinned and Recent
+//!   health    the probes under /health: live, ready, detail, metrics
 //!   drives    drives and volumes: make, list, rename, delete, export,
 //!             import, attach and mount, a volume's own settings
 //!   files     the files inside an attached volume
@@ -22,7 +26,18 @@ use axum::http::request::Parts;
 use axum::routing::{any, delete, get, patch, post, put};
 
 use crate::app::{Req, Shared};
-use crate::{dav, drives, files, s3, service};
+use crate::{dav, drives, files, health, s3, service};
+
+pub const OPEN_PATHS: &[&str] = &[
+    "/",
+    "/admin",
+    "/health",
+    "/health/live",
+    "/health/ready",
+    "/health/detail",
+    "/health/metrics",
+    "/session",
+];
 
 pub fn router(app: Shared) -> Router {
     let mut routes = Router::new();
@@ -37,6 +52,10 @@ pub fn router(app: Shared) -> Router {
         .route("/static/{*path}", get(service::asset))
         .route("/health", get(service::health))
         .route("/health/status", get(service::status))
+        .route("/health/live", get(health::live))
+        .route("/health/ready", get(health::ready))
+        .route("/health/detail", get(health::detail))
+        .route("/health/metrics", get(health::metrics))
         .route("/policy", get(service::policy))
         .route(
             "/session",
@@ -112,15 +131,21 @@ pub fn router(app: Shared) -> Router {
     routes
         .layer(DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn_with_state(app.clone(), gate))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            health::count,
+        ))
         .with_state(app)
 }
 
 // depth: the gate every request passes
 
-/// What answers without a signed-in user: the page and its assets, health,
-/// and signing in and out.
+/// What answers without a signed-in user: the page and its assets, health
+/// and the probes, and signing in and out. Of the probes, detail and
+/// metrics decide for themselves who may read them: an admin, or a
+/// monitoring service with health.token (health.rs).
 pub fn open_path(path: &str) -> bool {
-    matches!(path, "/" | "/admin" | "/health" | "/session") || path.starts_with("/static/")
+    OPEN_PATHS.contains(&path) || path.starts_with("/static/")
 }
 
 /// With sign-in on: who is asking (put where `Req` finds it), a 401 for

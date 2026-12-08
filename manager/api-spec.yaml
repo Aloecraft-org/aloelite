@@ -847,7 +847,7 @@ routes:
     method: GET
     summary: the drive manager's running state, for a person to read
     responses:
-      200: "{version, checkout: {branch, commit} | null, started: seconds, mounts: {on, missing: str | null, dir: str | null}, webdav: {on}, s3: {on}, sign_in: {on}, address: {host, port, tls: 'certificate' | 'self-signed' | null, local: bool} | null, data_dir: str | null}"
+      200: "{version, overall: 'ok' | 'degraded' | 'down', checkout: {branch, commit} | null, started: seconds, mounts: {on, missing: str | null, dir: str | null}, webdav: {on}, s3: {on}, sign_in: {on}, address: {host, port, tls: 'certificate' | 'self-signed' | null, local: bool} | null, data_dir: str | null}"
     note: >
       Unlike /health it wants a session once sign-in is on. It is under
       /health so that no further name is taken from the volumes the S3
@@ -861,6 +861,111 @@ routes:
       the host (`data_dir`, `mounts.dir`, `address`) is for an admin once
       sign-in is on, and null for anyone else. `address` is also null when
       something other than the drive manager's own entrypoint serves it.
+      `overall` is the state GET /health/ready and GET /health/detail give.
+
+  - path: /health/live
+    method: GET
+    session: open
+    summary: "probe: the drive manager answers"
+    responses: {200: "{live: true}"}
+    note: >
+      No lock and no I/O behind it, so it fails only when the process is
+      wedged or gone. The probes below are written in manager/health.py
+      and held by conformance/manager/test_health.py.
+
+  - path: /health/ready
+    method: GET
+    session: open
+    summary: "probe: the drive manager can do its job"
+    responses:
+      200: "{ready: true, overall: 'ok' | 'degraded', checks: [{name: 'page' | 'store' | 'state' | 'preflight', ok: bool}]}"
+      503: "{ready: false, overall: 'down', checks: [...]}"
+    note: >
+      Names only, never a path, since anyone may ask. `down` is this
+      process unable to work at all: the page missing from the build, the
+      volume registry or the drive manager's own database unreadable, or a
+      fatal start-up check. `degraded` is something a person set up that is
+      not working (GET /health/detail lists what): the drive manager still
+      serves, so this stays 200. What a person chose, such as a detached
+      volume or mounts off, is neither.
+
+  - path: /health/detail
+    method: GET
+    session: admin
+    summary: "probe: the state of drives, volumes, mounts, frontends, disk and replication"
+    responses:
+      200: >
+        {overall: 'ok' | 'degraded' | 'down',
+        reasons: [{kind, detail, drive?, volume?, bucket?}],
+        checked_at: seconds,
+        service: {version, started, pid, rss_bytes: int | null},
+        serving: {address: {host, port, tls, local} | null, tls: {on, not_after: seconds | null},
+        webdav: {on, volumes: int}, s3: {on, buckets: int}, sign_in: {on},
+        mounts: {on, missing: str | null, dir: str | null}},
+        disk: {path, total_bytes, free_bytes, free_ratio} | null,
+        drives: [{id, name, state: 'ok' | 'missing' | 'unreadable', file_bytes: int | null, wal_bytes, volumes: int, mount: {name, mountpoint, host_path} | null}],
+        volumes: [{id, name, drive, encrypted, attached, frontend: 'direct' | 'fuse' | null, auto_mount, webdav: bool, s3: bool,
+        mount: {mountpoint, host_path, state: 'ok' | 'dead'} | null,
+        sessions: [{source: 'manager' | 'mount' | 'external', host: str | null, pid: int | null, lease_left_s: int | null, state: 'ok' | 'dead'}]}],
+        replication: [{kind: 's3_target', bucket, last_write: seconds | null, age_s, max_age_s: int | null, state: 'ok' | 'waiting' | 'stale'}
+        | {kind: 'litestream', drive, db, db_bytes, wal_bytes, syncs, sync_errors, state: 'ok' | 'errors'}
+        | {kind: 'litestream', url, state: 'unreachable'}]}
+      401: sign-in is on and the request carries neither a session nor the token
+      403: signed in, and not an admin
+    note: >
+      With sign-in on it is for an admin, and for one caller more than
+      `session: admin` says: a monitoring service, which holds no session,
+      that sends the setting `health.token` as `Authorization: Bearer
+      <token>`.
+      The picture is taken at most once every `health.cache_seconds` (10),
+      so a probe in a loop does not open every drive each time. `reasons`
+      holds one entry per thing wrong. Its kinds: page.missing,
+      store.unreadable, state.unreadable and preflight.fatal mean down;
+      drive.missing, drive.unreadable, mount.dead, session.dead, disk.low
+      (`health.disk_free_min`, percent), tls.expiring (`health.tls_days`),
+      replication.stale, replication.unreachable and replication.errors
+      mean degraded. A volume's `mount` is the FUSE mount this drive
+      manager started for it; `sessions` are the rows of its drive's own
+      mount table, whoever holds them: `manager` this process (an attached
+      client, WebDAV, S3), `mount` a FUSE mount it started, `external`
+      anything else, such as an aloelite-fuse run beside it. A session is
+      `dead` when its holder is provably gone or its lease has run out. A
+      drive no process has open is not opened to ask. `replication` lists
+      each bucket named in `replication.watch` (`backups=1h, logs=15m`:
+      stale once it goes that long without a write through S3, counted
+      from the start until the first write) and any other bucket written
+      to since the start, then, with `replication.litestream_metrics` set,
+      what that litestream reports of each drive file it replicates:
+      `errors` when its sync error count rose since the last look.
+
+  - path: /health/metrics
+    method: GET
+    session: admin
+    summary: "probe: GET /health/detail as Prometheus text"
+    responses:
+      200: "text/plain; version=0.0.4"
+      401: as GET /health/detail
+      403: as GET /health/detail
+      404: "`metrics.enabled` is not set (said only to who may read it)"
+    note: >
+      Off unless the host sets `metrics.enabled`. Read from the same
+      picture as GET /health/detail, with the same rule for who may read
+      it. Under /health for the reason GET /health/status is. Gauges:
+      aloelite_up, aloelite_ready, aloelite_degraded,
+      aloelite_build_info{version}, aloelite_start_time_seconds,
+      aloelite_process_resident_bytes, aloelite_drives{state},
+      aloelite_drive_file_bytes{drive,name},
+      aloelite_drive_wal_bytes{drive,name}, aloelite_volumes{state}
+      (attached, detached, locked), aloelite_mounts{state},
+      aloelite_sessions{source,state}, aloelite_disk_free_bytes,
+      aloelite_disk_total_bytes, aloelite_tls_not_after_timestamp_seconds,
+      aloelite_replication_last_write_timestamp_seconds{bucket},
+      aloelite_replication_stale{bucket}. Counters since the start:
+      aloelite_http_requests_total{frontend,class} (frontend: page, api,
+      webdav, s3; class: 1xx to 5xx), aloelite_http_request_seconds_sum
+      and _count{frontend}. With `metrics.per_volume`:
+      aloelite_volume_attached and
+      aloelite_volume_sessions{drive,volume,name}.
 
   - path: /health
     method: GET

@@ -68,6 +68,7 @@ from flask import (
 from aloelite._sqlite import sqlite3
 
 from . import errors as merr
+from . import health as health_probes
 from . import httprange
 from .config import Config, chunk_size_range, human_size
 from .config import check as check_config
@@ -388,8 +389,11 @@ def create_app(
 
     # Endpoints reachable without a session: the page (it holds the sign-in
     # form), its assets, liveness, and the session routes themselves.
+    # Of the probes, detail and metrics decide for themselves who may read
+    # them: an admin, or a monitoring service with health.token.
     open_endpoints = frozenset(
         {"static", "index", "admin", "health", "session_state", "sign_in", "sign_out"}
+        | health_probes.OPEN_ENDPOINTS
     )
     # Frontends that carry their own credentials on every request and whose
     # clients (Finder, litestream) cannot hold a session cookie.
@@ -2465,6 +2469,7 @@ def create_app(
         admin = not users.enabled or bool(g.get("user") and g.user.admin)
         return jsonify(
             version=app.config["VERSION"],
+            overall=health_probes.overall(app),
             checkout=app.config["CHECKOUT"],
             started=app.config["STARTED"],
             mounts={
@@ -2478,6 +2483,28 @@ def create_app(
             address=app.config["LISTEN"] if admin else None,
             data_dir=os.path.abspath(aloelite_root) if admin else None,
         ), 200
+
+    # -- the probes: /health/live, /ready, /detail, /metrics (manager/health.py)
+    health_probes.register(
+        app,
+        health_probes.Host(
+            store=store,
+            registry=registry,
+            supervisor=supervisor,
+            state=state,
+            users=users,
+            config=config,
+            root=aloelite_root,
+            mounts_missing=lambda: (
+                _NO_SUPERVISOR if supervisor is None else supervisor.fuse_missing()
+            ),
+            mounts_dir=host_mnt_prefix,
+            volume_webdav=_volume_webdav,
+            volume_host_path=_volume_host_path,
+            drive_mount=_drive_mount,
+            s3=lambda: s3_frontend,
+        ),
+    )
 
     @app.get("/health")
     def health():

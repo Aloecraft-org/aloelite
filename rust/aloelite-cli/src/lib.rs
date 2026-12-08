@@ -25,11 +25,13 @@
 //! | [`volume`] | volume selection: name first, id (dashed or bare hex) second, refuse to guess |
 //! | [`pin`] | the three PIN sources and the terminal prompt |
 //! | [`fail`] | one error type, and the reference's message mapping at the top level |
+//! | [`status`] | `status`: the store's state for a monitoring service, as text, JSON or Prometheus text |
 //! | [`text`] | the minute-resolution timestamp, the pluraliser, Python's dict syntax |
 
 pub mod args;
 pub mod fail;
 pub mod pin;
+pub mod status;
 pub mod store;
 pub mod text;
 pub mod transfer;

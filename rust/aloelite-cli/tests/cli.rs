@@ -416,6 +416,243 @@ fn volumes_and_mounts() {
 }
 
 // ---------------------------------------------------------------------------
+// status: the store's state for a monitoring service. The same cases, by
+// the same names, as tests/test_cli.py.
+// ---------------------------------------------------------------------------
+
+/// `--json`'s line as a tree. JSON is YAML, and the YAML reader is the one
+/// this crate's tests already have.
+fn parsed(out: &Out) -> serde_norway::Value {
+    serde_norway::from_str(&out.out).unwrap_or_else(|e| panic!("{e}: {}", out.out))
+}
+
+/// A session on `vol` of `file`, held as `holder` under a lease of `ttl_ms`.
+fn hold(file: &str, holder: Option<&str>, ttl_ms: Option<i64>) {
+    let mut db = aloelite_store::file::open(file).unwrap();
+    let vol = ops::list_volumes(&mut db).unwrap().remove(0);
+    ops::mount(
+        &mut db,
+        &vol.id,
+        &MountOptions {
+            holder,
+            ttl_ms,
+            ..MountOptions::default()
+        },
+    )
+    .unwrap();
+    db.close().unwrap();
+}
+
+/// This process as a holder, under the pid of a process that has ended.
+#[cfg(target_os = "linux")]
+fn a_dead_holder() -> String {
+    let mut child = Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    let mine = aloelite_fuse::holder::identity().unwrap();
+    mine.replace(
+        &format!("pid={} ", std::process::id()),
+        &format!("pid={pid} "),
+    )
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn status_of_a_healthy_store() {
+    let dir = scratch("status-ok");
+    let f = fsfile(&dir);
+    // held: this process is alive
+    hold(&f, aloelite_fuse::holder::identity().as_deref(), None);
+
+    let text = run(&["-f", &f, "status"]);
+    assert_eq!(text.code, 0, "{}", text.err);
+    assert_eq!(
+        text.out.lines().collect::<Vec<_>>(),
+        [format!("{f}: ok"), "  vol  sessions=1 dead=0".to_owned()]
+    );
+
+    let json = run(&["-f", &f, "status", "--json"]);
+    assert_eq!(json.code, 0);
+    let body = parsed(&json);
+    let keys: Vec<&str> = body
+        .as_mapping()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        ["overall", "reasons", "checked_at", "store", "volumes"]
+    );
+    assert_eq!(body["overall"], "ok");
+    assert!(body["reasons"].as_sequence().unwrap().is_empty());
+    assert_eq!(body["store"]["ref"], f.as_str());
+    assert_eq!(body["store"]["kind"], "file");
+    assert_eq!(
+        body["store"]["file_bytes"].as_u64().unwrap(),
+        std::fs::metadata(&f).unwrap().len()
+    );
+    assert!(body["store"]["wal_bytes"].as_u64().is_some());
+    assert!(body["store"]["roundtrip_ms"].as_f64().unwrap() > 0.0);
+    let volumes = body["volumes"].as_sequence().unwrap();
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(volumes[0]["name"], "vol");
+    assert_eq!(volumes[0]["encrypted"], false);
+    let sessions = volumes[0]["sessions"].as_sequence().unwrap();
+    assert_eq!(sessions.len(), 1);
+    let fields: Vec<&str> = sessions[0]
+        .as_mapping()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        fields,
+        ["id", "path", "host", "pid", "lease_left_s", "state"]
+    );
+    assert_eq!(sessions[0]["state"], "ok");
+    assert_eq!(
+        sessions[0]["pid"].as_u64().unwrap(),
+        u64::from(std::process::id())
+    );
+    assert_eq!(sessions[0]["path"], "/");
+    assert!(sessions[0]["lease_left_s"].is_null());
+
+    let prom = run(&["-f", &f, "status", "--prom"]);
+    assert_eq!(prom.code, 0);
+    let lines: Vec<&str> = prom.out.lines().collect();
+    let store = format!("store=\"{f}\"");
+    for want in [
+        format!("aloelite_store_up{{{store}}} 1"),
+        format!("aloelite_store_degraded{{{store}}} 0"),
+        format!("aloelite_store_volumes{{{store}}} 1"),
+        format!("aloelite_store_sessions{{{store},volume=\"vol\",state=\"ok\"}} 1"),
+        format!("aloelite_store_sessions{{{store},volume=\"vol\",state=\"dead\"}} 0"),
+    ] {
+        assert!(lines.contains(&want.as_str()), "{want}\n{}", prom.out);
+    }
+    assert_eq!(
+        prom.out
+            .matches("# TYPE aloelite_store_sessions gauge")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn status_of_a_missing_store_is_down() {
+    let dir = scratch("status-missing");
+    let gone = dir.join("none.fs").to_string_lossy().into_owned();
+
+    let text = run(&["-f", &gone, "status"]);
+    assert_eq!(text.code, 1);
+    assert_eq!(
+        text.out.lines().collect::<Vec<_>>(),
+        [format!("{gone}: down"), "  no such file".to_owned()]
+    );
+
+    let json = run(&["-f", &gone, "status", "--json"]);
+    assert_eq!(json.code, 1);
+    let body = parsed(&json);
+    assert_eq!(body["overall"], "down");
+    let reasons = body["reasons"].as_sequence().unwrap();
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons[0]["kind"], "store.missing");
+    assert_eq!(reasons[0]["detail"], "no such file");
+    assert!(body["store"]["file_bytes"].is_null());
+    assert!(body["store"]["roundtrip_ms"].is_null());
+    assert!(body["volumes"].as_sequence().unwrap().is_empty());
+
+    let prom = run(&["-f", &gone, "status", "--prom"]);
+    assert_eq!(prom.code, 1);
+    let samples: Vec<&str> = prom.out.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(
+        samples,
+        [format!("aloelite_store_up{{store=\"{gone}\"}} 0")]
+    );
+    assert!(!Path::new(&gone).exists(), "asking does not make it");
+}
+
+#[test]
+fn status_of_a_file_that_is_no_store_is_down() {
+    let dir = scratch("status-junk");
+    let path = dir.join("notes.txt");
+    std::fs::write(
+        &path,
+        b"not a database, whatever is asked of it\n".repeat(40),
+    )
+    .unwrap();
+    let json = run(&["-f", &path.to_string_lossy(), "status", "--json"]);
+    assert_eq!(json.code, 1);
+    let body = parsed(&json);
+    assert_eq!(body["overall"], "down");
+    let reasons = body["reasons"].as_sequence().unwrap();
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons[0]["kind"], "store.unreachable");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn status_sees_a_dead_session() {
+    let dir = scratch("status-dead");
+    let f = fsfile(&dir);
+    hold(&f, Some(&a_dead_holder()), None);
+
+    let json = run(&["-f", &f, "status", "--json"]);
+    assert_eq!(json.code, 3);
+    let body = parsed(&json);
+    assert_eq!(body["overall"], "degraded");
+    let vol = &body["volumes"].as_sequence().unwrap()[0];
+    let sessions = vol["sessions"].as_sequence().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["state"], "dead");
+    let reasons = body["reasons"].as_sequence().unwrap();
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons[0]["kind"], "session.dead");
+    assert_eq!(reasons[0]["volume"], vol["id"]);
+
+    let text = run(&["-f", &f, "status"]);
+    assert_eq!(text.code, 3);
+    assert_eq!(
+        text.out.lines().collect::<Vec<_>>(),
+        [
+            format!("{f}: degraded"),
+            "  vol  sessions=1 dead=1".to_owned()
+        ]
+    );
+    let prom = run(&["-f", &f, "status", "--prom"]);
+    assert_eq!(prom.code, 3);
+    let want = format!("aloelite_store_degraded{{store=\"{f}\"}} 1");
+    assert!(prom.out.lines().any(|l| l == want), "{}", prom.out);
+}
+
+#[test]
+fn status_sees_a_lease_that_ran_out() {
+    let dir = scratch("status-lease");
+    let f = fsfile(&dir);
+    hold(&f, None, Some(1)); // nobody renews it
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let json = run(&["-f", &f, "status", "--json"]);
+    assert_eq!(json.code, 3);
+    let body = parsed(&json);
+    let session = &body["volumes"].as_sequence().unwrap()[0]["sessions"]
+        .as_sequence()
+        .unwrap()[0];
+    assert_eq!(session["state"], "dead");
+    assert!(session["lease_left_s"].as_i64().unwrap() < 0);
+}
+
+#[test]
+fn status_takes_one_format() {
+    let dir = scratch("status-both");
+    let f = fsfile(&dir);
+    let both = run(&["-f", &f, "status", "--json", "--prom"]);
+    assert_eq!(both.code, 1);
+    assert!(both.err.contains("mutually exclusive"), "{}", both.err);
+}
+
+// ---------------------------------------------------------------------------
 // beyond the reference's file: the no-verb mode, stdin shortcuts, usage
 // ---------------------------------------------------------------------------
 
