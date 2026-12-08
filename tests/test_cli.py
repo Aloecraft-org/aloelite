@@ -443,6 +443,7 @@ def test_status_of_a_missing_store_is_down(tmp_path, capsys):
     assert not os.path.exists(gone)  # asking does not make it
 
 
+@pytest.mark.sqlite_only  # a server backend never opens the file
 def test_status_of_a_file_that_is_no_store_is_down(tmp_path, capsys):
     import json
 
