@@ -2874,3 +2874,40 @@ rust/Cargo.toml and the workspace crates in Cargo.lock; a 0.5.1 entry,
 
 Learned: the SQL backends merged into dev (#57, #59, #76, #78, #80) have no
 changelog bullets, in `planned` or anywhere. To add before 0.5.1 ships.
+
+## 2026-12-09 key record: characterization tests for issue #91
+
+Plan: the owner suspects a changed PIN or key record destroyed two
+encrypted volumes (issue #91) and wants tests that characterize it before
+any fix (thread "Characterize PIN corruption data loss"). Investigation
+only: read every writer of the key record in both engines, probe both with
+empty PINs and a damaged record, write what fails as tests, change no
+product code.
+
+Found, both engines:
+- Only `create_volume` and `change_pin` write `wrapped_key`/`wrap_nonce`;
+  the per-write `flush_watermarks` rewrites the same row but not those
+  columns. No engine path that changes the record on its own was found,
+  and a soak (two writers, prunes, kills) left it byte-identical. The
+  incident is not reproduced.
+- An empty PIN is accepted at create and at change, and an empty or
+  newline-only `--pin-file` (or a pipe already read once, as with
+  `/dev/fd/N`) reads as one: `volume create` then answers `(encrypted)`,
+  exit 0.
+- A flipped bit, a NULL or a short `wrapped_key`/`wrap_nonce` all answer
+  `BadKey` ("wrong PIN"); `health_check` reports nothing.
+- `UPDATE volume SET enc_mode = 'none'` makes the volume mount with no PIN:
+  reads return the stored ciphertext as content, writes land in the clear,
+  deep `verify` and `health_check` report nothing.
+- No schema guard on any of the five columns.
+- Ruled out: the SQLite WAL-reset bug (fixed in 3.51.3; 0.5.0 bundles
+  3.53.2 through libsqlite3-sys 0.38.2), a cross-volume prune (scoped by
+  volume), an unlink of a live `-wal` by the engine or a daemon.
+
+Done: `tests/test_key_record.py` (1 passes, 19 strict xfail) and
+`rust/aloelite-cli/tests/key_record.rs` (1 passes, 9 ignored, all 9 fail
+under `-- --ignored`), same cases and names. `ruff`, `cargo fmt`,
+`cargo clippy -p aloelite-cli --all-targets -D warnings`.
+
+Not done: the soak through two real `aloelite-fuse` daemons (this session
+has no `fusermount3`); the consumed-pipe case as a test; any fix.
