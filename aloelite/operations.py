@@ -22,11 +22,13 @@ platform won't unpack on another.
 from __future__ import annotations
 
 import json
+import os
+import socket
 import time
 from collections.abc import Mapping
 from typing import Any
 
-from . import crypto
+from . import crypto, keyrecord
 from . import pack as packfmt
 from .db import Db, split_chunks
 from .descriptor import Descriptor
@@ -52,6 +54,7 @@ from .models import (
     Anomaly,
     ContentPruneReport,
     DirEntry,
+    KeyEvent,
     LockInfo,
     MountInfo,
     NodeInfo,
@@ -73,6 +76,118 @@ from .types import (
 
 def _now_ns() -> int:
     return time.time_ns()
+
+
+# ---------------------------------------------------------------------------
+# depth: the key record (schema.sql, volume_key and key_event)
+# ---------------------------------------------------------------------------
+def _actor() -> str:
+    """Who is writing a key record, for key_event: engine, host, process."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        release = version("aloelite")
+    except PackageNotFoundError:
+        release = "unknown"
+    host = socket.gethostname().replace(" ", "_") or "-"
+    return f"python/{release} host={host} pid={os.getpid()}"
+
+
+def _blob(value: Any) -> bytes | None:
+    return None if value is None else bytes(value)
+
+
+def _volume_crypto(db: Db, volume: VolumeId) -> Mapping[str, Any]:
+    crow = db.one("resolution.get_volume_crypto", {"volume": volume})
+    if crow is None or crow["root_node_id"] is None:
+        raise NotFound("volume or its root not found", volume=volume)
+    return crow
+
+
+def _key_records(
+    crow: Mapping[str, Any],
+) -> tuple[keyrecord.KeyRecord, keyrecord.KeyRecord | None, bytes | None]:
+    """(the volume row's record, its volume_key copy, the copy's checksum)."""
+    primary = keyrecord.KeyRecord(
+        volume_id=str(crow["volume_id"]),
+        root_node_id=str(crow["root_node_id"]),
+        enc_mode=crow["enc_mode"],
+        wrapped_key=_blob(crow["wrapped_key"]),
+        wrap_nonce=_blob(crow["wrap_nonce"]),
+    )
+    digest = _blob(crow["copy_digest"])
+    if digest is None:
+        return primary, None, None
+    copy = keyrecord.KeyRecord(
+        volume_id=str(crow["volume_id"]),
+        root_node_id=str(crow["copy_root_node_id"]),
+        enc_mode=crow["copy_enc_mode"],
+        wrapped_key=_blob(crow["copy_wrapped_key"]),
+        wrap_nonce=_blob(crow["copy_wrap_nonce"]),
+    )
+    return primary, copy, digest
+
+
+def _trusted_key_record(
+    crow: Mapping[str, Any], volume: VolumeId
+) -> tuple[keyrecord.KeyRecord | None, bool]:
+    """The volume's key record, once the file agrees with itself about it:
+    (record, has_copy), with record None for a plain volume. Corrupt when it
+    does not, which is a different thing from a wrong PIN (bad_key) and must
+    never be reported as one."""
+    primary, copy, digest = _key_records(crow)
+    reason = keyrecord.damage(primary, copy, digest)
+    if reason is not None:
+        raise Corrupt(f"key record damaged: {reason}", volume=volume)
+    if primary.enc_mode == "none":
+        return None, False
+    return primary, copy is not None
+
+
+def _unwrap(record: keyrecord.KeyRecord, pin: bytes) -> bytes | None:
+    """K_v if `pin` opens `record`, else None."""
+    h_v = crypto.volume_hash(record.volume_id, record.root_node_id)
+    k_u = crypto.derive_unlock_key(pin, h_v)
+    try:
+        return crypto.unwrap_volume_key(k_u, record.wrapped_key, record.wrap_nonce)
+    except Exception:
+        return None
+
+
+def _write_key_copy(db: Db, record: keyrecord.KeyRecord, op: str) -> None:
+    """Write the record's copy and its key_event row. The caller writes the
+    volume row AFTER this: volume_guard_key refuses any other order."""
+    digest = record.digest
+    db.rowcount("mutation.delete_volume_key", {"volume": record.volume_id})
+    db.run(
+        "mutation.insert_volume_key",
+        {
+            "volume": record.volume_id,
+            "root": record.root_node_id,
+            "enc_mode": record.enc_mode,
+            "wrapped_key": record.wrapped_key,
+            "wrap_nonce": record.wrap_nonce,
+            "digest": digest,
+        },
+    )
+    db.run(
+        "mutation.insert_key_event",
+        {
+            "id": db.gen_id(),
+            "volume": record.volume_id,
+            "created_at": _now_ns(),
+            "op": op,
+            "actor": _actor(),
+            "digest": digest,
+        },
+    )
+
+
+def _require_pin(pin: bytes, what: str) -> None:
+    """An empty PIN is what a spent pipe or an empty --pin-file reads as, and
+    a volume sealed under it looks encrypted while anyone can open it."""
+    if len(pin) == 0:
+        raise ValueError(f"{what} is empty")
 
 
 # ---------------------------------------------------------------------------
@@ -224,6 +339,8 @@ def create_volume(
     exactly as before.
     """
     mode = enc_mode if pin is not None else "none"
+    if pin is not None:
+        _require_pin(pin, "the PIN")
     with db.txn():
         vid = db.gen_id()
         db.run(
@@ -255,6 +372,11 @@ def create_volume(
             k_u = crypto.derive_unlock_key(pin, h_v)
             k_v = crypto.new_volume_key()
             wrapped, wrap_nonce = crypto.wrap_volume_key(k_u, k_v)
+            _write_key_copy(
+                db,
+                keyrecord.KeyRecord(str(vid), str(root), mode, wrapped, wrap_nonce),
+                "create",
+            )
             db.rowcount(
                 "mutation.update_volume_crypto",
                 {
@@ -271,36 +393,126 @@ def change_pin(db: Db, volume: VolumeId, old_pin: bytes, new_pin: bytes) -> None
     """Rotate an encrypted volume's PIN.
 
     Unwraps K_v with the old PIN's K_u, re-wraps it under the new PIN's K_u
-    (fresh wrap nonce), and updates the volume row. The volume key — and
-    therefore every chunk, address, and dedup relationship — is unchanged.
-    Raises EncryptionRequired for an unencrypted volume, BadKey for a wrong
-    old PIN. Live mounts are unaffected (they hold K_v, not K_u).
+    (fresh wrap nonce), and updates the volume row and its copy. The volume
+    key, and therefore every chunk, address, and dedup relationship, is
+    unchanged. Raises EncryptionRequired for an unencrypted volume, BadKey
+    for a wrong old PIN, Corrupt for a damaged key record, ValueError for an
+    empty new PIN. Live mounts are unaffected (they hold K_v, not K_u).
     """
+    _require_pin(new_pin, "the new PIN")
     with db.txn():
-        crow = db.one("resolution.get_volume_crypto", {"volume": volume})
-        if crow is None or crow["root_node_id"] is None:
-            raise NotFound("volume or its root not found", volume=volume)
-        if crow["enc_mode"] == "none":
+        record, _ = _trusted_key_record(_volume_crypto(db, volume), volume)
+        if record is None:
             raise EncryptionRequired("volume is not encrypted; no PIN to change")
-        h_v = crypto.volume_hash(str(volume), str(crow["root_node_id"]))
-        k_u_old = crypto.derive_unlock_key(old_pin, h_v)
-        try:
-            k_v = crypto.unwrap_volume_key(
-                k_u_old, crow["wrapped_key"], crow["wrap_nonce"]
-            )
-        except Exception:
+        k_v = _unwrap(record, old_pin)
+        if k_v is None:
             raise BadKey("old pin did not unlock the volume", volume=volume)
+        h_v = crypto.volume_hash(record.volume_id, record.root_node_id)
         k_u_new = crypto.derive_unlock_key(new_pin, h_v)
         wrapped, wrap_nonce = crypto.wrap_volume_key(k_u_new, k_v)
+        _write_key_copy(
+            db,
+            record._replace(wrapped_key=wrapped, wrap_nonce=wrap_nonce),
+            "change_pin",
+        )
         db.rowcount(
             "mutation.update_volume_crypto",
             {
                 "volume": volume,
-                "enc_mode": crow["enc_mode"],
+                "enc_mode": record.enc_mode,
                 "wrapped_key": wrapped,
                 "wrap_nonce": wrap_nonce,
             },
         )
+
+
+def export_key_record(db: Db, volume: VolumeId) -> bytes:
+    """An encrypted volume's key record as a small document to keep away
+    from the file (keyrecord.encode). It is useless without the PIN, and
+    with the PIN it puts a lost or damaged key record back
+    (restore_key_record). EncryptionRequired for a plain volume, Corrupt
+    when the record in the file is already damaged: a backup of that would
+    restore nothing."""
+    with db.txn():
+        record, _ = _trusted_key_record(_volume_crypto(db, volume), volume)
+    if record is None:
+        raise EncryptionRequired("volume is not encrypted; it has no key record")
+    return keyrecord.encode(record)
+
+
+def restore_key_record(
+    db: Db, volume: VolumeId, pin: bytes, record: bytes | None = None
+) -> None:
+    """Put a volume's key record back, on the volume row and its copy.
+
+    With `record` (an export_key_record document) that record is the
+    candidate; without, the candidates are the two the file holds, the
+    copy's and the volume row's, whichever matches the stored checksum
+    first. The PIN is the judge: the first candidate it opens is written to
+    both places, and nothing is written when it opens none (BadKey). So a
+    wrong file, a wrong PIN or an export of another volume can never replace
+    a record that works.
+
+    Restoring an export made before a change_pin brings that older PIN
+    back; the volume key is the same either way. ValueError for a document
+    that is not a whole export of this volume, Corrupt when the file holds
+    nothing to restore from or the record names a root that is not there.
+    """
+    with db.txn():
+        crow = _volume_crypto(db, volume)
+        if record is not None:
+            given = keyrecord.decode(record)
+            if given.volume_id != str(crow["volume_id"]):
+                raise ValueError(
+                    f"this key export is of volume {given.volume_id}, not {volume}"
+                )
+            candidates = [given]
+        else:
+            # The PIN does not vouch for enc_mode (it is not part of the
+            # seal), so the checksum goes first: a candidate it matches is
+            # tried before one it does not, and the copy before the row.
+            primary, copy, digest = _key_records(crow)
+            candidates = sorted(
+                (c for c in (copy, primary) if c and c.well_formed),
+                key=lambda c: c.digest != digest,
+            )
+            if not candidates:
+                raise Corrupt(
+                    "the file holds no whole key record to restore from; "
+                    "pass a key export",
+                    volume=volume,
+                )
+        chosen = next((c for c in candidates if _unwrap(c, pin) is not None), None)
+        if chosen is None:
+            raise BadKey("pin did not unlock the key record", volume=volume)
+        try:
+            _write_key_copy(db, chosen, "restore")
+            db.rowcount(
+                "mutation.restore_volume_crypto",
+                {
+                    "volume": volume,
+                    "root": chosen.root_node_id,
+                    "enc_mode": chosen.enc_mode,
+                    "wrapped_key": chosen.wrapped_key,
+                    "wrap_nonce": chosen.wrap_nonce,
+                },
+            )
+        except db.backend.IntegrityError as exc:
+            raise Corrupt(
+                "the key record names a root this file does not hold",
+                volume=volume,
+            ) from exc
+
+
+def list_key_events(db: Db, volume: VolumeId) -> list[KeyEvent]:
+    """Every write of the volume's key record, oldest first: its creation,
+    each change_pin, its adoption (the first mount of a volume encrypted
+    before the file kept copies) and each restore. Empty for a plain volume
+    and for one that does not exist."""
+    return [
+        KeyEvent.from_row(r)
+        for r in db.all("resolution.list_key_events", {"volume": volume})
+    ]
 
 
 def list_volumes(db: Db) -> list[VolumeInfo]:
@@ -378,6 +590,8 @@ def delete_volume(db: Db, volume: VolumeId, *, force: bool = False) -> None:
             db.rowcount("mutation.unlink_root", {"volume": volume})
             db.rowcount("mutation.delete_volume_nodes", {"volume": volume})
             db.rowcount("mutation.delete_volume", {"volume": volume})
+            db.rowcount("mutation.delete_volume_key", {"volume": volume})
+            db.rowcount("mutation.delete_key_events", {"volume": volume})
             db.rowcount("maintenance.prune_content_chunks")
     except db.backend.IntegrityError as exc:
         raise Corrupt(
@@ -413,12 +627,14 @@ def mount(
     secret (so subsequent re-attach within the process needs only T + N_m, not
     the PIN). The token is exposed via db.active_session['token'] (the wrapper
     surfaces it as Mount.token). A wrong PIN raises BadKey; a PIN on an
-    unencrypted volume (or none on an encrypted one) raises EncryptionRequired.
+    unencrypted volume (or none on an encrypted one) raises EncryptionRequired;
+    a key record the file itself contradicts raises Corrupt (keyrecord.damage).
     """
     with db.txn():
-        crow = db.one("resolution.get_volume_crypto", {"volume": volume})
-        if crow is None or crow["root_node_id"] is None:
-            raise NotFound("volume or its root not found", volume=volume)
+        crow = _volume_crypto(db, volume)
+        # before anything is resolved through it: a damaged record is not a
+        # wrong PIN, and a volume marked plain by damage must not be served
+        record, has_copy = _trusted_key_record(crow, volume)
         root = NodeId(crow["root_node_id"])
         anchor = resolve(db, root, at).node  # mount point within the volume
         # D-4 admission policy: at most one rw mount per subtree by default.
@@ -456,7 +672,7 @@ def mount(
         )
 
         enc_mode = crow["enc_mode"]
-        if enc_mode == "none":
+        if record is None:
             if pin is not None:
                 raise EncryptionRequired("volume is not encrypted but a pin was given")
             db.cipher = crypto.IdentityCipher()
@@ -464,14 +680,13 @@ def mount(
         else:
             if pin is None:
                 raise EncryptionRequired("volume is encrypted; a pin is required")
-            h_v = crypto.volume_hash(str(volume), str(root))
-            k_u = crypto.derive_unlock_key(pin, h_v)
-            try:
-                k_v = crypto.unwrap_volume_key(
-                    k_u, crow["wrapped_key"], crow["wrap_nonce"]
-                )
-            except Exception:
+            k_v = _unwrap(record, pin)
+            if k_v is None:
                 raise BadKey("pin did not unlock the volume", volume=volume)
+            if not has_copy:
+                # encrypted before the file kept copies: the PIN has just
+                # shown this record is the good one
+                _write_key_copy(db, record, "adopt")
             db.cipher = crypto.ChunkCipher(
                 k_v, str(volume), convergent=(enc_mode == "convergent")
             )
@@ -1822,6 +2037,9 @@ import builtins  # noqa: E402  (used only in return annotations above)
 __all__ = [
     "create_volume",
     "change_pin",
+    "export_key_record",
+    "restore_key_record",
+    "list_key_events",
     "list_volumes",
     "set_default_retention",
     "set_retention_on_delete",

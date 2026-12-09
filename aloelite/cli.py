@@ -39,7 +39,7 @@ import sys
 from . import errors
 from .aloelite import Aloelite, Mount
 from .backends import is_file, printable
-from .pin import PinError, add_pin_arguments, read_pin
+from .pin import EMPTY_PIN, PinError, add_pin_arguments, read_pin
 from .sizes import parse_keep, parse_size
 from .types import VolumeId
 
@@ -124,7 +124,15 @@ def _mount(fs: Aloelite, args) -> Mount:
                 )
             )
         pin = getpass.getpass("PIN: ").encode()
-    return fs.mount(vol, pin=pin)
+    try:
+        return fs.mount(vol, pin=pin)
+    except errors.BadKey:
+        raise SystemExit(_fail(_wrong_pin(pin)))
+
+
+def _wrong_pin(pin: bytes | None) -> str:
+    """A wrong PIN that was empty was most likely never read at all."""
+    return f"wrong PIN: {EMPTY_PIN}" if pin == b"" else "wrong PIN"
 
 
 # -- recursive transfer (CLI-level: a walk over single-node operations) -------
@@ -507,30 +515,74 @@ def _cmd_status(fs: Aloelite, args) -> int:
     return 0
 
 
+def _given_pin(args) -> bytes:
+    """The PIN a file-scope verb needs: the flags, else a prompt."""
+    try:
+        pin = read_pin(args.pin, args.pin_file, args.pin_env)
+    except PinError as e:
+        raise SystemExit(_fail(str(e)))
+    if pin is None:
+        try:
+            open("/dev/tty", "r").close()
+        except OSError:
+            raise SystemExit(_fail("no PIN given and no terminal to prompt"))
+        pin = getpass.getpass("PIN: ").encode()
+    return pin
+
+
 def _cmd_pin(fs: Aloelite, args) -> int:
     if args.pin_cmd == "check":
         vol = _select_volume(fs, args.volume)
         crow = fs.db.one("resolution.get_volume_crypto", {"volume": vol})
         if crow is None or crow["enc_mode"] == "none":
             return _fail("volume is not encrypted; nothing to check")
-        try:
-            pin = read_pin(args.pin, args.pin_file, args.pin_env)
-        except PinError as e:
-            raise SystemExit(_fail(str(e)))
-        if pin is None:
-            try:
-                open("/dev/tty", "r").close()
-            except OSError:
-                return _fail("no PIN given and no terminal to prompt")
-            pin = getpass.getpass("PIN: ").encode()
+        pin = _given_pin(args)
         try:
             with fs.mount(vol, pin=pin):
                 pass  # mount+unmount: full Argon2id verification
         except errors.BadKey:
-            return _fail("wrong PIN")
+            return _fail(_wrong_pin(pin))
         print("ok")
         return 0
     return _fail("unknown pin command")
+
+
+def _cmd_key(fs: Aloelite, args) -> int:
+    """The key record of the -v volume: export it to keep away from the
+    file, import an export or repair from the file's own copy (both ask for
+    the PIN, and write nothing the PIN does not open), log its history."""
+    vol = _select_volume(fs, args.volume)
+    if args.key_cmd == "export":
+        doc = fs.export_key_record(vol)
+        if args.out in (None, "-"):
+            sys.stdout.buffer.write(doc)
+            sys.stdout.buffer.flush()
+            return 0
+        # 0600: useless without the PIN, but nobody else's business either
+        fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(doc)
+        print(f"key record of volume {vol} -> {args.out}")
+        return 0
+    if args.key_cmd in ("import", "repair"):
+        doc = None
+        if args.key_cmd == "import":
+            with open(args.src, "rb") as f:
+                doc = f.read()
+        pin = _given_pin(args)
+        try:
+            fs.restore_key_record(vol, pin, doc)
+        except errors.BadKey:
+            return _fail(f"{_wrong_pin(pin)}; nothing was changed")
+        print(f"key record of volume {vol} restored")
+        return 0
+    if args.key_cmd == "log":
+        for e in fs.list_key_events(vol):
+            print(
+                f"{_ts(e.created_at)}  {e.op:<10}  {e.checksum[:16]}  {e.actor or '-'}"
+            )
+        return 0
+    return _fail("unknown key command")
 
 
 def _cmd_volume(fs: Aloelite, args) -> int:
@@ -807,6 +859,26 @@ def _build_parser() -> argparse.ArgumentParser:
         help="delete even while the volume is mounted, ending its mounts",
     )
 
+    p = sub.add_parser(
+        "key", help="an encrypted volume's key record (export, import, repair, log)"
+    )
+    ksub = p.add_subparsers(dest="key_cmd", required=True)
+    ke = ksub.add_parser(
+        "export",
+        help="write the key record to OUT (or stdout): keep it away from "
+        "the file; it is useless without the PIN",
+    )
+    ke.add_argument("out", nargs="?")
+    ki = ksub.add_parser(
+        "import", help="put an exported key record back (asks for the PIN)"
+    )
+    ki.add_argument("src")
+    ksub.add_parser(
+        "repair",
+        help="put the key record back from the copy the file keeps (asks for the PIN)",
+    )
+    ksub.add_parser("log", help="list every write of the key record")
+
     p = sub.add_parser("volumes", help="list volumes in the file")
 
     p = sub.add_parser("mounts", help="list durable mounts in the file")
@@ -846,6 +918,7 @@ _FS_VERBS = {
     "prune": _cmd_prune,
     "volume": _cmd_volume,
     "pin": _cmd_pin,
+    "key": _cmd_key,
 }
 
 
@@ -937,6 +1010,8 @@ def main(argv: list[str] | None = None) -> int:
         return _fail("already exists (use mkdir -p to tolerate)")
     except errors.FsError as e:
         return _fail(f"{e.code}: {e}")
+    except ValueError as e:  # the engine's word for a caller's mistake
+        return _fail(str(e))
     except OSError as e:
         return _fail(f"{type(e).__name__}: {e}")
 

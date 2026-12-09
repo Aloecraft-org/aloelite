@@ -35,8 +35,9 @@ pub use locking::{lock, renew_lock, unlock};
 pub use maintenance::{health_check, prune, prune_content, verify};
 pub use read::{exists, list, path_of, read_all, stat, stat_by_id};
 pub use session::{
-    MountOptions, change_pin, create_volume, delete_volume, list_mounts, list_volumes, mount,
-    mount_info, renew_mount, set_default_retention, set_retention_on_delete, unmount,
+    MountOptions, change_pin, create_volume, delete_volume, export_key_record, list_key_events,
+    list_mounts, list_volumes, mount, mount_info, renew_mount, restore_key_record,
+    set_default_retention, set_retention_on_delete, unmount,
 };
 pub use streaming::{open_read, open_write};
 pub use structural::{

@@ -138,6 +138,31 @@ pub struct ContentPruneReport {
 // depth: row → record conventions
 // ---------------------------------------------------------------------------
 
+/// One write of a volume's key record (`key_event`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyEvent {
+    pub volume: VolumeId,
+    pub created_at: Timestamp,
+    /// `create`, `change_pin`, `adopt` or `restore`.
+    pub op: String,
+    /// The engine and process that wrote it, as that host spelled them.
+    pub actor: Option<String>,
+    /// The checksum of the record the write left, lowercase hex.
+    pub checksum: String,
+}
+
+impl KeyEvent {
+    pub(crate) fn from_row(r: &Row<'_>) -> Result<Self> {
+        Ok(KeyEvent {
+            volume: r.get("volume_id")?,
+            created_at: r.get("created_at")?,
+            op: r.get("op")?,
+            actor: r.get("actor")?,
+            checksum: hex::encode(r.get::<_, Vec<u8>>("digest")?),
+        })
+    }
+}
+
 impl VolumeInfo {
     pub(crate) fn from_row(r: &Row<'_>) -> Result<Self> {
         Ok(VolumeInfo {

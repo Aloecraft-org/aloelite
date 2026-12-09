@@ -16,6 +16,11 @@
 // it parses args, resolves the PIN and volume, and calls daemon::serve;
 // elsewhere it reports that FUSE is Linux-only.
 
+/// What an empty PIN usually is, said when one turns out to be the wrong
+/// PIN: the sentence `aloelite` gives (its `pin::EMPTY_PIN`).
+pub const EMPTY_PIN: &str = "the PIN is empty (an empty --pin-file, a pipe that was already \
+     read, or an empty variable reads as one)";
+
 /// Help text, also printed on a parse error.
 pub const USAGE: &str = "\
 aloelite-fuse — mount an Aloelite volume as a FUSE filesystem (Linux)
@@ -114,6 +119,15 @@ pub fn main() -> i32 {
         Ok(()) => 0,
         Err(daemon::DaemonError::Engine(aloelite_core::FsError::BadKey)) => {
             eprintln!("aloelite-fuse: wrong PIN for volume {:?}", parsed.volume);
+            if pin.as_deref() == Some(&[][..]) {
+                eprintln!("  {EMPTY_PIN}");
+            }
+            1
+        }
+        // the engine's word for a caller's mistake (an empty PIN for a
+        // volume this call creates): the sentence alone
+        Err(daemon::DaemonError::Engine(aloelite_core::FsError::Usage(what))) => {
+            eprintln!("aloelite-fuse: {what}");
             1
         }
         Err(e) => {

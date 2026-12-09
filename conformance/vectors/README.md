@@ -43,6 +43,7 @@ The walk order that feeds the codec is pinned by the scenarios;
 | `encrypt_chunk_convergent` | `N_c`, ciphertext, tag, and resulting pool address |
 | `unwrap_volume_key` | opening `S_vk` — the direction that is deterministic |
 | `session_kek` | `HKDF(T, salt=N_m, info="aloelite-session")` |
+| `key_record` | the key record's checksum and its export document (`aloelite/keyrecord.py`), byte for byte |
 
 All byte fields are lowercase hex. Ids are literal strings.
 

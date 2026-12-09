@@ -24,6 +24,7 @@ pub mod db;
 pub mod descriptor;
 pub mod errors;
 pub mod ids;
+pub mod keyrecord;
 pub mod ops;
 pub mod pack;
 pub mod platform;

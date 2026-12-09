@@ -93,6 +93,8 @@ TABLES = (
     "mount",
     "`lock`",
     "xattr",
+    "volume_key",
+    "key_event",
 )
 
 # Table-shape upgrades, as in the SQLite backend: each entry takes a store

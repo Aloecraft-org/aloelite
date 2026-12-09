@@ -656,12 +656,26 @@ resolution:
 
   get_volume_crypto:
     sql: |
-      SELECT volume_id, root_node_id, enc_mode, wrapped_key, wrap_nonce
-      FROM volume WHERE volume_id = :volume
+      SELECT v.volume_id, v.root_node_id, v.enc_mode, v.wrapped_key, v.wrap_nonce,
+             k.root_node_id AS copy_root_node_id, k.enc_mode AS copy_enc_mode,
+             k.wrapped_key AS copy_wrapped_key, k.wrap_nonce AS copy_wrap_nonce,
+             k.digest AS copy_digest
+      FROM volume v LEFT JOIN volume_key k ON k.volume_id = v.volume_id
+      WHERE v.volume_id = :volume
     params: { volume: "VolumeId" }
-    returns: "{ volume_id, root_node_id, enc_mode, wrapped_key, wrap_nonce } or empty"
-    consumed_by: [mount]
-    notes: "Crypto-bearing columns for the mount key ladder. H_v is derived from volume_id||root_node_id, never stored."
+    returns: "{ volume_id, root_node_id, enc_mode, wrapped_key, wrap_nonce, copy_root_node_id, copy_enc_mode, copy_wrapped_key, copy_wrap_nonce, copy_digest } or empty"
+    consumed_by: [mount, change_pin, export_key_record, restore_key_record]
+    notes: "The key record and its volume_key copy in one read. H_v is derived from volume_id||root_node_id, never stored. The copy_ columns are all NULL when the volume has no copy: a plain volume, or one encrypted before era 6 and not mounted since. The host decides whether the record can be trusted (see schema.sql, volume_key)."
+
+  list_key_events:
+    sql: |
+      SELECT event_id, volume_id, created_at, op, actor, digest
+      FROM key_event WHERE volume_id = :volume
+      ORDER BY created_at, event_id
+    params: { volume: "VolumeId" }
+    returns: "[KeyEvent], oldest first"
+    consumed_by: [list_key_events]
+    notes: "Every write of the volume's key record. event_id is a stateless uuid7, so it only breaks ties within one nanosecond."
 
   list_volumes:
     sql: |
@@ -1285,7 +1299,51 @@ mutation:
     params: { volume: "VolumeId", enc_mode: "'convergent'|'random'", wrapped_key: "S_vk blob", wrap_nonce: "N_wrap blob" }
     returns: rowcount
     consumed_by: [create_volume, change_pin]
-    notes: "Seals the volume key after the root is known (H_v needs root_node_id). Runs in the create_volume txn; change_pin re-wraps with enc_mode unchanged."
+    notes: "Seals the volume key after the root is known (H_v needs root_node_id). Runs in the create_volume txn; change_pin re-wraps with enc_mode unchanged. insert_volume_key has written the same key as the copy first (volume_guard_key)."
+
+  delete_volume_key:
+    sql: |
+      DELETE FROM volume_key WHERE volume_id = :volume
+    params: { volume: "VolumeId" }
+    returns: rowcount
+    consumed_by: [create_volume, change_pin, mount, restore_key_record, delete_volume]
+    notes: "First half of writing the key record's copy (delete, then insert_volume_key: an upsert every backend spells the same way). delete_volume runs it alone."
+
+  insert_volume_key:
+    sql: |
+      INSERT INTO volume_key (volume_id, root_node_id, enc_mode, wrapped_key, wrap_nonce, digest)
+      VALUES (:volume, :root, :enc_mode, :wrapped_key, :wrap_nonce, :digest)
+    params: { volume: "VolumeId", root: "NodeId of the root container", enc_mode: "'convergent'|'random'", wrapped_key: "S_vk blob (48 bytes)", wrap_nonce: "N_wrap blob (12 bytes)", digest: "key_record_checksum of the five fields (32 bytes)" }
+    returns: none
+    consumed_by: [create_volume, change_pin, mount, restore_key_record]
+    notes: "The key record's second copy. Written BEFORE the volume row: volume_guard_key refuses a volume row that differs from it. mount writes it for a volume encrypted before era 6, once the PIN has opened it."
+
+  insert_key_event:
+    sql: |
+      INSERT INTO key_event (event_id, volume_id, created_at, op, actor, digest)
+      VALUES (:id, :volume, :created_at, :op, :actor, :digest)
+    params: { id: "host-minted stateless uuid7 (D-1)", volume: "VolumeId", created_at: "ns epoch, supplied by the host", op: "'create'|'change_pin'|'adopt'|'restore'", actor: "engine and process, as the host spells them, or NULL", digest: "key_record_checksum of the record this write left" }
+    returns: none
+    consumed_by: [create_volume, change_pin, mount, restore_key_record]
+    notes: "One row per write of a key record, in the same transaction as the write. Never the record itself."
+
+  delete_key_events:
+    sql: |
+      DELETE FROM key_event WHERE volume_id = :volume
+    params: { volume: "VolumeId being deleted" }
+    returns: rowcount
+    consumed_by: [delete_volume]
+    notes: "delete_volume: the volume's key history goes with it."
+
+  restore_volume_crypto:
+    sql: |
+      UPDATE volume SET root_node_id = :root, enc_mode = :enc_mode,
+                        wrapped_key = :wrapped_key, wrap_nonce = :wrap_nonce
+      WHERE volume_id = :volume
+    params: { volume: "VolumeId", root: "NodeId of the root container", enc_mode: "'convergent'|'random'", wrapped_key: "S_vk blob", wrap_nonce: "N_wrap blob" }
+    returns: rowcount
+    consumed_by: [restore_key_record]
+    notes: "Puts a whole key record back on the volume row in one statement, the root and the mode included, after insert_volume_key wrote the same record as the copy (volume_guard_key allows no other order, and no partial step)."
 
   link_root:
     sql: |

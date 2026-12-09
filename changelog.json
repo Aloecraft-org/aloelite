@@ -14,12 +14,12 @@
       "status": "unreleased",
       "stable": false,
       "mirror": null,
-      "api_version": 5,
+      "api_version": 6,
       "summary": "Open, not released. A merge to `main` from here cuts a\n`v0.5.1-dev.<n>` build. What it carries so far is listed under\n`planned` and moves into this entry when it is released.\n",
-      "upgrading": null,
+      "upgrading": "**Era-6 files do not open on 0.5.0.** Opening a file with this build,\nin either engine, stamps it era 6 and there is no way back: 0.5.0 and\nthe 0.5.1 dev builds before this one then refuse it as written by a\nnewer aloelite. No data moves; the era is what keeps an older build\nfrom writing a key record without its copy.\n",
       "latest": false,
       "sections": {},
-      "notes_md": "## [0.5.1] - unreleased (prerelease)\n\n`v0.5.1` &middot; schema era `5`\n\nOpen, not released. A merge to `main` from here cuts a\n`v0.5.1-dev.<n>` build. What it carries so far is listed under\n`planned` and moves into this entry when it is released.\n"
+      "notes_md": "## [0.5.1] - unreleased (prerelease)\n\n`v0.5.1` &middot; schema era `6`\n\nOpen, not released. A merge to `main` from here cuts a\n`v0.5.1-dev.<n>` build. What it carries so far is listed under\n`planned` and moves into this entry when it is released.\n\n### Upgrading\n\n**Era-6 files do not open on 0.5.0.** Opening a file with this build,\nin either engine, stamps it era 6 and there is no way back: 0.5.0 and\nthe 0.5.1 dev builds before this one then refuse it as written by a\nnewer aloelite. No data moves; the era is what keeps an older build\nfrom writing a key record without its copy.\n"
     },
     {
       "version": "0.5.0",

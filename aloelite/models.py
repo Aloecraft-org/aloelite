@@ -219,6 +219,29 @@ class Anomaly(_Record):
         return cls(kind=r["kind"], id=r["id"])
 
 
+class KeyEvent(_Record):
+    """One write of a volume's key record (key_event)."""
+
+    volume: VolumeId
+    created_at: Timestamp
+    # 'create' | 'change_pin' | 'adopt' | 'restore'
+    op: str
+    # the engine and process that wrote it, as that host spelled them
+    actor: str | None
+    # the checksum of the record the write left, lowercase hex
+    checksum: str
+
+    @classmethod
+    def from_row(cls, r: Mapping[str, Any]) -> "KeyEvent":
+        return cls(
+            volume=VolumeId(r["volume_id"]),
+            created_at=Timestamp(r["created_at"]),
+            op=r["op"],
+            actor=r["actor"],
+            checksum=bytes(r["digest"]).hex(),
+        )
+
+
 class VerifyReport(_Record):
     # verify: committed-version integrity sweep. Empty problems = clean.
     entries_checked: int
