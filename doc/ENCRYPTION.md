@@ -203,6 +203,30 @@ even though the term is otherwise being retired from the vocabulary.)
 - **PIN change:** Re-derive K_u from new PIN, re-wrap S_vk under new K_u. Chunks untouched (still encrypted under K_v).
 - **Volume key rotation (deferred):** K_v change requires re-encrypting all chunks. Not yet implemented; reserved for v2.
 
+## The key record
+
+`volume_id`, `root_node_id`, `enc_mode`, `wrapped_key` and `wrap_nonce` are
+everything a mount needs besides the PIN. The first two are the Argon2id
+salt and the last two are `S_vk`, so a change to any of the five loses the
+volume's content.
+
+- The file holds the record twice: on the `volume` row and in `volume_key`,
+  which also carries a SHA-256 checksum of the five values.
+- A trigger refuses any write of the row's record that does not match the
+  copy, so an operation writes the copy first. `create_volume`,
+  `change_pin` and `restore_key_record` are the only ones that do, and each
+  leaves a row in `key_event`.
+- A mount compares the two before it tries the PIN. A record that differs
+  from an intact copy, or is not whole, is `corrupt`, never `bad_key`.
+- `export_key_record` gives the record as a JSON document with its
+  checksum; `restore_key_record` writes back the file's own copy or an
+  export, once the PIN has opened it.
+- A volume made before the copy existed gets one at the first mount its PIN
+  opens.
+
+`aloelite/keyrecord.py` holds the checksum and the document, and
+`conformance/vectors/format-v1.json` (`key_record`) pins both.
+
 ## Implementation Notes
 
 1. **Crypto primitives:** ChaCha20-Poly1305 (preferred) or AES-GCM (both acceptable); Argon2id for PIN; HKDF for session/chunk key derivation. Both AES and ChaCha20 are quantum-safe for symmetric (not threatened in the way RSA is).

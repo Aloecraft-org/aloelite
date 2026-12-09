@@ -53,7 +53,12 @@ use crate::types::{MountId, NodeId, VolumeId};
 /// migration its backend holds. A store stamped NEWER is refused rather than
 /// half-read. Bump whenever a schema script changes any view, trigger, or
 /// table.
-pub const SCHEMA_ERA: i64 = 5;
+///
+/// Era 6 added the key record's second copy and its guards (`volume_key`,
+/// `key_event`, `volume_guard_key`). No table changed shape, so no backend
+/// has a migration step for it; the bump keeps an older build, which would
+/// write a key record without its copy, from opening the store.
+pub const SCHEMA_ERA: i64 = 6;
 
 pub use crate::sqlite::{BUSY_TIMEOUT_MS, MIN_SQLITE};
 
@@ -595,8 +600,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            tables, 10,
-            "node, content, content_chunk, content_version, content_commit, volume, edge, mount, lock, xattr"
+            tables, 12,
+            "node, content, content_chunk, content_version, content_commit, volume, volume_key, key_event, edge, mount, lock, xattr"
         );
     }
 

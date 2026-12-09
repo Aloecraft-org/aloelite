@@ -254,6 +254,41 @@ pub const VERBS: &[Verb] = &[
         }],
         help: "PIN utilities: check (verify a PIN against the volume, exit 0/1)",
     },
+    Verb {
+        name: "key",
+        scope: Scope::File,
+        args: &[],
+        flags: &[],
+        sub: &[
+            Sub {
+                name: "export",
+                args: &[Positional {
+                    name: "out",
+                    optional: true,
+                }],
+                flags: &[],
+            },
+            Sub {
+                name: "import",
+                args: &[Positional {
+                    name: "src",
+                    optional: false,
+                }],
+                flags: &[],
+            },
+            Sub {
+                name: "repair",
+                args: &[],
+                flags: &[],
+            },
+            Sub {
+                name: "log",
+                args: &[],
+                flags: &[],
+            },
+        ],
+        help: "an encrypted volume's key record: export [OUT] (keep it away from the file), import SRC, repair (from the file's own copy), log",
+    },
 ];
 
 #[derive(Debug)]

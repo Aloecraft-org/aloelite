@@ -31,7 +31,7 @@ use fuser::{
     ReplyStatfs, ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
 };
 
-use crate::errno::errno;
+use crate::errno::report;
 use crate::inode::{ROOT, ino, mode_bits};
 use crate::overlay::Overlay;
 
@@ -905,7 +905,7 @@ impl Filesystem for AloeFuse {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         match guard!(self).lookup(parent.0, name) {
             Ok(a) => reply.entry(&TTL, &a, Generation(0)),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("lookup", parent.0, Some(name), &e)),
         }
     }
 
@@ -916,7 +916,7 @@ impl Filesystem for AloeFuse {
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         match guard!(self).getattr(ino.0) {
             Ok(a) => reply.attr(&TTL, &a),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("getattr", ino.0, None, &e)),
         }
     }
 
@@ -942,14 +942,14 @@ impl Filesystem for AloeFuse {
     ) {
         match guard!(self).setattr(ino.0, mode, uid, gid, size, atime, mtime, fh.map(|f| f.0)) {
             Ok(a) => reply.attr(&TTL, &a),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("setattr", ino.0, None, &e)),
         }
     }
 
     fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
         match guard!(self).readlink(ino.0) {
             Ok(bytes) => reply.data(&bytes),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("readlink", ino.0, None, &e)),
         }
     }
 
@@ -971,7 +971,7 @@ impl Filesystem for AloeFuse {
         }
         match guard!(self).mknod(parent.0, name, mode, umask, owner) {
             Ok(a) => reply.entry(&TTL, &a, Generation(0)),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("mknod", parent.0, Some(name), &e)),
         }
     }
 
@@ -987,21 +987,21 @@ impl Filesystem for AloeFuse {
     ) {
         match guard!(self).mkdir(parent.0, name, mode, umask, owner) {
             Ok(a) => reply.entry(&TTL, &a, Generation(0)),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("mkdir", parent.0, Some(name), &e)),
         }
     }
 
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         match guard!(self).unlink(parent.0, name) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("unlink", parent.0, Some(name), &e)),
         }
     }
 
     fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         match guard!(self).unlink(parent.0, name) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("rmdir", parent.0, Some(name), &e)),
         }
     }
 
@@ -1017,7 +1017,7 @@ impl Filesystem for AloeFuse {
         let target = target.as_os_str().as_encoded_bytes().to_vec();
         match guard!(self).symlink(parent.0, link_name, &target, owner) {
             Ok(a) => reply.entry(&TTL, &a, Generation(0)),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("symlink", parent.0, Some(link_name), &e)),
         }
     }
 
@@ -1034,7 +1034,7 @@ impl Filesystem for AloeFuse {
     ) {
         match guard!(self).rename(parent.0, name, newparent.0, newname) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("rename", parent.0, Some(name), &e)),
         }
     }
 
@@ -1048,7 +1048,7 @@ impl Filesystem for AloeFuse {
     ) {
         match guard!(self).link(ino.0, newparent.0, newname) {
             Ok(a) => reply.entry(&TTL, &a, Generation(0)),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("link", ino.0, None, &e)),
         }
     }
 
@@ -1062,7 +1062,7 @@ impl Filesystem for AloeFuse {
     ) {
         match guard!(self).open(ino.0, flags.0) {
             Ok(fh) => reply.opened(FileHandle(fh), fuser::FopenFlags::empty()),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("open", ino.0, None, &e)),
         }
     }
 
@@ -1086,14 +1086,14 @@ impl Filesystem for AloeFuse {
                 FileHandle(fh),
                 fuser::FopenFlags::empty(),
             ),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("create", parent.0, Some(name), &e)),
         }
     }
 
     fn read(
         &self,
         _req: &Request,
-        _ino: INodeNo,
+        ino: INodeNo,
         fh: FileHandle,
         offset: u64,
         size: u32,
@@ -1103,7 +1103,7 @@ impl Filesystem for AloeFuse {
     ) {
         match guard!(self).read(fh.0, offset, size) {
             Ok(bytes) => reply.data(&bytes),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("read", ino.0, None, &e)),
         }
     }
 
@@ -1111,7 +1111,7 @@ impl Filesystem for AloeFuse {
     fn write(
         &self,
         _req: &Request,
-        _ino: INodeNo,
+        ino: INodeNo,
         fh: FileHandle,
         offset: u64,
         data: &[u8],
@@ -1122,42 +1122,42 @@ impl Filesystem for AloeFuse {
     ) {
         match guard!(self).write(fh.0, offset, data) {
             Ok(n) => reply.written(n),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("write", ino.0, None, &e)),
         }
     }
 
     fn flush(
         &self,
         _req: &Request,
-        _ino: INodeNo,
+        ino: INodeNo,
         fh: FileHandle,
         _lock_owner: LockOwner,
         reply: ReplyEmpty,
     ) {
         match guard!(self).flush(fh.0) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("flush", ino.0, None, &e)),
         }
     }
 
     fn fsync(
         &self,
         _req: &Request,
-        _ino: INodeNo,
+        ino: INodeNo,
         fh: FileHandle,
         _datasync: bool,
         reply: ReplyEmpty,
     ) {
         match guard!(self).flush(fh.0) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("fsync", ino.0, None, &e)),
         }
     }
 
     fn release(
         &self,
         _req: &Request,
-        _ino: INodeNo,
+        ino: INodeNo,
         fh: FileHandle,
         _flags: OpenFlags,
         _lock_owner: Option<LockOwner>,
@@ -1166,14 +1166,14 @@ impl Filesystem for AloeFuse {
     ) {
         match guard!(self).release(fh.0) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("release", ino.0, None, &e)),
         }
     }
 
     fn opendir(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
         match guard!(self).opendir(ino.0) {
             Ok(fh) => reply.opened(FileHandle(fh), fuser::FopenFlags::empty()),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("opendir", ino.0, None, &e)),
         }
     }
 
@@ -1192,14 +1192,14 @@ impl Filesystem for AloeFuse {
     fn readdir(
         &self,
         _req: &Request,
-        _ino: INodeNo,
+        ino: INodeNo,
         fh: FileHandle,
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
         match guard!(self).readdir(fh.0, offset, &mut reply) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("readdir", ino.0, None, &e)),
         }
     }
 
@@ -1225,7 +1225,7 @@ impl Filesystem for AloeFuse {
     ) {
         match guard!(self).setxattr(ino.0, name, value) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("setxattr", ino.0, Some(name), &e)),
         }
     }
 
@@ -1236,14 +1236,14 @@ impl Filesystem for AloeFuse {
             Err(FsError::Usage(_)) if user_xattr(name).is_ok() => {
                 reply.error(Errno::from_i32(libc::ENODATA))
             }
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("getxattr", ino.0, Some(name), &e)),
         }
     }
 
     fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
         match guard!(self).listxattr(ino.0) {
             Ok(bytes) => xattr_reply(reply, &bytes, size),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("listxattr", ino.0, None, &e)),
         }
     }
 
@@ -1251,7 +1251,7 @@ impl Filesystem for AloeFuse {
         match guard!(self).removexattr(ino.0, name) {
             Ok(true) => reply.ok(),
             Ok(false) => reply.error(Errno::from_i32(libc::ENODATA)),
-            Err(e) => reply.error(err(&e)),
+            Err(e) => reply.error(err("removexattr", ino.0, Some(name), &e)),
         }
     }
 
@@ -1265,8 +1265,9 @@ impl Filesystem for AloeFuse {
 // depth: small conversions
 // ---------------------------------------------------------------------------
 
-fn err(e: &FsError) -> Errno {
-    Errno::from_i32(errno(e))
+/// The errno answered for `op`; an `EIO` is logged with what was behind it.
+fn err(op: &str, ino: u64, name: Option<&OsStr>, e: &FsError) -> Errno {
+    Errno::from_i32(report(op, ino, name, e))
 }
 
 /// A FUSE name as an engine path segment. Non-UTF-8 names are `EINVAL`: the

@@ -18,18 +18,27 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from aloelite import crypto  # noqa: E402
+from aloelite import crypto, keyrecord  # noqa: E402
 from aloelite.db import chunk_hash, split_chunks  # noqa: E402
 
-OUT = pathlib.Path(__file__).resolve().parent.parent / "conformance/vectors/format-v1.json"
+OUT = (
+    pathlib.Path(__file__).resolve().parent.parent
+    / "conformance/vectors/format-v1.json"
+)
 
 # Fixed inputs. uuid7-shaped ids and a 32-byte key, written out literally so a
 # port can paste them in without needing our id generator or a CSPRNG.
 VOLUME_ID = "0195f0a1-2b3c-7def-8000-0123456789ab"
 ROOT_NODE_ID = "0195f0a1-2b3c-7def-8001-fedcba987654"
-VOLUME_KEY = bytes.fromhex("00112233445566778899aabbccddeeff" "ffeeddccbbaa99887766554433221100")
+VOLUME_KEY = bytes.fromhex(
+    "00112233445566778899aabbccddeeffffeeddccbbaa99887766554433221100"
+)
 TOKEN = bytes.fromhex("0f1e2d3c4b5a69788796a5b4c3d2e1f0")
 MOUNT_NONCE = bytes.fromhex("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf")
+# A key record's two blobs, for its checksum and its export. Fixed bytes and
+# not a real seal: neither the checksum nor the document looks inside them.
+RECORD_WRAPPED_KEY = bytes(range(0x10, 0x10 + keyrecord.WRAPPED_KEY_LEN))
+RECORD_WRAP_NONCE = bytes(range(0xC0, 0xC0 + keyrecord.WRAP_NONCE_LEN))
 
 PAYLOADS = [
     ("empty", b""),
@@ -78,7 +87,11 @@ def main() -> None:
 
     # CV-1: uniform chunking, short final chunk, empty => zero chunks.
     doc["chunk_split"] = [
-        {"size": size, "chunk_size": cs, "lengths": [len(c) for c in split_chunks(b"z" * size, cs)]}
+        {
+            "size": size,
+            "chunk_size": cs,
+            "lengths": [len(c) for c in split_chunks(b"z" * size, cs)],
+        }
         for size, cs in [(0, 8), (1, 8), (8, 8), (9, 8), (24, 8), (25, 8), (1000, 64)]
     ]
 
@@ -91,7 +104,11 @@ def main() -> None:
     # Argon2id is deliberately expensive; two vectors is enough to pin the
     # work factors, and a port that gets them wrong fails both.
     doc["unlock_key"] = [
-        {"pin_utf8": pin.decode(), "h_v": h(h_v), "k_u": h(crypto.derive_unlock_key(pin, h_v))}
+        {
+            "pin_utf8": pin.decode(),
+            "h_v": h(h_v),
+            "k_u": h(crypto.derive_unlock_key(pin, h_v)),
+        }
         for pin in (b"correct horse", b"")
     ]
 
@@ -136,6 +153,25 @@ def main() -> None:
             "kek": h(crypto.session_kek(TOKEN, MOUNT_NONCE)),
         }
     ]
+
+    # The key record's checksum and its export document: one engine must
+    # check and read what the other wrote, so both are exact bytes.
+    doc["key_record"] = []
+    for enc_mode in keyrecord.ENC_MODES:
+        record = keyrecord.KeyRecord(
+            VOLUME_ID, ROOT_NODE_ID, enc_mode, RECORD_WRAPPED_KEY, RECORD_WRAP_NONCE
+        )
+        doc["key_record"].append(
+            {
+                "volume_id": record.volume_id,
+                "root_node_id": record.root_node_id,
+                "enc_mode": record.enc_mode,
+                "wrapped_key": h(record.wrapped_key),
+                "wrap_nonce": h(record.wrap_nonce),
+                "digest": h(record.digest),
+                "export_utf8": keyrecord.encode(record).decode(),
+            }
+        )
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(doc, indent=2) + "\n")

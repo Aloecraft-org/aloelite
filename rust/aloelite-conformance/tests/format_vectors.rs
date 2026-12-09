@@ -1,4 +1,5 @@
-//! `conformance/vectors/format-v1.json` against `aloelite_core::{content, crypto}`.
+//! `conformance/vectors/format-v1.json` against
+//! `aloelite_core::{content, crypto, keyrecord}`.
 //!
 //! Fixed inputs to exact bytes: content addressing, chunking, and the ENC-2
 //! key ladder. The same file `tests/test_format_vectors.py` reads. These are
@@ -11,6 +12,7 @@
 use aloelite_conformance::vectors::FORMAT_V1;
 use aloelite_core::content::{chunk_hash, split_chunks};
 use aloelite_core::crypto::{self, Cipher, EncMode};
+use aloelite_core::keyrecord;
 use ego_platform::entropy::SystemEntropy;
 use serde_json::Value;
 
@@ -215,6 +217,28 @@ conformance_test! {
         for case in v["session_kek"].as_array().expect("session_kek") {
             let got = crypto::session_kek(&hex_of(&case["token"], "token"), &hex_of(&case["mount_nonce"], "mount_nonce"));
             assert_eq!(hex::encode(*got), case["kek"]);
+        }
+    }
+}
+
+conformance_test! {
+    fn key_record() {
+        // the checksum a damaged key record is found by and the export an
+        // import reads: one engine checks and reads what the other wrote
+        let v = vectors();
+        for case in v["key_record"].as_array().expect("key_record") {
+            let text = |field: &str| case[field].as_str().expect(field).to_owned();
+            let record = keyrecord::KeyRecord {
+                volume_id: text("volume_id"),
+                root_node_id: text("root_node_id"),
+                enc_mode: text("enc_mode"),
+                wrapped_key: Some(hex_of(&case["wrapped_key"], "wrapped_key")),
+                wrap_nonce: Some(hex_of(&case["wrap_nonce"], "wrap_nonce")),
+            };
+            assert_eq!(hex::encode(record.digest()), case["digest"]);
+            let export = text("export_utf8").into_bytes();
+            assert_eq!(keyrecord::encode(&record), export);
+            assert_eq!(keyrecord::decode(&export).unwrap(), record);
         }
     }
 }

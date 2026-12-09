@@ -34,6 +34,8 @@ Two things to know about the eras that exist:
 - **era 4** and **era 5** arrived in 0.5.0 (a volume's default retention and
   what it keeps of a deleted entry; versions that record only the chunks they
   change). 0.4.x cannot open a file of either era.
+- **era 6** arrived in 0.5.1 (the second copy of an encrypted volume's key
+  record, and the guards on the first). 0.5.0 cannot open an era-6 file.
 
 **To fix it**, install the newer build. That is the intended path and the
 error says so.
@@ -150,6 +152,14 @@ bootstrap a genuinely new volume, or check the name with
 order, so a stray `--pin` flag wins over the file or env var you meant
 to use.
 
+### A file operation fails with "Input/output error" (EIO)
+
+EIO is the one error that does not say what went wrong, so the daemon
+writes a line to its stderr for each one: the operation, the inode and
+name it was asked about, and the engine's error. `aloelite-fuse` prints
+`aloelite-fuse: EIO mkdir ino=7 name="state": corrupt: ...`; the Python
+daemon logs the same through `aloelite.fuse`. Read that line first.
+
 ---
 
 ## Manager in a container
@@ -255,6 +265,27 @@ following bare word as the value: `--pin volume create x` parses
 can't go **after** the subcommand either (`ls / --pin` is rejected).
 Place bare `--pin` before the subcommand, immediately followed by
 another flag: `aloelite --pin -f f.fs volume create x`.
+
+### "wrong PIN: the PIN is empty"
+
+The PIN that reached aloelite had no characters. The usual causes are an
+empty `--pin-file`, a `--pin-file /dev/fd/N` pipe that something else has
+already read, and an environment variable that is set and empty. Give the
+PIN again from a source that holds it.
+
+### "corrupt: key record damaged"
+
+The PIN was not tried: the values the PIN opens (the volume's key record)
+are not the ones the file wrote. The message ends by naming the way back.
+
+```bash
+aloelite -f file.fs -v vault key repair            # from the file's own copy
+aloelite -f file.fs -v vault key import vault.key  # from a `key export`
+```
+
+Both ask for the PIN and change nothing unless it opens the record they
+are about to write. `aloelite -f file.fs -v vault key log` lists every
+write of the record, with the program, host and process that made it.
 
 ### "wrong PIN" on a volume you just created
 

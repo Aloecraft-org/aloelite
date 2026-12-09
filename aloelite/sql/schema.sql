@@ -172,6 +172,44 @@ CREATE TABLE IF NOT EXISTS volume (
   retention_on_delete INTEGER NOT NULL DEFAULT 1 CHECK (retention_on_delete >= -1)
 ) STRICT;
 
+-- era 6. The key record of an encrypted volume is the five volume columns a
+-- mount needs besides the PIN: volume_id, root_node_id, enc_mode, wrapped_key,
+-- wrap_nonce. Lose or change one and the volume's content is gone, so the
+-- record is kept twice. volume_key is the second copy, in a table (and so a
+-- page) of its own, with a checksum (`digest`) the host computes over the
+-- five fields (keyrecord.py). It deliberately has no foreign key: a copy must
+-- not depend on the row it backs up. A plain ('none') volume has no row.
+--   * create_volume, change_pin and restore_key_record write the copy FIRST
+--     and the volume row second; volume_guard_key (below) refuses a volume
+--     row whose key record differs from the copy.
+--   * mount trusts the volume row when it equals the copy or matches the
+--     checksum, and answers `corrupt`, not `bad_key`, when it does neither.
+--   * a volume encrypted before era 6 gets its copy at its next mount, once
+--     the PIN has opened it.
+CREATE TABLE IF NOT EXISTS volume_key (
+  volume_id    TEXT    PRIMARY KEY,
+  root_node_id TEXT    NOT NULL,
+  enc_mode     TEXT    NOT NULL CHECK (enc_mode IN ('convergent', 'random')),
+  wrapped_key  BLOB    NOT NULL CHECK (length(wrapped_key) = 48),
+  wrap_nonce   BLOB    NOT NULL CHECK (length(wrap_nonce) = 12),
+  digest       BLOB    NOT NULL CHECK (length(digest) = 32)
+) STRICT;
+
+-- era 6. One row each time a volume's key record is written, and never the
+-- record itself (an old wrapped key would keep an old PIN working): what was
+-- done, when, by whom, and the checksum (`digest`) of the record it left. op is
+-- 'create', 'change_pin', 'adopt' (the first mount of a volume encrypted
+-- before era 6) or 'restore' (restore_key_record). actor is the engine and
+-- process as the host spells them; opaque to the schema.
+CREATE TABLE IF NOT EXISTS key_event (
+  event_id   TEXT    PRIMARY KEY,
+  volume_id  TEXT    NOT NULL,
+  created_at INTEGER NOT NULL,
+  op         TEXT    NOT NULL CHECK (op IN ('create', 'change_pin', 'adopt', 'restore')),
+  actor      TEXT,
+  digest     BLOB    NOT NULL
+) STRICT;
+
 -- Placement. EDGE-1..6. volume_id is kept on the edge as an authoritative copy
 -- (deliberate redundancy, verified by health_anomaly). archived edges are
 -- retained for recovery (EDGE-5, PI-7).
@@ -401,6 +439,37 @@ BEGIN
   SELECT RAISE(ABORT, 'ACC: unknown mount access mode');
 END;
 
+-- era 6. The key record changes only through the copy. Nothing ever changes a
+-- volume_id. Of the other four fields, the root is set once (link_root) and
+-- cleared once (delete_volume's unlink_root); any other change must leave the
+-- row equal to its volume_key copy, which create_volume, change_pin and
+-- restore_key_record write first. A statement that reaches the volume row
+-- alone is refused, a plain volume has no copy and so can never gain a key,
+-- and wm_ts/wm_seq, which every write transaction updates, are not named
+-- here, so the guard costs those writes nothing.
+CREATE TRIGGER IF NOT EXISTS volume_guard_id BEFORE UPDATE OF volume_id ON volume
+WHEN NEW.volume_id IS NOT OLD.volume_id
+BEGIN
+  SELECT RAISE(ABORT, 'key record: a volume_id never changes');
+END;
+
+CREATE TRIGGER IF NOT EXISTS volume_guard_key
+BEFORE UPDATE OF root_node_id, enc_mode, wrapped_key, wrap_nonce ON volume
+WHEN (NEW.enc_mode IS NOT OLD.enc_mode
+      OR NEW.wrapped_key IS NOT OLD.wrapped_key
+      OR NEW.wrap_nonce IS NOT OLD.wrap_nonce
+      OR (OLD.root_node_id IS NOT NULL AND NEW.root_node_id IS NOT NULL
+          AND NEW.root_node_id <> OLD.root_node_id))
+  AND NOT EXISTS (SELECT 1 FROM volume_key k
+                  WHERE k.volume_id = NEW.volume_id
+                    AND k.root_node_id = NEW.root_node_id
+                    AND k.enc_mode = NEW.enc_mode
+                    AND k.wrapped_key = NEW.wrapped_key
+                    AND k.wrap_nonce = NEW.wrap_nonce)
+BEGIN
+  SELECT RAISE(ABORT, 'key record: the volume row must match its volume_key copy');
+END;
+
 -- era 2: extended attributes (user.* namespace through FUSE). A separate
 -- table, not NODE-6 metadata: xattr values are binary and can be large, and
 -- NODE-6 is a shallow {string:string} map by contract. Deleting a node
@@ -429,6 +498,7 @@ CREATE INDEX IF NOT EXISTS edge_from_name ON edge (from_id, name, to_id) WHERE a
 CREATE INDEX IF NOT EXISTS edge_to_active   ON edge (to_id)   WHERE archived = 0; -- active parent / path walk
 CREATE INDEX IF NOT EXISTS edge_to_any      ON edge (to_id);                      -- volatility (any edge, PI-3)
 CREATE INDEX IF NOT EXISTS edge_volume      ON edge (volume_id);                  -- volume-scoped sweeps
+CREATE INDEX IF NOT EXISTS key_event_volume ON key_event (volume_id, created_at);       -- list_key_events
 CREATE INDEX IF NOT EXISTS lock_mount       ON lock (mount_id);
 
 -- ----------------------------------------------------------------------------
@@ -669,6 +739,25 @@ CREATE VIEW IF NOT EXISTS health_anomaly AS
   FROM volume v
   WHERE v.root_node_id IS NULL
      OR NOT EXISTS (SELECT 1 FROM node n WHERE n.node_id = v.root_node_id)
+  UNION ALL
+  -- a key record that is not one (an encrypted volume without a whole key,
+  -- a plain one with a key or a copy), or that differs from its volume_key
+  -- copy. A volume with no copy yet (encrypted before era 6, never mounted
+  -- since) is judged on its own row alone.
+  SELECT 'key_record_damaged', v.volume_id
+  FROM volume v LEFT JOIN volume_key k ON k.volume_id = v.volume_id
+  WHERE (v.enc_mode = 'none'
+         AND (v.wrapped_key IS NOT NULL OR v.wrap_nonce IS NOT NULL
+              OR k.volume_id IS NOT NULL))
+     OR (v.enc_mode <> 'none'
+         AND (v.wrapped_key IS NULL OR v.wrap_nonce IS NULL
+              OR length(v.wrapped_key) <> 48 OR length(v.wrap_nonce) <> 12
+              OR (k.volume_id IS NOT NULL
+                  AND (v.root_node_id IS NULL
+                       OR k.root_node_id <> v.root_node_id
+                       OR k.enc_mode <> v.enc_mode
+                       OR k.wrapped_key <> v.wrapped_key
+                       OR k.wrap_nonce <> v.wrap_nonce))))
   UNION ALL
   -- a node that is its own ancestor (cycle escaped the reparent guard)
   SELECT 'cycle', a.node_id

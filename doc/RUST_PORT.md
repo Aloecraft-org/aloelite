@@ -100,7 +100,7 @@ a reference rather than a product. What a second implementation inherits:
 | `aloelite/config/sql-templates.yaml` | 60 static SQL templates with named binds, written for rusqlite among others. The host owns only what is *between* templates; the `host_only:` section names exactly those four things |
 | `aloelite/sql/schema.sql` | 8 tables, ~12 triggers, ~13 views. Plain SQLite; ports verbatim |
 | `conformance/scenarios/` | 94 scenarios, pure data. The Rust runner reads the same files the Python one does |
-| `conformance/vectors/` | byte-exact: the uuid7 mint state machine (`ids-v1.json`), chunk addressing and the whole ENC-2 ladder (`format-v1.json`) |
+| `conformance/vectors/` | byte-exact: the uuid7 mint state machine (`ids-v1.json`), chunk addressing, the whole ENC-2 ladder and the key record (`format-v1.json`) |
 | `doc/REQUIREMENTS.md`, `doc/DECISIONS.md` | the contract and why it is shaped that way |
 
 And what it does **not** inherit, which is where the cost is:

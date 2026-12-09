@@ -284,6 +284,22 @@ aloelite-admin -f notebook.fs health         # structural consistency check
 aloelite-admin -f notebook.fs info           # one-screen file dossier
 ```
 
+An encrypted volume's content is readable only through its key record:
+five values in the file that, with the PIN, give the volume's key. The file
+keeps the record twice and checks one against the other, and `key` keeps a
+third copy outside the file. An export is useless without the PIN.
+
+```bash
+aloelite -f notebook.fs -v vault key export vault.key  # the key record, to a file (0600)
+aloelite -f notebook.fs -v vault key repair            # put the file's own copy back
+aloelite -f notebook.fs -v vault key import vault.key  # put an export back
+aloelite -f notebook.fs -v vault key log               # every write of the key record
+```
+
+`key repair` and `key import` ask for the PIN and change nothing unless it
+opens the record they are about to write. An export taken before a PIN
+change opens with the PIN of that time.
+
 note: Set `ALOELITE_FILE` env var to skip `-f` entirely (`export ALOELITE_FILE=notebook.fs`).
 
 
@@ -295,7 +311,8 @@ flag, e.g. `aloelite --pin -f file.fs ls /`) prompts via getpass, and an
 encrypted volume with no pin flag prompts interactively too. Pin flags
 against an unencrypted volume are rejected up front with a pointed
 error. When a prompted PIN *creates* a volume, it is asked for twice
-(confirmation), since a mistyped creation PIN is unrecoverable.
+(confirmation), since a mistyped creation PIN is unrecoverable. A new PIN
+that is empty is refused, whichever flag it came from.
 
 
 ## FUSE
@@ -667,8 +684,8 @@ binary reads correctly in the other, plain and encrypted. The Rust CLI starts
 in 1.6 ms against Python's 173 ms, which is most of the difference for
 one-shot commands.
 
-Opening a file written by an older build migrates it to schema era 5 in
-place; a file it has touched is not readable by an era-4 build.
+Opening a file written by an older build migrates it to schema era 6 in
+place; a file it has touched is not readable by an era-5 build.
 
 ## Design Background
 

@@ -157,6 +157,27 @@ CREATE TABLE IF NOT EXISTS xattr (
   PRIMARY KEY (node_id, name)
 );
 
+-- era 6. The key record's second copy and its log (schema.sql says why
+-- neither has a foreign key).
+CREATE TABLE IF NOT EXISTS volume_key (
+  volume_id    text   COLLATE "C" PRIMARY KEY,
+  root_node_id text   COLLATE "C" NOT NULL,
+  enc_mode     text   COLLATE "C" NOT NULL CHECK (enc_mode IN ('convergent', 'random')),
+  wrapped_key  bytea  NOT NULL CHECK (length(wrapped_key) = 48),
+  wrap_nonce   bytea  NOT NULL CHECK (length(wrap_nonce) = 12),
+  digest       bytea  NOT NULL CHECK (length(digest) = 32)
+);
+
+CREATE TABLE IF NOT EXISTS key_event (
+  event_id   text   COLLATE "C" PRIMARY KEY,
+  volume_id  text   COLLATE "C" NOT NULL,
+  created_at bigint NOT NULL,
+  op         text   COLLATE "C" NOT NULL
+                    CHECK (op IN ('create', 'change_pin', 'adopt', 'restore')),
+  actor      text   COLLATE "C",
+  digest     bytea  NOT NULL
+);
+
 -- ----------------------------------------------------------------------------
 -- Indexes
 -- ----------------------------------------------------------------------------
@@ -166,6 +187,7 @@ CREATE INDEX IF NOT EXISTS edge_from_name   ON edge (from_id, name, to_id) WHERE
 CREATE INDEX IF NOT EXISTS edge_to_active   ON edge (to_id)   WHERE archived = 0;
 CREATE INDEX IF NOT EXISTS edge_to_any      ON edge (to_id);
 CREATE INDEX IF NOT EXISTS edge_volume      ON edge (volume_id);
+CREATE INDEX IF NOT EXISTS key_event_volume ON key_event (volume_id, created_at);
 CREATE INDEX IF NOT EXISTS lock_mount       ON lock (mount_id);
 -- PostgreSQL does not index a foreign key's referencing side by itself, and
 -- deleting a node or a chunk then scans these tables.
@@ -274,6 +296,35 @@ $$;
 CREATE OR REPLACE TRIGGER mount_guard_access
 BEFORE INSERT OR UPDATE OF access ON mount
 FOR EACH ROW EXECUTE FUNCTION aloelite_mount_guard();
+
+-- volume_guard_id and volume_guard_key of schema.sql, in one function.
+CREATE OR REPLACE FUNCTION aloelite_volume_guard_key() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.volume_id IS DISTINCT FROM OLD.volume_id THEN
+    RAISE EXCEPTION 'key record: a volume_id never changes' USING ERRCODE = '23000';
+  END IF;
+  IF (NEW.enc_mode IS DISTINCT FROM OLD.enc_mode
+      OR NEW.wrapped_key IS DISTINCT FROM OLD.wrapped_key
+      OR NEW.wrap_nonce IS DISTINCT FROM OLD.wrap_nonce
+      OR (OLD.root_node_id IS NOT NULL AND NEW.root_node_id IS NOT NULL
+          AND NEW.root_node_id <> OLD.root_node_id))
+     AND NOT EXISTS (SELECT 1 FROM volume_key k
+                     WHERE k.volume_id = NEW.volume_id
+                       AND k.root_node_id = NEW.root_node_id
+                       AND k.enc_mode = NEW.enc_mode
+                       AND k.wrapped_key = NEW.wrapped_key
+                       AND k.wrap_nonce = NEW.wrap_nonce) THEN
+    RAISE EXCEPTION 'key record: the volume row must match its volume_key copy'
+      USING ERRCODE = '23000';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+CREATE OR REPLACE TRIGGER volume_guard_key
+BEFORE UPDATE OF volume_id, root_node_id, enc_mode, wrapped_key, wrap_nonce ON volume
+FOR EACH ROW EXECUTE FUNCTION aloelite_volume_guard_key();
 
 -- ----------------------------------------------------------------------------
 -- Touch triggers and the commit record: these do work, the same work as in
@@ -527,6 +578,21 @@ CREATE VIEW health_anomaly AS
   FROM volume v
   WHERE v.root_node_id IS NULL
      OR NOT EXISTS (SELECT 1 FROM node n WHERE n.node_id = v.root_node_id)
+  UNION ALL
+  SELECT 'key_record_damaged', v.volume_id
+  FROM volume v LEFT JOIN volume_key k ON k.volume_id = v.volume_id
+  WHERE (v.enc_mode = 'none'
+         AND (v.wrapped_key IS NOT NULL OR v.wrap_nonce IS NOT NULL
+              OR k.volume_id IS NOT NULL))
+     OR (v.enc_mode <> 'none'
+         AND (v.wrapped_key IS NULL OR v.wrap_nonce IS NULL
+              OR length(v.wrapped_key) <> 48 OR length(v.wrap_nonce) <> 12
+              OR (k.volume_id IS NOT NULL
+                  AND (v.root_node_id IS NULL
+                       OR k.root_node_id <> v.root_node_id
+                       OR k.enc_mode <> v.enc_mode
+                       OR k.wrapped_key <> v.wrapped_key
+                       OR k.wrap_nonce <> v.wrap_nonce))))
   UNION ALL
   SELECT 'cycle', a.node_id
   FROM node_ancestor a

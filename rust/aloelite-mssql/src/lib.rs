@@ -92,6 +92,8 @@ pub const TABLES: &[&str] = &[
     "mount",
     "lock",
     "xattr",
+    "volume_key",
+    "key_event",
 ];
 
 /// The schema script, shared with the Python engine byte for byte: the hash

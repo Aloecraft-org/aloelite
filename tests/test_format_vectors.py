@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from aloelite import crypto
+from aloelite import crypto, keyrecord
 from aloelite.db import chunk_hash, split_chunks
 
 _VECTORS = (
@@ -151,6 +151,22 @@ def test_session_kek(vectors):
     for v in vectors["session_kek"]:
         got = crypto.session_kek(_b(v["token"]), _b(v["mount_nonce"]))
         assert got.hex() == v["kek"]
+
+
+def test_key_record(vectors):
+    """The checksum a damaged key record is found by and the export an import
+    reads: one engine checks and reads what the other wrote."""
+    for v in vectors["key_record"]:
+        record = keyrecord.KeyRecord(
+            v["volume_id"],
+            v["root_node_id"],
+            v["enc_mode"],
+            _b(v["wrapped_key"]),
+            _b(v["wrap_nonce"]),
+        )
+        assert record.digest.hex() == v["digest"]
+        assert keyrecord.encode(record) == v["export_utf8"].encode()
+        assert keyrecord.decode(v["export_utf8"].encode()) == record
 
 
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>

@@ -49,6 +49,7 @@ verbs:
   mounts:  {scope: file, flags: {all: [--all]}}
   prune:   {scope: file, flags: {vacuum: [--vacuum]}}
   pin:     {scope: file, sub: {check: {}}}
+  key:     {scope: file, sub: {export: {args: [{name: out, optional: true}]}, import: {args: [{name: src}]}, repair: {}, log: {}}}
 
 chunk_size:
   note: |
@@ -70,6 +71,24 @@ retention:
     they are refused with exit 1. `volumes` shows both on each line.
     `rm --purge` destroys one entry or empty container at once whatever the
     volume retains; with -r it is refused with exit 1.
+
+key:
+  note: |
+    `key` works on the key record of the encrypted volume -v selects: the
+    wrapped volume key, its nonce and the ids the PIN is salted with. Lose
+    it and the volume's content is gone, whatever the PIN.
+    `key export [OUT]` writes it as a small JSON document to OUT (created
+    0600) or, with no OUT or `-`, to stdout. It asks for no PIN and is
+    useless without one; keep it away from the file.
+    `key import SRC` puts an export back and `key repair` puts back the copy
+    the file itself keeps. Both ask for the PIN like any command and write
+    only a record that PIN opens, so a wrong file or a wrong PIN changes
+    nothing (exit 1). An export made before a PIN change brings the old PIN
+    back.
+    `key log` lists every write of the record, oldest first: time, what
+    (create, change_pin, adopt, restore), the record's checksum, who.
+    A damaged key record is reported as `corrupt: key record damaged: ...`
+    by every command that mounts, never as `wrong PIN`.
 
 no_verb:
   note: |
@@ -98,6 +117,6 @@ known_differences:
     Where the two implementations legitimately read differently, recorded so
     nobody hunts a bug that is a decision.
   items:
-    - "`volumes` and `mounts` print a minute-resolution timestamp: Python the local minute, Rust the UTC minute (no time-zone database without a dependency)."
+    - "`volumes`, `mounts` and `key log` print a minute-resolution timestamp: Python the local minute, Rust the UTC minute (no time-zone database without a dependency)."
     - "`stat` prints `metadata:` in Python dict syntax in both; keys are sorted in Rust, insertion-ordered in Python."
     - "A bare `--pin` prompts on /dev/tty in both; the Rust prompt is unavailable on WASI, where it says so and exits 1."

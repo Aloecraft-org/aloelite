@@ -2911,3 +2911,65 @@ under `-- --ignored`), same cases and names. `ruff`, `cargo fmt`,
 
 Not done: the soak through two real `aloelite-fuse` daemons (this session
 has no `fusermount3`); the consumed-pipe case as a test; any fix.
+
+## 2026-12-09 key record: second copy, guards, repair, export, key log; EIO lines
+
+Plan: the owner chose, in the thread "Characterize PIN corruption data
+loss": fix what the characterization tests found (issue #91) and build
+items 1 to 4 of the list offered with them, in both engines. (1) key
+export and import, (2) a second copy of the key record with a checksum,
+(3) a record of every key change, (4) the real error behind every EIO in
+both FUSE daemons (issue #87). Not chosen and not built: the watermark out
+of the volume row, a soak through real daemons in CI, an integrity check
+at daemon start.
+
+Done, both engines, schema era 6:
+- `volume_key` (the record again, with a SHA-256 checksum the host
+  computes) and `key_event`, neither with a foreign key, so a lost volume
+  row leaves both. Guard triggers: the row's record may only become what
+  its copy already is, so an operation writes the copy first; a
+  `volume_id` never changes. All four dialects.
+- `mount`, `change_pin` and `export_key_record` compare row and copy
+  before the PIN is tried: `corrupt: key record damaged: ...`, never
+  `bad_key`. A plain volume holding a key or a copy is damage too, which
+  closes "marked `none`, mounts without a PIN, serves ciphertext".
+  `health_anomaly` reports `key_record_damaged`.
+- A volume with no copy (an era-5 file) is trusted when its row is whole
+  and adopted at the first mount the PIN opens. Era 6 has no migration
+  step; the bump keeps an older build from writing a record without its
+  copy.
+- `restore_key_record(volume, pin, record=None)`: the PIN judges each
+  candidate (an export, or the file's two, checksum match first) and
+  nothing is written unless one opens. `export_key_record` is a JSON
+  document with its checksum, pinned by a new `key_record` section of
+  `conformance/vectors/format-v1.json`. CLI verb `key` (export, import,
+  repair, log) in `cli.yaml`.
+- An empty PIN is refused by `create_volume` and `change_pin` and by the
+  CLIs before them; a wrong PIN that was empty says so. `mount` still
+  takes one, or a volume already sealed under it could never be opened.
+- `aloelite-fuse` (errno.rs `report`) and `aloelite/fuse.py` (`_wrap`)
+  write one line per EIO: operation, inode and name, the engine's error.
+
+Checked: `pytest` (whole tree), `cargo test --workspace`, `ruff`, `cargo
+fmt`, `cargo clippy -D warnings`, the technoproj checks. This session got
+`fuse3`, PostgreSQL 16, MariaDB 10.11 and SQL Server 2025 from apt, so the
+FUSE tests ran, and `tests/test_key_record.py` passed on all three servers
+(45 each; its damage helpers go through the store's own connection and
+only the two-process soak stays SQLite-only). A file made by `dev`'s build
+(era 5) opened, mounted and was adopted in both engines; `dev`'s build
+then refused it as era 6.
+
+Decided here, for the owner to overrule:
+- `key_event.actor` is the engine, host and process (`rust/0.5.1 host=h
+  pid=n`), not a mount's holder: the two operations that write a key
+  record take the file, not a mount.
+- No CRLF strip on a `--pin-file`. A volume whose PIN was read as
+  `1234\r` would stop opening.
+- A damaged `enc_mode` is not caught by the PIN (the seal does not cover
+  it), only by the checksum. Repair therefore tries the checksum-matching
+  candidate first.
+
+Not done: the incident of issue #91 is still not reproduced, so nothing
+here is known to be its cause. The soak through two real daemons. An
+empty-PIN volume is not flagged by `health_check` (finding one costs an
+Argon2id per volume).

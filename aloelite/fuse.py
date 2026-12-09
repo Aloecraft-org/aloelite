@@ -214,8 +214,46 @@ _ERRNO = {
 }
 
 
+# What a handler was asked about, by the names its arguments go by: what an
+# EIO line says besides the error.
+_EIO_SUBJECTS = (
+    "inode",
+    "parent_inode",
+    "name",
+    "p_old",
+    "name_old",
+    "p_new",
+    "name_new",
+    "new_parent_inode",
+    "new_name",
+    "fh",
+)
+
+
 def _wrap(e: Exception) -> pyfuse3.FUSEError:
-    return pyfuse3.FUSEError(_ERRNO.get(type(e).__name__, errno.EIO))
+    """The errno a caller gets for an engine error. EIO is the one errno that
+    names no cause, so every answer of it is logged with the operation, what
+    it was asked about, and the error behind it (issue #87)."""
+    code = _ERRNO.get(type(e).__name__, errno.EIO)
+    if code == errno.EIO:
+        import logging
+
+        logging.getLogger("aloelite.fuse").error(_eio_line(e))
+    return pyfuse3.FUSEError(code)
+
+
+def _eio_line(e: Exception) -> str:
+    # depth: the handler is the frame that caught the error, which is where
+    # its traceback starts; no call site has to say its own name
+    tb = e.__traceback__
+    op, subject = "?", ""
+    if tb is not None:
+        op = tb.tb_frame.f_code.co_name
+        seen = tb.tb_frame.f_locals
+        subject = "".join(
+            f" {k}={seen[k]!r}" for k in _EIO_SUBJECTS if seen.get(k) is not None
+        )
+    return f"EIO {op}{subject}: {type(e).__name__}: {e}"
 
 
 def _never_die(fn):
@@ -1282,11 +1320,24 @@ A bare --pin (no SECRET) prompts on your terminal; place it last.
         print(f"aloefuse: {e}", file=sys.stderr)
         sys.exit(1)
     except aloe_errors.BadKey:
+        from aloelite.pin import EMPTY_PIN
+
         print(
             f"aloefuse: wrong PIN for volume '{args.volume}' in {args.db!r}.\n"
-            "  Check your --pin / --pin-file / --pin-env value.",
+            + (
+                f"  {EMPTY_PIN}"
+                if pin == b""
+                else "  Check your --pin / --pin-file / --pin-env value."
+            ),
             file=sys.stderr,
         )
+        sys.exit(1)
+    except aloe_errors.Corrupt as e:
+        # a damaged key record above all: not a wrong PIN, and not a traceback
+        print(f"aloefuse: {e.code}: {e}", file=sys.stderr)
+        sys.exit(1)
+    except ValueError as e:  # an empty PIN for a volume this call creates
+        print(f"aloefuse: {e}", file=sys.stderr)
         sys.exit(1)
     except aloe_errors.EncryptionRequired:
         if pin is None:

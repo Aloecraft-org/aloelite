@@ -141,13 +141,59 @@ manager's server rewritten in Rust as `aloelite-web`, beside
   size limit used to leave an empty file behind that could not be
   removed; it now goes, as it always did with the Python engine.
 
+### An encrypted volume's key record is kept twice and checked
+
+Merged after 0.5.0 and not in a release yet (issue #91). An encrypted
+volume opens through five values on its `volume` row, the key record.
+Nothing checked them, the file held them once, and a changed one was
+reported as a wrong PIN. Both engines, schema era 6.
+
+- **A second copy with a checksum** (`volume_key`). A mount compares
+  the two before it tries the PIN, and a record that differs from an
+  intact copy, or is not whole, is `corrupt: key record damaged`,
+  never `bad_key`. `health_check` reports it as `key_record_damaged`.
+  A volume made by an older build gets its copy at the first mount
+  its PIN opens.
+- **The schema refuses a key record that does not match its copy**,
+  and a `volume_id` that changes, so a statement from outside the
+  engine cannot alter one. An encrypted volume marked `none` no
+  longer mounts without a PIN and serves its stored ciphertext as
+  content.
+- **`restore_key_record` and `export_key_record`**, and on the command
+  line `aloelite key repair`, `key import FILE`, `key export [FILE]`.
+  Repair writes the file's own copy back, import writes an export
+  back, and neither changes anything unless the PIN opens the record
+  it is about to write. An export is a small JSON document with its
+  checksum, the same bytes from either engine, and useless without
+  the PIN.
+- **Every write of a key record is logged** (`key_event`,
+  `list_key_events`, `aloelite key log`): when, which operation, the
+  record's checksum, and the engine, host and process that wrote it.
+- **An empty PIN is refused** by `create_volume` and `change_pin`,
+  and by both CLIs and `aloelite-admin` before that. An empty
+  `--pin-file`, a pipe that was already read and an empty variable
+  all read as one, and `volume create` then reported an encrypted
+  volume that anyone could open. A wrong PIN that was empty says so.
+  A volume that already has an empty PIN still mounts with it.
+- **Both FUSE daemons log the error behind every EIO** (issue #87):
+  the operation, the inode and name, and the engine's error, on
+  stderr. EIO was the one answer that said nothing.
+
 ## [0.5.1] - unreleased (prerelease)
 
-`v0.5.1` &middot; schema era `5`
+`v0.5.1` &middot; schema era `6`
 
 Open, not released. A merge to `main` from here cuts a
 `v0.5.1-dev.<n>` build. What it carries so far is listed under
 `planned` and moves into this entry when it is released.
+
+### Upgrading
+
+**Era-6 files do not open on 0.5.0.** Opening a file with this build,
+in either engine, stamps it era 6 and there is no way back: 0.5.0 and
+the 0.5.1 dev builds before this one then refuse it as written by a
+newer aloelite. No data moves; the era is what keeps an older build
+from writing a key record without its copy.
 
 
 ## [0.5.0] - 2026-11-29

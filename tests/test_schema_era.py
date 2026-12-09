@@ -18,6 +18,7 @@ them.
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from pathlib import Path
 
@@ -512,6 +513,45 @@ def test_era4_file_gains_commit_records_and_reads_as_before(tmp_path: Path):
     ops.prune_content(db)
     assert ops.read_all(db, mid, "/f") == b"1111bZbbc"
     assert ops.verify(db, mid).problems == []
+    db.close()
+
+
+def test_era5_file_gains_the_key_copy_at_its_first_mount(tmp_path: Path):
+    """Era 5 -> 6: no table changes shape. The copy of each encrypted
+    volume's key record and the guards on the volume row arrive on open; the
+    copy is written by the first mount the PIN opens, and from then on a
+    changed row is damage and not a wrong PIN."""
+    p = tmp_path / "era5.fs"
+    db = _open(p)
+    vol = ops.create_volume(db, "vault", pin=b"1234").id
+    plain = ops.create_volume(db, "plain").id
+    mid = ops.mount(db, vol, "/", ttl_ms=60_000, pin=b"1234")
+    ops.create_entry(db, mid, "/f", b"sealed")
+    ops.unmount(db, mid)
+    c = db.connection
+    for trigger in ("volume_guard_id", "volume_guard_key"):
+        c.execute(f"DROP TRIGGER {trigger}")
+    c.execute("DROP TABLE volume_key")
+    c.execute("DROP TABLE key_event")
+    c.execute("PRAGMA user_version = 5")
+    db.close()
+
+    db = _open(p)
+    c = db.connection
+    assert _user_version(db) == SCHEMA_ERA
+    assert ops.health_check(db) == []
+    assert c.execute("SELECT count(*) FROM volume_key").fetchone()[0] == 0
+    with pytest.raises(errors.BadKey):
+        ops.mount(db, vol, "/", ttl_ms=60_000, pin=b"nope")
+    mid = ops.mount(db, vol, "/", ttl_ms=60_000, pin=b"1234")
+    assert ops.read_all(db, mid, "/f") == b"sealed"
+    ops.unmount(db, mid)
+    ops.unmount(db, ops.mount(db, plain, "/", ttl_ms=60_000))
+    assert [e.op for e in ops.list_key_events(db, vol)] == ["adopt"]
+    copies = c.execute("SELECT volume_id FROM volume_key").fetchall()
+    assert [r[0] for r in copies] == [str(vol)]
+    with pytest.raises(sqlite3.DatabaseError):  # the guard is back
+        c.execute("UPDATE volume SET wrap_nonce = zeroblob(12)")
     db.close()
 
 
