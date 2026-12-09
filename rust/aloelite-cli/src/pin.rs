@@ -18,9 +18,36 @@ pub enum PinArg {
     Value(String),
 }
 
-/// Resolve the PIN. `Ok(None)` when no flag was given. `confirm` asks a
-/// prompted PIN twice (volume creation).
+/// What an empty PIN usually is, said wherever one is refused or fails.
+pub const EMPTY_PIN: &str = "the PIN is empty (an empty --pin-file, a pipe that was already \
+     read, or an empty variable reads as one)";
+
+/// Resolve the PIN. `Ok(None)` when no flag was given. `confirm` says the
+/// PIN is a new one (it will seal a volume): a prompted one is asked twice,
+/// and an empty one from any source is refused.
 pub fn read_pin(
+    pin: Option<&PinArg>,
+    pin_file: Option<&str>,
+    pin_env: Option<&str>,
+    confirm: bool,
+) -> Result<Option<Vec<u8>>> {
+    let found = read(pin, pin_file, pin_env, confirm)?;
+    if confirm && found.as_ref().is_some_and(Vec::is_empty) {
+        return fail(EMPTY_PIN);
+    }
+    Ok(found)
+}
+
+/// "wrong PIN", saying so when the PIN was empty: it was most likely never
+/// read at all.
+pub fn wrong_pin(pin: Option<&[u8]>) -> String {
+    match pin {
+        Some([]) => format!("wrong PIN: {EMPTY_PIN}"),
+        _ => "wrong PIN".to_owned(),
+    }
+}
+
+fn read(
     pin: Option<&PinArg>,
     pin_file: Option<&str>,
     pin_env: Option<&str>,

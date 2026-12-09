@@ -67,7 +67,12 @@ _SQL_GROUPS = ("resolution", "mutation", "validation", "recursive", "maintenance
 # the positions it changed; content_commit records each committed version's
 # size and chunk count; streams stage above STAGING_BASE. Manifests written by
 # earlier eras are full and read correctly as they stand.
-SCHEMA_ERA = 5
+#
+# Era 6: the key record's second copy and its guards (volume_key, key_event,
+# volume_guard_id, volume_guard_key). No table changes shape, so there is no
+# migration step; the bump is what keeps an older build, which would write a
+# key record without its copy, from opening the file.
+SCHEMA_ERA = 6
 
 
 class Templates:

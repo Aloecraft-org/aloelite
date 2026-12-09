@@ -193,6 +193,30 @@ IF OBJECT_ID('xattr', 'U') IS NULL CREATE TABLE xattr (
 );
 GO
 
+-- era 6. The key record's second copy and its log (schema.sql says why
+-- neither has a foreign key).
+IF OBJECT_ID('volume_key', 'U') IS NULL CREATE TABLE volume_key (
+  volume_id    varchar(64)   COLLATE Latin1_General_100_BIN2_UTF8 PRIMARY KEY,
+  root_node_id varchar(64)   COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+  enc_mode     varchar(16)   COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL
+                      CHECK (enc_mode IN ('convergent', 'random')),
+  wrapped_key  varbinary(max) NOT NULL CHECK (DATALENGTH(wrapped_key) = 48),
+  wrap_nonce   varbinary(max) NOT NULL CHECK (DATALENGTH(wrap_nonce) = 12),
+  digest       varbinary(max) NOT NULL CHECK (DATALENGTH(digest) = 32)
+);
+GO
+
+IF OBJECT_ID('key_event', 'U') IS NULL CREATE TABLE key_event (
+  event_id   varchar(64)   COLLATE Latin1_General_100_BIN2_UTF8 PRIMARY KEY,
+  volume_id  varchar(64)   COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL,
+  created_at bigint NOT NULL,
+  op         varchar(16)   COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL
+                    CHECK (op IN ('create', 'change_pin', 'adopt', 'restore')),
+  actor      varchar(1020) COLLATE Latin1_General_100_BIN2_UTF8,
+  digest     varbinary(max) NOT NULL
+);
+GO
+
 -- ----------------------------------------------------------------------------
 -- Indexes. SQL Server does not index a foreign key's referencing side by
 -- itself, and deleting a node or a chunk then scans these tables: hence the
@@ -209,6 +233,8 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'edge_to_any')
 CREATE INDEX edge_to_any      ON edge (to_id);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'edge_volume')
 CREATE INDEX edge_volume      ON edge (volume_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'key_event_volume')
+CREATE INDEX key_event_volume ON key_event (volume_id, created_at);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'lock_mount')
 CREATE INDEX lock_mount       ON lock (mount_id);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'node_volume')
@@ -281,6 +307,38 @@ BEGIN
   SET NOCOUNT ON;
   IF EXISTS (SELECT 1 FROM inserted WHERE access NOT IN ('ro', 'rw'))
     THROW 51000, 'ACC: unknown mount access mode', 1;
+END
+GO
+
+-- volume_guard_id and volume_guard_key of schema.sql, in one trigger. The
+-- watermark update of every write transaction names none of the five
+-- columns and returns at the first line.
+CREATE OR ALTER TRIGGER volume_guard_key ON volume AFTER UPDATE AS
+BEGIN
+  SET NOCOUNT ON;
+  IF NOT (UPDATE(volume_id) OR UPDATE(root_node_id) OR UPDATE(enc_mode)
+          OR UPDATE(wrapped_key) OR UPDATE(wrap_nonce)) RETURN;
+  IF EXISTS (SELECT 1 FROM inserted i
+             WHERE NOT EXISTS (SELECT 1 FROM deleted d WHERE d.volume_id = i.volume_id))
+    THROW 51000, 'key record: a volume_id never changes', 1;
+  IF EXISTS (SELECT 1 FROM inserted i
+             JOIN deleted d ON d.volume_id = i.volume_id
+             WHERE (i.enc_mode <> d.enc_mode
+                    OR (i.wrapped_key IS NULL AND d.wrapped_key IS NOT NULL)
+                    OR (i.wrapped_key IS NOT NULL AND d.wrapped_key IS NULL)
+                    OR i.wrapped_key <> d.wrapped_key
+                    OR (i.wrap_nonce IS NULL AND d.wrap_nonce IS NOT NULL)
+                    OR (i.wrap_nonce IS NOT NULL AND d.wrap_nonce IS NULL)
+                    OR i.wrap_nonce <> d.wrap_nonce
+                    OR (d.root_node_id IS NOT NULL AND i.root_node_id IS NOT NULL
+                        AND i.root_node_id <> d.root_node_id))
+               AND NOT EXISTS (SELECT 1 FROM volume_key k
+                               WHERE k.volume_id = i.volume_id
+                                 AND k.root_node_id = i.root_node_id
+                                 AND k.enc_mode = i.enc_mode
+                                 AND k.wrapped_key = i.wrapped_key
+                                 AND k.wrap_nonce = i.wrap_nonce))
+    THROW 51000, 'key record: the volume row must match its volume_key copy', 1;
 END
 GO
 
@@ -544,6 +602,21 @@ CREATE OR ALTER VIEW health_anomaly AS
   FROM volume v
   WHERE v.root_node_id IS NULL
      OR NOT EXISTS (SELECT 1 FROM node n WHERE n.node_id = v.root_node_id)
+  UNION ALL
+  SELECT 'key_record_damaged', v.volume_id
+  FROM volume v LEFT JOIN volume_key k ON k.volume_id = v.volume_id
+  WHERE (v.enc_mode = 'none'
+         AND (v.wrapped_key IS NOT NULL OR v.wrap_nonce IS NOT NULL
+              OR k.volume_id IS NOT NULL))
+     OR (v.enc_mode <> 'none'
+         AND (v.wrapped_key IS NULL OR v.wrap_nonce IS NULL
+              OR DATALENGTH(v.wrapped_key) <> 48 OR DATALENGTH(v.wrap_nonce) <> 12
+              OR (k.volume_id IS NOT NULL
+                  AND (v.root_node_id IS NULL
+                       OR k.root_node_id <> v.root_node_id
+                       OR k.enc_mode <> v.enc_mode
+                       OR k.wrapped_key <> v.wrapped_key
+                       OR k.wrap_nonce <> v.wrap_nonce))))
   UNION ALL
   SELECT 'cycle', a.node_id
   FROM node_ancestor a

@@ -46,6 +46,7 @@ from .descriptor import Descriptor
 from .models import (
     ContentPruneReport,
     DirEntry,
+    KeyEvent,
     LockInfo,
     MountInfo,
     NodeInfo,
@@ -136,6 +137,17 @@ class Aloelite:
 
     def change_pin(self, volume: VolumeId, old_pin: bytes, new_pin: bytes) -> None:
         ops.change_pin(self._db, volume, old_pin, new_pin)
+
+    def export_key_record(self, volume: VolumeId) -> bytes:
+        return ops.export_key_record(self._db, volume)
+
+    def restore_key_record(
+        self, volume: VolumeId, pin: bytes, record: bytes | None = None
+    ) -> None:
+        ops.restore_key_record(self._db, volume, pin, record)
+
+    def list_key_events(self, volume: VolumeId) -> builtins.list[KeyEvent]:
+        return ops.list_key_events(self._db, volume)
 
     def set_default_retention(self, volume: VolumeId, keep: int | None) -> None:
         """Keep-last-N for every entry of the volume with no policy of its

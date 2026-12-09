@@ -68,6 +68,46 @@ def test_the_pin_admits_a_client_and_its_session_is_a_token_and_a_cookie(client)
     assert status["mounted"] is True and status["ready"] is True
 
 
+def test_a_damaged_key_record_is_not_called_a_wrong_pin(start_server):
+    """Issue #91: with the key record changed on disk the right PIN cannot
+    open the volume, and the answer has to say why. "Wrong PIN" sends
+    someone to look for a PIN they already have."""
+    import pathlib
+    import sqlite3
+
+    server = start_server()
+    client = server.client()
+    vid = _vault(client)
+    damaged = 0
+    for path in pathlib.Path(server.root).rglob("*"):
+        if not (path.is_file() and _is_sqlite(path)):
+            continue
+        conn = sqlite3.connect(path)
+        try:
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'volume_key'"
+            ).fetchone():
+                continue  # the drive manager's own records, not a drive
+            for guard in ("volume_guard_id", "volume_guard_key"):
+                conn.execute(f"DROP TRIGGER IF EXISTS {guard}")
+            damaged += conn.execute(
+                "UPDATE volume SET wrap_nonce = zeroblob(12)"
+            ).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+    assert damaged == 1
+    r = client.post(f"/volumes/{vid}/mount", json_body={"mode": "direct", "pin": PIN})
+    assert r.status != 200
+    said = r.json()["error"]
+    assert "key record damaged" in said and "wrong" not in said.lower()
+
+
+def _is_sqlite(path) -> bool:
+    with open(path, "rb") as f:
+        return f.read(16) == b"SQLite format 3\x00"
+
+
 def test_a_plain_volume_has_no_token(client):
     vid = new_drive(client, "open")["volumes"][0]["id"]
     body = attach(client, vid)

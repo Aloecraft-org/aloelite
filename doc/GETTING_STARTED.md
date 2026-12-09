@@ -256,6 +256,7 @@ and the file itself:
 
 ```bash
 aloelite-admin -f vault.fs pin change            # rotate the PIN; data untouched
+aloelite -f vault.fs -v vault key export vault.key  # keep the key record outside the file
 aloelite-admin -f vault.fs snapshot before-upgrade
 aloelite-admin -f vault.fs export offsite.fs --dest-pin-env BACKUP_PIN
 aloelite-admin -f vault.fs verify --deep         # prove every chunk is intact

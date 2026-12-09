@@ -6,17 +6,19 @@ use zeroize::Zeroizing;
 use crate::crypto::{self, Cipher, EncMode};
 use crate::db::{Db, Session};
 use crate::errors::{FsError, Result};
-use crate::records::{MountInfo, VolumeInfo};
+use crate::keyrecord::{self, KeyRecord};
+use crate::records::{KeyEvent, MountInfo, VolumeInfo};
 use crate::resolve::resolve;
 use crate::templates::maintenance::PRUNE_CONTENT_CHUNKS;
 use crate::templates::mutation::{
-    CREATE_MOUNT, CREATE_NODE, CREATE_VOLUME, DELETE_VOLUME, DELETE_VOLUME_EDGES,
-    DELETE_VOLUME_LOCKS, DELETE_VOLUME_MOUNTS, DELETE_VOLUME_NODES, LINK_ROOT, RENEW_MOUNT,
-    SET_MOUNT_STATE, SET_VOLUME_RETENTION_KEEP, SET_VOLUME_RETENTION_ON_DELETE, UNLINK_ROOT,
-    UPDATE_VOLUME_CRYPTO,
+    CREATE_MOUNT, CREATE_NODE, CREATE_VOLUME, DELETE_KEY_EVENTS, DELETE_VOLUME,
+    DELETE_VOLUME_EDGES, DELETE_VOLUME_KEY, DELETE_VOLUME_LOCKS, DELETE_VOLUME_MOUNTS,
+    DELETE_VOLUME_NODES, INSERT_KEY_EVENT, INSERT_VOLUME_KEY, LINK_ROOT, RENEW_MOUNT,
+    RESTORE_VOLUME_CRYPTO, SET_MOUNT_STATE, SET_VOLUME_RETENTION_KEEP,
+    SET_VOLUME_RETENTION_ON_DELETE, UNLINK_ROOT, UPDATE_VOLUME_CRYPTO,
 };
 use crate::templates::resolution::{
-    GET_MOUNT, GET_VOLUME, GET_VOLUME_CRYPTO, LIST_MOUNTS, LIST_VOLUMES,
+    GET_MOUNT, GET_VOLUME, GET_VOLUME_CRYPTO, LIST_KEY_EVENTS, LIST_MOUNTS, LIST_VOLUMES,
 };
 use crate::templates::validation::{CHECK_RW_OVERLAP, CHECK_VOLUME_MOUNTED};
 use crate::types::{Access, MountId, MountState, NodeId, NodeType, VolumeId};
@@ -83,6 +85,9 @@ pub fn create_volume(
     } else {
         EncMode::None
     };
+    if let Some(pin) = pin {
+        require_pin(pin, "the PIN")?;
+    }
     let vid = db.txn(|db| {
         let vid = VolumeId(db.gen_id());
         let created_at = db.now_ns();
@@ -117,15 +122,15 @@ pub fn create_volume(
             let k_u = crypto::derive_unlock_key(pin, &h_v);
             let k_v = crypto::new_volume_key(db.rng());
             let (wrapped, wrap_nonce) = crypto::wrap_volume_key(&k_u, &k_v, db.rng());
-            db.run(
-                UPDATE_VOLUME_CRYPTO,
-                named_params! {
-                    ":volume": vid,
-                    ":enc_mode": mode.as_str(),
-                    ":wrapped_key": wrapped,
-                    ":wrap_nonce": wrap_nonce.as_slice(),
-                },
-            )?;
+            let record = KeyRecord {
+                volume_id: vid.0.clone(),
+                root_node_id: root.0.clone(),
+                enc_mode: mode.as_str().to_owned(),
+                wrapped_key: Some(wrapped),
+                wrap_nonce: Some(wrap_nonce.to_vec()),
+            };
+            write_key_copy(db, &record, "create")?;
+            update_volume_crypto(db, &record)?;
         }
         Ok(vid)
     })?;
@@ -138,34 +143,138 @@ pub fn create_volume(
 }
 
 /// Rotate an encrypted volume's PIN: unwrap `K_v` with the old `K_u`, re-wrap
-/// under the new one (fresh nonce). The volume key — and every chunk, address
-/// and dedup relationship — is unchanged, and live mounts are unaffected
-/// (they hold `K_v`, not `K_u`).
+/// under the new one (fresh nonce), on the volume row and its copy. The
+/// volume key — and every chunk, address and dedup relationship — is
+/// unchanged, and live mounts are unaffected (they hold `K_v`, not `K_u`).
+/// `bad_key` for a wrong old PIN, `corrupt` for a damaged key record, a
+/// usage error for an empty new PIN.
 pub fn change_pin(db: &mut Db, volume: &VolumeId, old_pin: &[u8], new_pin: &[u8]) -> Result<()> {
+    require_pin(new_pin, "the new PIN")?;
     db.txn(|db| {
         let crow = volume_crypto(db, volume)?;
-        if crow.enc_mode == EncMode::None {
+        let Some(record) = trusted_key_record(&crow, volume)? else {
             return Err(FsError::EncryptionRequired {
                 msg: "volume is not encrypted; no PIN to change".into(),
             });
-        }
-        let h_v = crypto::volume_hash(&volume.0, &crow.root.0);
-        let k_u_old = crypto::derive_unlock_key(old_pin, &h_v);
-        let k_v = crypto::unwrap_volume_key(&k_u_old, &crow.wrapped_key, &crow.wrap_nonce)
-            .map_err(|_| FsError::BadKey)?;
+        };
+        let k_v = unwrap(&record, old_pin).ok_or(FsError::BadKey)?;
+        let h_v = crypto::volume_hash(&record.volume_id, &record.root_node_id);
         let k_u_new = crypto::derive_unlock_key(new_pin, &h_v);
         let (wrapped, wrap_nonce) = crypto::wrap_volume_key(&k_u_new, &k_v, db.rng());
+        let record = KeyRecord {
+            wrapped_key: Some(wrapped),
+            wrap_nonce: Some(wrap_nonce.to_vec()),
+            ..record
+        };
+        write_key_copy(db, &record, "change_pin")?;
+        update_volume_crypto(db, &record)
+    })
+}
+
+/// An encrypted volume's key record as a small document to keep away from
+/// the file ([`keyrecord::encode`]). It is useless without the PIN, and with
+/// the PIN it puts a lost or damaged key record back
+/// ([`restore_key_record`]). `encryption_required` for a plain volume,
+/// `corrupt` when the record in the file is already damaged: a backup of
+/// that would restore nothing.
+pub fn export_key_record(db: &mut Db, volume: &VolumeId) -> Result<Vec<u8>> {
+    let crow = db.txn(|db| volume_crypto(db, volume))?;
+    match trusted_key_record(&crow, volume)? {
+        Some(record) => Ok(keyrecord::encode(&record)),
+        None => Err(FsError::EncryptionRequired {
+            msg: "volume is not encrypted; it has no key record".into(),
+        }),
+    }
+}
+
+/// Put a volume's key record back, on the volume row and its copy.
+///
+/// With `record` (an [`export_key_record`] document) that record is the
+/// candidate; without, the candidates are the two the file holds, the
+/// copy's and the volume row's, whichever matches the stored checksum
+/// first. The PIN is the judge: the first candidate it opens is written to
+/// both places, and nothing is written when it opens none (`bad_key`). So a
+/// wrong file, a wrong PIN or an export of another volume can never replace
+/// a record that works.
+///
+/// Restoring an export made before a `change_pin` brings that older PIN
+/// back; the volume key is the same either way. A usage error for a
+/// document that is not a whole export of this volume, `corrupt` when the
+/// file holds nothing to restore from or the record names a root that is
+/// not there.
+pub fn restore_key_record(
+    db: &mut Db,
+    volume: &VolumeId,
+    pin: &[u8],
+    record: Option<&[u8]>,
+) -> Result<()> {
+    let restored = db.txn(|db| {
+        let crow = volume_crypto(db, volume)?;
+        let candidates = match record {
+            Some(document) => {
+                let given = keyrecord::decode(document)?;
+                if given.volume_id != volume.0 {
+                    return Err(FsError::usage(format!(
+                        "this key export is of volume {}, not {volume}",
+                        given.volume_id
+                    )));
+                }
+                vec![given]
+            }
+            None => {
+                // The PIN does not vouch for enc_mode (it is not part of the
+                // seal), so the checksum goes first: a candidate it matches
+                // is tried before one it does not, and the copy before the
+                // row.
+                let mut found: Vec<KeyRecord> = [crow.copy.clone(), Some(crow.primary.clone())]
+                    .into_iter()
+                    .flatten()
+                    .filter(KeyRecord::well_formed)
+                    .collect();
+                found.sort_by_key(|c| crow.copy_digest.as_deref() != Some(c.digest().as_slice()));
+                if found.is_empty() {
+                    return Err(FsError::corrupt(format!(
+                        "the file holds no whole key record of volume {volume} to restore                          from; pass a key export"
+                    )));
+                }
+                found
+            }
+        };
+        let chosen = candidates
+            .into_iter()
+            .find(|c| unwrap(c, pin).is_some())
+            .ok_or(FsError::BadKey)?;
+        write_key_copy(db, &chosen, "restore")?;
         db.run(
-            UPDATE_VOLUME_CRYPTO,
+            RESTORE_VOLUME_CRYPTO,
             named_params! {
                 ":volume": volume,
-                ":enc_mode": crow.enc_mode.as_str(),
-                ":wrapped_key": wrapped,
-                ":wrap_nonce": wrap_nonce.as_slice(),
+                ":root": chosen.root_node_id,
+                ":enc_mode": chosen.enc_mode,
+                ":wrapped_key": chosen.wrapped_key,
+                ":wrap_nonce": chosen.wrap_nonce,
             },
         )?;
         Ok(())
-    })
+    });
+    match restored {
+        Err(e) if e.is_constraint() => Err(FsError::corrupt(format!(
+            "the key record names a root the file of volume {volume} does not hold"
+        ))),
+        other => other,
+    }
+}
+
+/// Every write of the volume's key record, oldest first: its creation, each
+/// `change_pin`, its adoption (the first mount of a volume encrypted before
+/// the file kept copies) and each restore. Empty for a plain volume and for
+/// one that does not exist.
+pub fn list_key_events(db: &mut Db, volume: &VolumeId) -> Result<Vec<KeyEvent>> {
+    db.all(
+        LIST_KEY_EVENTS,
+        named_params! { ":volume": volume },
+        KeyEvent::from_row,
+    )
 }
 
 pub fn list_volumes(db: &mut Db) -> Result<Vec<VolumeInfo>> {
@@ -252,6 +361,8 @@ pub fn delete_volume(db: &mut Db, volume: &VolumeId, force: bool) -> Result<()> 
         db.run(UNLINK_ROOT, p)?;
         db.run(DELETE_VOLUME_NODES, p)?;
         db.run(DELETE_VOLUME, p)?;
+        db.run(DELETE_VOLUME_KEY, p)?;
+        db.run(DELETE_KEY_EVENTS, p)?;
         db.run(PRUNE_CONTENT_CHUNKS, &[])?;
         Ok(())
     });
@@ -281,10 +392,14 @@ pub fn delete_volume(db: &mut Db, volume: &VolumeId, force: bool) -> Result<()> 
 /// per-mount token plus a memory-only sealed mount secret (so a re-attach
 /// within the process needs only the token and `N_m`, not the PIN); see
 /// [`Db::session`]. A wrong PIN is `bad_key`; a PIN on a plain volume, or
-/// none on an encrypted one, is `encryption_required`.
+/// none on an encrypted one, is `encryption_required`; a key record the file
+/// itself contradicts is `corrupt` ([`keyrecord::damage`]).
 pub fn mount(db: &mut Db, volume: &VolumeId, opts: &MountOptions<'_>) -> Result<MountId> {
     db.txn(|db| {
         let crow = volume_crypto(db, volume)?;
+        // before anything is resolved through it: a damaged record is not a
+        // wrong PIN, and a volume marked plain by damage must not be served
+        let record = trusted_key_record(&crow, volume)?;
         let anchor = resolve(db, &crow.root, opts.at)?.node; // mount point within the volume
         // D-4 admission policy: at most one rw mount per subtree by default.
         // Authorization, not correctness -- ids are safe under arbitrary
@@ -322,8 +437,8 @@ pub fn mount(db: &mut Db, volume: &VolumeId, opts: &MountOptions<'_>) -> Result<
                 ":holder": opts.holder,
             },
         )?;
-        match crow.enc_mode {
-            EncMode::None => {
+        match record {
+            None => {
                 if opts.pin.is_some() {
                     return Err(FsError::EncryptionRequired {
                         msg: "volume is not encrypted but a pin was given".into(),
@@ -332,16 +447,19 @@ pub fn mount(db: &mut Db, volume: &VolumeId, opts: &MountOptions<'_>) -> Result<
                 db.cipher = Cipher::identity();
                 db.session = None;
             }
-            mode => {
+            Some(record) => {
+                let mode = crow.enc_mode;
                 let Some(pin) = opts.pin else {
                     return Err(FsError::EncryptionRequired {
                         msg: "volume is encrypted; a pin is required".into(),
                     });
                 };
-                let h_v = crypto::volume_hash(&volume.0, &crow.root.0);
-                let k_u = crypto::derive_unlock_key(pin, &h_v);
-                let k_v = crypto::unwrap_volume_key(&k_u, &crow.wrapped_key, &crow.wrap_nonce)
-                    .map_err(|_| FsError::BadKey)?;
+                let k_v = unwrap(&record, pin).ok_or(FsError::BadKey)?;
+                if crow.copy.is_none() {
+                    // encrypted before the file kept copies: the PIN has
+                    // just shown this record is the good one
+                    write_key_copy(db, &record, "adopt")?;
+                }
                 db.cipher = Cipher::for_volume(&k_v, &volume.0, mode);
                 let token = crypto::new_token(db.rng());
                 let (mount_secret, session_nonce) =
@@ -447,11 +565,14 @@ pub fn list_mounts(
 // depth
 // ---------------------------------------------------------------------------
 
+/// A volume's crypto row: the key record on the volume row, and its
+/// `volume_key` copy when it has one.
 struct VolumeCrypto {
     root: NodeId,
     enc_mode: EncMode,
-    wrapped_key: Vec<u8>,
-    wrap_nonce: Vec<u8>,
+    primary: KeyRecord,
+    copy: Option<KeyRecord>,
+    copy_digest: Option<Vec<u8>>,
 }
 
 /// The volume's crypto row, or `not_found` for a missing volume or one with
@@ -466,25 +587,143 @@ fn volume_crypto(db: &mut Db, volume: &VolumeId) -> Result<VolumeCrypto> {
             let enc_mode = EncMode::parse(&mode).ok_or_else(|| {
                 FsError::corrupt(format!("volume {volume} has enc_mode {mode:?}"))
             })?;
-            Ok((
+            let Some(root) = root else { return Ok(None) };
+            let primary = KeyRecord {
+                volume_id: r.get("volume_id")?,
+                root_node_id: root.0.clone(),
+                enc_mode: mode,
+                wrapped_key: r.get("wrapped_key")?,
+                wrap_nonce: r.get("wrap_nonce")?,
+            };
+            let copy_digest: Option<Vec<u8>> = r.get("copy_digest")?;
+            let copy = match copy_digest {
+                None => None,
+                Some(_) => Some(KeyRecord {
+                    volume_id: primary.volume_id.clone(),
+                    root_node_id: r.get("copy_root_node_id")?,
+                    enc_mode: r.get("copy_enc_mode")?,
+                    wrapped_key: r.get("copy_wrapped_key")?,
+                    wrap_nonce: r.get("copy_wrap_nonce")?,
+                }),
+            };
+            Ok(Some(VolumeCrypto {
                 root,
                 enc_mode,
-                r.get::<_, Option<Vec<u8>>>("wrapped_key")?,
-                r.get::<_, Option<Vec<u8>>>("wrap_nonce")?,
-            ))
+                primary,
+                copy,
+                copy_digest,
+            }))
         },
     )?;
-    match row {
-        Some((Some(root), enc_mode, wrapped_key, wrap_nonce)) => Ok(VolumeCrypto {
-            root,
-            enc_mode,
-            wrapped_key: wrapped_key.unwrap_or_default(),
-            wrap_nonce: wrap_nonce.unwrap_or_default(),
-        }),
-        _ => Err(FsError::not_found(format!(
-            "volume {volume} or its root not found"
-        ))),
+    row.flatten()
+        .ok_or_else(|| FsError::not_found(format!("volume {volume} or its root not found")))
+}
+
+/// The volume's key record, once the file agrees with itself about it;
+/// `None` for a plain volume. `corrupt` when it does not, which is a
+/// different thing from a wrong PIN (`bad_key`) and must never be reported
+/// as one.
+fn trusted_key_record(crow: &VolumeCrypto, volume: &VolumeId) -> Result<Option<KeyRecord>> {
+    if let Some(reason) = keyrecord::damage(
+        &crow.primary,
+        crow.copy.as_ref(),
+        crow.copy_digest.as_deref(),
+    ) {
+        return Err(FsError::corrupt(format!(
+            "key record damaged: {reason} (volume {volume})"
+        )));
     }
+    Ok((crow.enc_mode != EncMode::None).then(|| crow.primary.clone()))
+}
+
+/// `K_v` if `pin` opens `record`.
+fn unwrap(record: &KeyRecord, pin: &[u8]) -> Option<crypto::Key32> {
+    let h_v = crypto::volume_hash(&record.volume_id, &record.root_node_id);
+    let k_u = crypto::derive_unlock_key(pin, &h_v);
+    crypto::unwrap_volume_key(
+        &k_u,
+        record.wrapped_key.as_deref().unwrap_or_default(),
+        record.wrap_nonce.as_deref().unwrap_or_default(),
+    )
+    .ok()
+}
+
+/// Write the record's copy and its `key_event` row. The caller writes the
+/// volume row AFTER this: `volume_guard_key` refuses any other order.
+fn write_key_copy(db: &mut Db, record: &KeyRecord, op: &str) -> Result<()> {
+    let digest = record.digest();
+    db.run(
+        DELETE_VOLUME_KEY,
+        named_params! { ":volume": record.volume_id },
+    )?;
+    db.run(
+        INSERT_VOLUME_KEY,
+        named_params! {
+            ":volume": record.volume_id,
+            ":root": record.root_node_id,
+            ":enc_mode": record.enc_mode,
+            ":wrapped_key": record.wrapped_key,
+            ":wrap_nonce": record.wrap_nonce,
+            ":digest": digest.as_slice(),
+        },
+    )?;
+    let id = db.gen_id();
+    let created_at = db.now_ns();
+    db.run(
+        INSERT_KEY_EVENT,
+        named_params! {
+            ":id": id,
+            ":volume": record.volume_id,
+            ":created_at": created_at,
+            ":op": op,
+            ":actor": actor(),
+            ":digest": digest.as_slice(),
+        },
+    )?;
+    Ok(())
+}
+
+/// The volume row's key and nonce, as `create_volume` and `change_pin` set
+/// them (the mode and the root stay as they are).
+fn update_volume_crypto(db: &mut Db, record: &KeyRecord) -> Result<()> {
+    db.run(
+        UPDATE_VOLUME_CRYPTO,
+        named_params! {
+            ":volume": record.volume_id,
+            ":enc_mode": record.enc_mode,
+            ":wrapped_key": record.wrapped_key,
+            ":wrap_nonce": record.wrap_nonce,
+        },
+    )?;
+    Ok(())
+}
+
+/// Who is writing a key record, for `key_event`: engine, host, process.
+/// A build with no host to ask (wasm) says only the engine.
+fn actor() -> String {
+    let engine = concat!("rust/", env!("CARGO_PKG_VERSION"));
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .ok()
+            .map(|h| h.trim().replace(' ', "_"))
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "-".to_owned());
+        format!("{engine} host={host} pid={}", std::process::id())
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        engine.to_owned()
+    }
+}
+
+/// An empty PIN is what a spent pipe or an empty `--pin-file` reads as, and
+/// a volume sealed under it looks encrypted while anyone can open it.
+fn require_pin(pin: &[u8], what: &str) -> Result<()> {
+    if pin.is_empty() {
+        return Err(FsError::usage(format!("{what} is empty")));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

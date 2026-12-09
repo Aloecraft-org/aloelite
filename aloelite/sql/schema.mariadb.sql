@@ -175,6 +175,27 @@ CREATE TABLE IF NOT EXISTS xattr (
   FOREIGN KEY (node_id) REFERENCES node (node_id) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_nopad_bin;
 
+-- era 6. The key record's second copy and its log (schema.sql says why
+-- neither has a foreign key).
+CREATE TABLE IF NOT EXISTS volume_key (
+  volume_id    varchar(64) PRIMARY KEY,
+  root_node_id varchar(64) NOT NULL,
+  enc_mode     varchar(16) NOT NULL CHECK (enc_mode IN ('convergent', 'random')),
+  wrapped_key  longblob NOT NULL CHECK (length(wrapped_key) = 48),
+  wrap_nonce   longblob NOT NULL CHECK (length(wrap_nonce) = 12),
+  digest       longblob NOT NULL CHECK (length(digest) = 32)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_nopad_bin;
+
+CREATE TABLE IF NOT EXISTS key_event (
+  event_id   varchar(64) PRIMARY KEY,
+  volume_id  varchar(64) NOT NULL,
+  created_at bigint NOT NULL,
+  op         varchar(16) NOT NULL
+                    CHECK (op IN ('create', 'change_pin', 'adopt', 'restore')),
+  actor      varchar(1020),
+  digest     longblob NOT NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_nopad_bin;
+
 -- ----------------------------------------------------------------------------
 -- Indexes. MariaDB has no partial index: the reference's "WHERE archived = 0"
 -- indexes cover every edge here. InnoDB indexes a foreign key's referencing
@@ -186,6 +207,7 @@ CREATE INDEX IF NOT EXISTS edge_from_name   ON edge (from_id, name, to_id);
 CREATE INDEX IF NOT EXISTS edge_to_active   ON edge (to_id);
 CREATE INDEX IF NOT EXISTS edge_to_any      ON edge (to_id);
 CREATE INDEX IF NOT EXISTS edge_volume      ON edge (volume_id);
+CREATE INDEX IF NOT EXISTS key_event_volume ON key_event (volume_id, created_at);
 CREATE INDEX IF NOT EXISTS lock_mount       ON `lock` (mount_id);
 
 -- ----------------------------------------------------------------------------
@@ -295,6 +317,31 @@ BEFORE UPDATE ON mount FOR EACH ROW
 BEGIN
   IF NEW.access NOT IN ('ro', 'rw') THEN
     SIGNAL SQLSTATE '23000' SET MESSAGE_TEXT = 'ACC: unknown mount access mode';
+  END IF;
+END
+//
+
+-- volume_guard_id and volume_guard_key of schema.sql, in one trigger. It
+-- fires on every update of a volume row, the watermark's included, and
+-- compares five short values then.
+CREATE OR REPLACE TRIGGER volume_guard_key
+BEFORE UPDATE ON volume FOR EACH ROW
+BEGIN
+  IF NOT (NEW.volume_id <=> OLD.volume_id) THEN
+    SIGNAL SQLSTATE '23000' SET MESSAGE_TEXT = 'key record: a volume_id never changes';
+  END IF;
+  IF (NOT (NEW.enc_mode <=> OLD.enc_mode
+           AND NEW.wrapped_key <=> OLD.wrapped_key
+           AND NEW.wrap_nonce <=> OLD.wrap_nonce)
+      OR (OLD.root_node_id IS NOT NULL AND NEW.root_node_id IS NOT NULL
+          AND NEW.root_node_id <> OLD.root_node_id))
+     AND NOT EXISTS (SELECT 1 FROM volume_key k
+                     WHERE k.volume_id = NEW.volume_id
+                       AND k.root_node_id = NEW.root_node_id
+                       AND k.enc_mode = NEW.enc_mode
+                       AND k.wrapped_key = NEW.wrapped_key
+                       AND k.wrap_nonce = NEW.wrap_nonce) THEN
+    SIGNAL SQLSTATE '23000' SET MESSAGE_TEXT = 'key record: the volume row must match its volume_key copy';
   END IF;
 END
 //
@@ -523,6 +570,21 @@ CREATE OR REPLACE VIEW health_anomaly AS
   FROM volume v
   WHERE v.root_node_id IS NULL
      OR NOT EXISTS (SELECT 1 FROM node n WHERE n.node_id = v.root_node_id)
+  UNION ALL
+  SELECT 'key_record_damaged', v.volume_id
+  FROM volume v LEFT JOIN volume_key k ON k.volume_id = v.volume_id
+  WHERE (v.enc_mode = 'none'
+         AND (v.wrapped_key IS NOT NULL OR v.wrap_nonce IS NOT NULL
+              OR k.volume_id IS NOT NULL))
+     OR (v.enc_mode <> 'none'
+         AND (v.wrapped_key IS NULL OR v.wrap_nonce IS NULL
+              OR length(v.wrapped_key) <> 48 OR length(v.wrap_nonce) <> 12
+              OR (k.volume_id IS NOT NULL
+                  AND (v.root_node_id IS NULL
+                       OR k.root_node_id <> v.root_node_id
+                       OR k.enc_mode <> v.enc_mode
+                       OR k.wrapped_key <> v.wrapped_key
+                       OR k.wrap_nonce <> v.wrap_nonce))))
   UNION ALL
   SELECT 'cycle', a.node_id
   FROM node_ancestor a

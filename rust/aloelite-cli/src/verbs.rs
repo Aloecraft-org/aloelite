@@ -206,6 +206,13 @@ fn dispatch(db: &mut Db, g: &Globals, cmd: Option<&Command>, file: &str) -> Resu
                 Some("check") => pin_check(db, g),
                 _ => fail("unknown pin command"),
             },
+            "key" => match cmd.sub.map(|s| s.name) {
+                Some("export") => key_export(db, g, cmd.arg("out")),
+                Some("import") => key_restore(db, g, cmd.arg("src")),
+                Some("repair") => key_restore(db, g, None),
+                Some("log") => key_log(db, g),
+                _ => fail("unknown key command"),
+            },
             other => fail(format!("unknown command {other}")),
         },
         Scope::Mount => with_session(db, g, |db, m| match cmd.verb.name {
@@ -299,14 +306,17 @@ fn mount_session(db: &mut Db, g: &Globals) -> Result<MountId> {
         }
         pin = Some(pin::prompt(false)?);
     }
-    Ok(ops::mount(
+    match ops::mount(
         db,
         &vol,
         &MountOptions {
             pin: pin.as_deref(),
             ..MountOptions::default()
         },
-    )?)
+    ) {
+        Err(FsError::BadKey) => fail(pin::wrong_pin(pin.as_deref())),
+        other => Ok(other?),
+    }
 }
 
 fn stdin_unless_terminal() -> Result<Vec<u8>> {
@@ -672,6 +682,79 @@ fn volume_create(db: &mut Db, g: &Globals, name: &str) -> Result<i32> {
     Ok(0)
 }
 
+/// The PIN a file-scope verb needs: the flags, else a prompt.
+fn given_pin(g: &Globals) -> Result<Vec<u8>> {
+    match read_pin(
+        g.pin.as_ref(),
+        g.pin_file.as_deref(),
+        g.pin_env.as_deref(),
+        false,
+    )? {
+        Some(pin) => Ok(pin),
+        None if pin::tty_available() => pin::prompt(false),
+        None => fail("no PIN given and no terminal to prompt"),
+    }
+}
+
+/// `key export [OUT]`: the -v volume's key record, to keep away from the
+/// file. To OUT (created 0600), or to stdout with no OUT or `-`.
+fn key_export(db: &mut Db, g: &Globals, out: Option<&str>) -> Result<i32> {
+    let vol = select_volume(db, g.volume.as_deref())?;
+    let doc = ops::export_key_record(db, &vol)?;
+    let Some(out) = out.filter(|o| *o != "-") else {
+        let mut stdout = std::io::stdout();
+        stdout.write_all(&doc)?;
+        stdout.flush()?;
+        return Ok(0);
+    };
+    // 0600: useless without the PIN, but nobody else's business either
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(out)?.write_all(&doc)?;
+    println!("key record of volume {} -> {out}", vol.0);
+    Ok(0)
+}
+
+/// `key import SRC` and `key repair`: put the key record back, from an
+/// export or from the copy the file keeps. Only a record the PIN opens is
+/// written.
+fn key_restore(db: &mut Db, g: &Globals, src: Option<&str>) -> Result<i32> {
+    let vol = select_volume(db, g.volume.as_deref())?;
+    let doc = src.map(std::fs::read).transpose()?;
+    let pin = given_pin(g)?;
+    match ops::restore_key_record(db, &vol, &pin, doc.as_deref()) {
+        Err(FsError::BadKey) => {
+            return fail(format!(
+                "{}; nothing was changed",
+                pin::wrong_pin(Some(&pin))
+            ));
+        }
+        other => other?,
+    }
+    println!("key record of volume {} restored", vol.0);
+    Ok(0)
+}
+
+/// `key log`: every write of the -v volume's key record, oldest first.
+fn key_log(db: &mut Db, g: &Globals) -> Result<i32> {
+    let vol = select_volume(db, g.volume.as_deref())?;
+    for e in ops::list_key_events(db, &vol)? {
+        println!(
+            "{}  {:<10}  {}  {}",
+            minute_utc(Some(e.created_at)),
+            e.op,
+            &e.checksum[..16],
+            e.actor.as_deref().unwrap_or("-")
+        );
+    }
+    Ok(0)
+}
+
 fn pin_check(db: &mut Db, g: &Globals) -> Result<i32> {
     let vol = select_volume(db, g.volume.as_deref())?;
     if !is_encrypted(db, &vol)? {
@@ -699,7 +782,7 @@ fn pin_check(db: &mut Db, g: &Globals) -> Result<i32> {
         },
     ) {
         Ok(m) => ops::unmount(db, &m)?,
-        Err(FsError::BadKey) => return fail("wrong PIN"),
+        Err(FsError::BadKey) => return fail(pin::wrong_pin(pin.as_deref())),
         Err(e) => return Err(e.into()),
     }
     println!("ok");

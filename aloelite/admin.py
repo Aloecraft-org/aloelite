@@ -24,16 +24,16 @@ from .cli import (
     _version,
     _volume_line,
 )
-from .pin import PinError, add_pin_arguments, read_pin
+from .pin import EMPTY_PIN, PinError, add_pin_arguments, read_pin
 
 
 def _prompt_new_pin(args) -> bytes:
     """New PIN: --new-pin-env/--new-pin-file for scripts, else getpass with
     confirmation (setting a PIN blind is unrecoverable if mistyped)."""
     try:
-        p = read_pin(None, args.new_pin_file, args.new_pin_env)
+        p = read_pin(None, args.new_pin_file, args.new_pin_env, confirm=True)
     except PinError as e:
-        raise SystemExit(_fail(str(e)))
+        raise SystemExit(_fail(f"new PIN: {e}"))
     if p is not None:
         return p
     try:
@@ -45,6 +45,8 @@ def _prompt_new_pin(args) -> bytes:
     first = getpass.getpass("New PIN: ")
     if getpass.getpass("Confirm new PIN: ") != first:
         raise SystemExit(_fail("PINs did not match"))
+    if not first:
+        raise SystemExit(_fail(f"new PIN: {EMPTY_PIN}"))
     return first.encode()
 
 
@@ -295,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
         return _fail(str(e))
     except errors.FsError as e:
         return _fail(f"{e.code}: {e}")
+    except ValueError as e:  # the engine's word for a caller's mistake
+        return _fail(str(e))
     except OSError as e:
         return _fail(f"{type(e).__name__}: {e}")
 

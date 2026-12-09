@@ -19,6 +19,13 @@ import os
 _PROMPT = object()
 
 
+# What an empty PIN usually is, said wherever one is refused or fails.
+EMPTY_PIN = (
+    "the PIN is empty (an empty --pin-file, a pipe that was already read, "
+    "or an empty variable reads as one)"
+)
+
+
 class PinError(Exception):
     """A PIN source was specified but could not be read."""
 
@@ -32,7 +39,18 @@ def read_pin(
 ) -> bytes | None:
     """Resolve a PIN from the three standard flags, in precedence order.
     A bare --pin (no SECRET) prompts via getpass on a terminal. Returns
-    None if no flag was given."""
+    None if no flag was given. `confirm` says the PIN is a new one (it will
+    seal a volume): a prompted one is asked twice, and an empty one from any
+    source is refused."""
+    found = _read(pin, pin_file, pin_env, confirm)
+    if confirm and found is not None and len(found) == 0:
+        raise PinError(EMPTY_PIN)
+    return found
+
+
+def _read(
+    pin: object | None, pin_file: str | None, pin_env: str | None, confirm: bool
+) -> bytes | None:
     if pin is _PROMPT:
         # Prompt on the controlling terminal (/dev/tty), like ssh/sudo do,
         # so a piped stdin (data flowing through the command) still allows
@@ -87,7 +105,7 @@ def add_pin_arguments(parser) -> None:
     )
 
 
-__all__ = ["read_pin", "add_pin_arguments", "PinError"]
+__all__ = ["read_pin", "add_pin_arguments", "PinError", "EMPTY_PIN"]
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #
 # Licensed under the Apache License, Version 2.0 (the "License");

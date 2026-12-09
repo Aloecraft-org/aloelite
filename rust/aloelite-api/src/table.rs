@@ -34,6 +34,18 @@ pub const OPS: &[Op] = &[
         args: &["volume", "old_pin", "new_pin"],
     },
     Op {
+        name: "export_key_record",
+        args: &["volume"],
+    },
+    Op {
+        name: "restore_key_record",
+        args: &["volume", "pin", "record"],
+    },
+    Op {
+        name: "list_key_events",
+        args: &["volume"],
+    },
+    Op {
         name: "set_default_retention",
         args: &["volume", "keep"],
     },

@@ -60,7 +60,7 @@ def _indexes(script: str) -> dict[str, tuple[str, str]]:
 
 def test_the_reference_schema_is_read_at_all():
     reference = (SQL / REFERENCE).read_text()
-    assert len(_tables(reference)) == 10
+    assert len(_tables(reference)) == 12
     assert "node_id" in _tables(reference)["node"]
     assert "directory_listing" in _views(reference)
 

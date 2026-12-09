@@ -89,6 +89,8 @@ pub const TABLES: &[&str] = &[
     "mount",
     "`lock`",
     "xattr",
+    "volume_key",
+    "key_event",
 ];
 
 /// How many prepared statements the driver keeps: more than the engine has

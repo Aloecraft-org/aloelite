@@ -226,6 +226,17 @@ fn engine_op<S: Surface>(
             )?;
             S::unit()
         }
+        "export_key_record" => S::bytes(&ops::export_key_record(db, &a.volume("volume")?)?),
+        "restore_key_record" => {
+            ops::restore_key_record(
+                db,
+                &a.volume("volume")?,
+                &a.bytes("pin")?,
+                a.opt_bytes("record")?.as_deref(),
+            )?;
+            S::unit()
+        }
+        "list_key_events" => S::record(&ops::list_key_events(db, &a.volume("volume")?)?),
         "set_default_retention" => {
             ops::set_default_retention(db, &a.volume("volume")?, a.opt_int("keep")?)?;
             S::unit()

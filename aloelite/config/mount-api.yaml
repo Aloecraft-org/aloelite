@@ -90,6 +90,9 @@ records:
     { id: LockId, mount: MountId, node: NodeId, expires_at: "Timestamp?" }
   Anomaly:
     { kind: string, id: string, note: "rows from health_check; empty = healthy" }
+  KeyEvent:
+    { volume: VolumeId, created_at: Timestamp, op: string, actor: "string?", checksum: string,
+      note: "one write of a volume's key record. op is create, change_pin, adopt (the first mount of a volume encrypted before the file kept a copy of the record) or restore. actor is the engine and process that wrote it, as that host spelled them. checksum is the record's, lowercase hex: two events with the same one left the same record." }
   PruneReport:
     { nodes_pruned: int, locks_pruned: int }
   ContentPruneReport:
@@ -160,8 +163,42 @@ operations:
       params:  { fs: FsHandle, volume: VolumeId, old_pin: bytes, new_pin: bytes }
       returns: none
       flags:   { mutates: true, atomic: true, locks: false }
-      raises:  [not_found, encryption_required, bad_key]
-      note:    "PIN rotation: unwrap K_v with old K_u, re-wrap under new K_u (fresh N_wrap). K_v immutable; EncryptionRequired on 'none', BadKey on wrong old pin. Live mounts unaffected."
+      raises:  [not_found, encryption_required, bad_key, corrupt]
+      note:    "PIN rotation: unwrap K_v with old K_u, re-wrap under new K_u (fresh N_wrap), on the volume row and its copy. K_v immutable; EncryptionRequired on 'none', BadKey on wrong old pin, corrupt on a damaged key record (see mount). An empty new_pin is refused as a caller error, as an empty pin is at create_volume: it is what a spent pipe reads as. Live mounts unaffected."
+    export_key_record:
+      params:  { fs: FsHandle, volume: VolumeId }
+      returns: bytes
+      flags:   { mutates: false, atomic: true, locks: false }
+      raises:  [not_found, encryption_required, corrupt]
+      note: >
+        An encrypted volume's key record (volume_id, root_node_id, enc_mode,
+        wrapped_key, wrap_nonce) as a small JSON document with a checksum,
+        the same bytes from every engine (conformance vectors, key_record).
+        It is useless without the PIN and is meant to be kept away from the
+        store: restore_key_record puts it back. encryption_required for a
+        plain volume; corrupt when the record in the store is already
+        damaged.
+    restore_key_record:
+      params:  { fs: FsHandle, volume: VolumeId, pin: bytes, record: "bytes?" }
+      returns: void
+      flags:   { mutates: true, atomic: true, locks: false }
+      raises:  [not_found, bad_key, corrupt]
+      note: >
+        Puts a volume's key record back, on the volume row and on its copy.
+        With `record` (an export_key_record document, refused as a caller
+        error when it is not a whole export of this volume) that record is
+        the candidate; without, the candidates are the copy and the volume
+        row, whichever matches the stored checksum first. The pin is the
+        judge: the first candidate it opens is written to both places, and
+        nothing is written when it opens none (bad_key). An export made
+        before a change_pin brings that older PIN back. corrupt when the
+        store holds nothing whole to restore from, or the record names a
+        root the store does not hold.
+    list_key_events:
+      params:  { fs: FsHandle, volume: VolumeId }
+      returns: "[KeyEvent]"
+      flags:   { mutates: false, atomic: true, locks: false }
+      note:    "every write of the volume's key record, oldest first. Empty for a plain volume and for one that does not exist. delete_volume removes the volume's events with it."
     set_default_retention:
       params:  { fs: FsHandle, volume: VolumeId, keep: "int?" }
       returns: void
@@ -216,7 +253,7 @@ operations:
                  allow_overlap: "bool?", holder: "string?" }
       returns: MountId
       flags:   { mutates: true, atomic: true, locks: false }
-      raises:  [not_found, mount_conflict, bad_key, encryption_required]
+      raises:  [not_found, mount_conflict, bad_key, encryption_required, corrupt]
       note: >
         `at` defaults to the volume root; ttl per ACC-3. Era 2 (D-4): access
         is 'rw' (default) or 'ro'; principal is an optional tenant/user
@@ -233,7 +270,14 @@ operations:
         cipher is connection-scoped every later operation re-checks it
         against its volume: mounting a second volume replaces the cipher,
         so a stale mount on the first now fails with encryption_required
-        rather than reading ciphertext as plaintext. Era 4: holder names the
+        rather than reading ciphertext as plaintext. Era 6: an encrypted
+        volume's key record is kept twice (the volume row and its volume_key
+        copy, with a checksum). A record the store itself contradicts, by
+        differing from the copy and from the checksum, by not being whole,
+        or by sitting on a volume marked unencrypted, is corrupt, never
+        bad_key: the pin is not tried, and restore_key_record repairs it. A
+        volume encrypted before era 6 gets its copy here, once the pin has
+        opened it. Era 4: holder names the
         process holding the mount; the engine stores it and never reads it.
         Both FUSE daemons write `linux boot=<boot_id> pidns=<pid namespace
         inode> pid=<pid> start=<starttime> host=<hostname>` (boot_id from
@@ -666,7 +710,7 @@ operations:
     health_check:
       params:  { fs: FsHandle }
       returns: [Anomaly]
-      note:    "surfaces health_anomaly rows; empty list = consistent"
+      note:    "surfaces health_anomaly rows; empty list = consistent. key_record_damaged names a volume whose key record is not whole, differs from its copy, or sits on a volume marked unencrypted."
 
 # ----------------------------------------------------------------------------
 # id-addressed variants
