@@ -21,6 +21,7 @@
 //!   app       what every route shares
 //!   routes    the route table
 //!   service, drives, files   the routes
+//!   health    the probes: live, ready, detail, metrics
 //!   mounted_files   the files routes through a host mount
 
 // A refusal is an axum Response all the way up; it is the cold path, so its
@@ -33,6 +34,7 @@ mod dav;
 mod davlock;
 mod drives;
 mod files;
+mod health;
 mod host_mounts;
 mod mounted_files;
 mod mounts;
@@ -329,6 +331,7 @@ fn run() -> Result<(), String> {
             host: host.clone(),
             port,
             tls: tls.as_ref().map(|m| m.kind.to_owned()),
+            not_after: tls.as_ref().and_then(|m| tls::expires(&m.cert)),
         }),
         cookie_auth: auth == "cookie",
         webdav,
@@ -337,6 +340,7 @@ fn run() -> Result<(), String> {
         preflight,
         users,
         mounts,
+        health: health::Health::default(),
     });
     for mounted in host_mounts::auto_mount_all(&app) {
         match mounted {

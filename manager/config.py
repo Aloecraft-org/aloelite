@@ -13,6 +13,8 @@ Entry points:
   Config.get(name)                      a setting's value, or its default
   Config.admin                          the configured admin's (name, hash), or None
   check(config)                         the rules that span settings
+  watch(raw), duration(raw)             replication.watch as (bucket, seconds)
+                                        pairs, and one of its durations
   chunk_size_range(config)              the chunk sizes a new volume may have
   default_path(root)                    where the file is looked for
   size(raw), human_size(n)              a byte count as the file spells it,
@@ -25,6 +27,8 @@ Configurable values:
   MIN_DRIVE_SIZE                        the smallest limit on a drive's size
   DEFAULT_CHUNK_SIZE                    a new volume's chunk size, unless chosen
   CHUNK_SIZE_CEILING                    the largest chunk size any host may allow
+  DURATION_SUFFIXES                     the suffixes a duration may carry
+  HEALTH_CACHE_SECONDS, DISK_FREE_MIN, TLS_DAYS   the probes' defaults
   SETTINGS                              every setting: name, type, default,
                                         environment variable, the values it
                                         may take, whether it is a secret, and
@@ -85,6 +89,12 @@ DEFAULT_CHUNK_SIZE = 1 << 20
 # this is the largest power of two below that.
 CHUNK_SIZE_CEILING = 1 << 29
 
+DURATION_SUFFIXES = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+
+HEALTH_CACHE_SECONDS = 10
+DISK_FREE_MIN = 10
+TLS_DAYS = 14
+
 
 class ConfigError(ValueError):
     """The file or the environment says something this build cannot honour.
@@ -102,6 +112,39 @@ def size(raw: Any) -> int:
     if suffix not in SIZE_SUFFIXES:
         raise ValueError(text)
     return int(digits) * SIZE_SUFFIXES[suffix]
+
+
+def duration(raw: Any) -> int:
+    """A duration as the file spells it: seconds, or a count with s, m, h
+    or d (`900`, `15m`, `1h`)."""
+    text = str(raw).strip()
+    digits = text.rstrip("smhdSMHD")
+    suffix = text[len(digits) :].lower()
+    if not digits.isascii() or not digits.isdigit() or suffix not in DURATION_SUFFIXES:
+        raise ValueError(text)
+    return int(digits) * DURATION_SUFFIXES[suffix]
+
+
+def watch(raw: str) -> list[tuple[str, int]]:
+    """replication.watch as (bucket, the longest it may go without a write,
+    in seconds), in the order written: `backups=1h, logs=900`."""
+    out: list[tuple[str, int]] = []
+    for part in (p.strip() for p in (raw or "").split(",")):
+        if not part:
+            continue
+        bucket, eq, age = part.partition("=")
+        bucket = bucket.strip()
+        try:
+            seconds = duration(age) if eq else 0
+        except ValueError:
+            seconds = 0
+        if not bucket or seconds < 1 or any(b == bucket for b, _ in out):
+            raise ConfigError(
+                f"replication.watch: '{part}' must be BUCKET=AGE, where AGE is "
+                "seconds or a count with s, m, h or d (backups=1h)"
+            )
+        out.append((bucket, seconds))
+    return out
 
 
 def human_size(n: int) -> str:
@@ -281,6 +324,74 @@ SETTINGS: tuple[Setting, ...] = (
         "what one client can make each of them cost.",
         runtime=True,
     ),
+    Setting(
+        "health.cache_seconds",
+        int,
+        HEALTH_CACHE_SECONDS,
+        "ALOELITE_HEALTH_CACHE_SECONDS",
+        "How long the probes under /health keep the picture they took of the "
+        "drives, so that a probe in a loop does not open every drive each "
+        "time. 0 takes it afresh on every request.",
+    ),
+    Setting(
+        "health.disk_free_min",
+        int,
+        DISK_FREE_MIN,
+        "ALOELITE_HEALTH_DISK_FREE_MIN",
+        "The share of the data folder's disk, in percent, that has to be "
+        "free; below it the drive manager reports degraded. 0: never.",
+    ),
+    Setting(
+        "health.tls_days",
+        int,
+        TLS_DAYS,
+        "ALOELITE_HEALTH_TLS_DAYS",
+        "How many days before its TLS certificate expires the drive manager "
+        "reports degraded. 0: never.",
+    ),
+    Setting(
+        "health.token",
+        str,
+        None,
+        "ALOELITE_HEALTH_TOKEN",
+        "With sign-in on, a monitoring service reads /health/detail and "
+        "/health/metrics by sending this as `Authorization: Bearer ...`, "
+        "since it holds no session.",
+        secret=True,
+    ),
+    Setting(
+        "metrics.enabled",
+        bool,
+        False,
+        "ALOELITE_METRICS",
+        "Serve Prometheus metrics at /health/metrics.",
+    ),
+    Setting(
+        "metrics.per_volume",
+        bool,
+        False,
+        "ALOELITE_METRICS_PER_VOLUME",
+        "Also report one series per volume. Off by default: a host with "
+        "many volumes makes many series.",
+    ),
+    Setting(
+        "replication.watch",
+        str,
+        None,
+        "ALOELITE_REPLICATION_WATCH",
+        "Buckets a replica writes to through S3, and the longest each may go "
+        "without a write before the drive manager reports degraded: "
+        "`backups=1h, logs=15m`.",
+    ),
+    Setting(
+        "replication.litestream_metrics",
+        str,
+        None,
+        "ALOELITE_REPLICATION_LITESTREAM_METRICS",
+        "Where a litestream on this host that replicates drive files serves "
+        "its metrics (its `addr`): http://127.0.0.1:9090/metrics. The drive "
+        "manager reports what it says of each drive.",
+    ),
 )
 
 _BY_NAME = {s.name: s for s in SETTINGS}
@@ -429,6 +540,25 @@ def check(config: Config) -> None:
             "be at least 1 byte and no more than the largest, and the "
             f"largest no more than {human_size(CHUNK_SIZE_CEILING)}"
         )
+    cache = config.get("health.cache_seconds")
+    if cache < 0:
+        raise ConfigError(f"health.cache_seconds is {cache}: use 0 or more")
+    free = config.get("health.disk_free_min")
+    if not 0 <= free <= 100:
+        raise ConfigError(
+            f"health.disk_free_min is {free}: it is a percentage, 0 (never) to 100"
+        )
+    days = config.get("health.tls_days")
+    if days < 0:
+        raise ConfigError(f"health.tls_days is {days}: use 0 (never) or more")
+    watch(config.get("replication.watch") or "")
+    scrape = config.get("replication.litestream_metrics") or ""
+    if scrape and not scrape.startswith("http://"):
+        raise ConfigError(
+            f"replication.litestream_metrics is '{scrape}': give an http:// "
+            "address, as litestream's `addr` serves it "
+            "(http://127.0.0.1:9090/metrics)"
+        )
 
 
 def chunk_size_range(config: Config) -> tuple[int, int, int]:
@@ -477,9 +607,13 @@ __all__ = [
     "CONFIG_ENV",
     "CONFIG_NAME",
     "DEFAULT_CHUNK_SIZE",
+    "DISK_FREE_MIN",
+    "DURATION_SUFFIXES",
+    "HEALTH_CACHE_SECONDS",
     "MIN_DRIVE_SIZE",
     "SETTINGS",
     "SIZE_SUFFIXES",
+    "TLS_DAYS",
     "WHO",
     "Config",
     "ConfigError",
@@ -487,9 +621,11 @@ __all__ = [
     "check",
     "chunk_size_range",
     "default_path",
+    "duration",
     "human_size",
     "load",
     "size",
+    "watch",
 ]
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
 #
