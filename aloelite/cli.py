@@ -632,6 +632,24 @@ def _cmd_mounts(fs: Aloelite, args) -> int:
     return 0
 
 
+def _cmd_store_status(fs: Aloelite | None, args) -> int:
+    """`status`: the store's state for a monitoring service. It opens the
+    store itself (aloelite/status.py), because a store that is missing or
+    does not answer is an answer here, not a failure: `fs` is not used."""
+    from . import status
+
+    if args.json and args.prom:
+        return _fail("--json and --prom are mutually exclusive")
+    picture = status.take(args.file)
+    if args.json:
+        print(status.to_json(picture))
+    elif args.prom:
+        print(status.prometheus(picture), end="")
+    else:
+        print(status.text(picture))
+    return status.exit_code(picture)
+
+
 # -- wiring ------------------------------------------------------------------
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
@@ -794,6 +812,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("mounts", help="list durable mounts in the file")
     p.add_argument("--all", action="store_true", help="include retired mounts")
 
+    p = sub.add_parser(
+        "status",
+        help="the store's state for a monitoring service: its volumes and the "
+        "sessions on them (exit 0 ok, 3 degraded, 1 down)",
+    )
+    p.add_argument("--json", action="store_true", help="print it as JSON")
+    p.add_argument(
+        "--prom",
+        action="store_true",
+        help="print it as Prometheus text, for node_exporter's textfile collector",
+    )
+
     return ap
 
 
@@ -812,6 +842,7 @@ _MOUNT_VERBS = {
 _FS_VERBS = {
     "volumes": _cmd_volumes,
     "mounts": _cmd_mounts,
+    "status": _cmd_store_status,
     "prune": _cmd_prune,
     "volume": _cmd_volume,
     "pin": _cmd_pin,
@@ -858,6 +889,8 @@ def main(argv: list[str] | None = None) -> int:
         volume_cmd = args.cmd == "volume" and args.volume_cmd in ("create", "set")
         if not (bare or volume_cmd):
             return _fail(_RETENTION_SCOPE)
+    if args.cmd == "status":
+        return _cmd_store_status(None, args)
     if not bare and is_file(args.file) and not os.path.exists(args.file):
         return _fail(
             f"{args.file}: no such file (run 'aloelite -f {args.file}' to create it)"

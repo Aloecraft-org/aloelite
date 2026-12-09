@@ -23,6 +23,7 @@
 //!   S3::from_env()          the frontend ALOELITE_S3 asks for, or why not
 //!   serve(app, request)     every request the manager's own routes leave
 //!   S3::status(app)         GET /s3
+//!   S3::serves(..), S3::last_write(vid)   what the probes ask (health.rs)
 //!   is_bucket_path(path)    whether a path is the frontend's (the gate)
 //!
 //! Configurable values:
@@ -309,6 +310,16 @@ impl S3 {
             "unresolved": self.row(None),
             "volumes": volumes,
         })
+    }
+
+    /// Whether the volume is served as a bucket now.
+    pub fn serves(&self, app: &App, rec: &VolumeRecord, records: &[VolumeRecord]) -> bool {
+        self.bucket_state(app, rec, records).is_none()
+    }
+
+    /// When the volume was last written to through S3, since the start.
+    pub fn last_write(&self, vid: &str) -> Option<f64> {
+        self.rows().get(&Some(vid.to_owned()))?.last_write
     }
 
     /// Why a volume is not served, one of NOT_SERVED, or None: it is.

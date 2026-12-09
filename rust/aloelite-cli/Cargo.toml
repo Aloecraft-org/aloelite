@@ -28,5 +28,10 @@ aloelite-mssql = { path = "../aloelite-mssql" }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+# `status` asks whether a session's holder is still alive, which only
+# Linux can say; the check is aloelite-fuse's own (holder.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+aloelite-fuse = { path = "../aloelite-fuse" }
+
 [dev-dependencies]
 serde_norway = { workspace = true }

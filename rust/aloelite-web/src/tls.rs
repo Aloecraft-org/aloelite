@@ -14,6 +14,7 @@
 //!   server_config(material)                        a rustls config for it
 //!   ensure_self_signed(root, host)                 <root>/tls's pair
 //!   fingerprint(der)                               SHA-256, as clients show it
+//!   expires(cert)                                  when it stops being valid
 //!
 //! Configurable values:
 //!   MAX_DAYS    a self-signed certificate's life: macOS refuses longer
@@ -244,6 +245,13 @@ fn covers(cert_path: &Path, host: &str) -> bool {
 
 fn read_cert(path: &Path) -> Result<CertificateDer<'static>, String> {
     CertificateDer::from_pem_file(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// When the certificate at `path` expires, in Unix seconds: what
+/// GET /health/detail reports and warns about.
+pub fn expires(path: &Path) -> Option<f64> {
+    let der = read_cert(path).ok()?;
+    Some(not_after(&der)?.unix_timestamp() as f64)
 }
 
 /// The certificate's notAfter: tbsCertificate's fifth field (sixth with

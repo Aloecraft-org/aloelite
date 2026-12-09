@@ -117,10 +117,12 @@ pub async fn status(State(app): State<Shared>, req: Req) -> Response {
             "local": LOOPBACK.contains(&l.host.as_str()),
         })
     });
+    let overall = crate::health::overall(&app).await;
     json(
         200,
         json!({
             "version": VERSION,
+            "overall": overall,
             "checkout": Value::Null,
             "started": app.started,
             "mounts": {

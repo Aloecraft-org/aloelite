@@ -241,6 +241,13 @@ impl State {
         })
     }
 
+    /// Whether the database answers: what GET /health/ready asks.
+    pub fn answers(&self) -> bool {
+        self.con()
+            .query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
+            .is_ok()
+    }
+
     pub(crate) fn con(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.con.lock().unwrap_or_else(|p| p.into_inner())
     }

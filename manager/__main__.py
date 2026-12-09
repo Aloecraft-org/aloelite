@@ -95,6 +95,21 @@ def _tls_kind() -> str:
     return "self-signed"
 
 
+def _tls_not_after(ssl_context) -> float | None:
+    """When the certificate of `ssl_context` (cert, key) expires, in Unix
+    seconds; None for plain HTTP or a certificate that cannot be read."""
+    if not ssl_context:
+        return None
+    from cryptography import x509
+
+    try:
+        with open(ssl_context[0], "rb") as f:
+            cert = x509.load_pem_x509_certificate(f.read())
+    except (OSError, ValueError):
+        return None
+    return cert.not_valid_after_utc.timestamp()
+
+
 def _tls_context(host: str, users: bool = False):
     """Resolve TLS material, or refuse to serve credentials in the clear.
 
@@ -238,6 +253,8 @@ def main() -> int:
         "tls": _tls_kind() if ssl_context else None,
         "local": host in _LOOPBACK,
     }
+    # when the certificate it serves expires, for GET /health/detail
+    app.config["TLS_NOT_AFTER"] = _tls_not_after(ssl_context)
     display_host = "localhost" if host in ("127.0.0.1", "::1") else host
     print(f"aloelite drive manager: {scheme}://{display_host}:{port}/")
     print(f"  data root: {ALOELITE_ROOT}")

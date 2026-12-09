@@ -2852,3 +2852,74 @@ Not done:
   Rust.
 - `.claude/CLAUDE.md` still says eight crates; that is a PROPOSAL pull
   request of its own.
+
+## 2026-12-03 a dev build for the lkx cluster
+
+Plan: the owner wants a dev build on main to start the lkx cluster on
+(thread "Cut a dev build for the lkx cluster"). Dev was green with no open
+PRs. Two gaps, and he chose to fix both before the cut: (1) `.technoproj`
+still said 0.5.0, already released, so the merge would cut
+`v0.5.0-dev.27`, which sorts below 0.5.0; (2) a dev build takes only the
+first row of release.yml's matrix (linux x86_64 gnu), per ALIGNMENT.md §7,
+so it ships nothing for his ARM64 t4g.nano boxes.
+Steps: 1. bump to 0.5.1 with an unreleased entry (branch -1, into dev);
+2. technoproj PR so §7 lets a dev build also take linux arm64 gnu;
+3. aloelite release.yml slice plus the re-copied ALIGNMENT.md (branch -2,
+into dev, after 2); 4. the dev to main PR.
+
+Done (step 1): version 0.5.1 in .technoproj, pyproject.toml,
+rust/Cargo.toml and the workspace crates in Cargo.lock; a 0.5.1 entry,
+`status: unreleased`, whose summary points at `planned`; regenerated.
+`technoproj release dev-tag --if-changed` now prints `v0.5.1-dev.27`.
+
+Learned: the SQL backends merged into dev (#57, #59, #76, #78, #80) have no
+changelog bullets, in `planned` or anywhere. To add before 0.5.1 ships.
+
+## 2026-12-08 probes for a monitoring service
+
+Plan: the owner asked for probes a monitoring service can poll: up and
+ready, plus drives, volumes, FUSE mounts, what is serving, replication
+(thread "Propose observability probes for aloelite"). The proposal went to
+him as a document first; he answered "do all of it". One branch, one pull
+request into dev, Rust server first and the Python server held to it by
+`conformance/manager/test_health.py`.
+Steps: 1. `/health/live`, `/health/ready`, `/health/detail` and `overall`
+on `/health/status` in `aloelite-web`; 2. the same in `manager/`; 3. opt-in
+metrics, watched S3 buckets, the litestream pointer; 4. `aloelite status`
+in both commands, held by `cli.yaml`; 5. api-spec, REFERENCE.md, changelog.
+
+Done: all five. New files `rust/aloelite-web/src/health.rs`,
+`manager/health.py`, `aloelite/status.py`, `rust/aloelite-cli/src/status.rs`,
+`conformance/manager/test_health.py` (32 tests, both servers). The rule:
+`down` only when the process cannot do its job (page, store, state file,
+fatal preflight), and only that turns `/health/ready` to 503; `degraded`
+when something a person set up is not working (a drive file gone or
+unreadable, a dead mount or session, low disk, a certificate near its end,
+a watched bucket gone quiet, litestream sync errors); a choice (detached,
+mounts off) is neither.
+
+Differs from the proposal document:
+- Metrics are at `/health/metrics`, not `/metrics`: a path at the root
+  would take a bucket name from the S3 frontend. The setting is
+  `metrics.enabled`, because YAML reads the key `on` as true.
+- `aloelite status` exits 0 ok, 3 degraded, 1 down. The contract already
+  gives 2 to a usage error.
+- `health.token` lets a monitor read detail and metrics with a Bearer
+  header instead of an admin session.
+- Detail lists the engine's mount rows as `sessions` (source manager,
+  mount or external), beside the volume's FUSE `mount`. This shows the
+  mounts issue #72 is about; it does not stop an attach over one.
+- Litestream publishes no lag metric. The pointer reports its sizes and
+  sync counts per database and degrades on a sync error count that rose.
+
+Checks: pytest 1,347 passed, 3 skipped; `cargo test --workspace`;
+`conformance/manager` 270 passed on the Rust server; the WASI check of
+`aloelite-cli`; ruff, cargo fmt, clippy, technoproj check and the three
+changelog checks.
+
+Not done: the cost on aarch64 is not measured; the page does not show
+`overall`; no restart of a dead mount child (the probe only reports it).
+
+Learned: after a mount child is killed, its session's holder is seen gone
+before the Python supervisor reaps the child, so `overall` turns degraded
+one poll before `mount.state` says dead. The test waits for `mount.dead`.

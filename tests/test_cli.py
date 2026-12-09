@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from aloelite.aloelite import Aloelite
@@ -340,6 +342,163 @@ def test_volume_delete_destroys_one_volume_and_refuses_what_is_unsafe(fsfile, ca
         run("-f", fsfile, "volume", "--force", "delete", "vol")
     assert usage.value.code == 2
     assert [n for n, _ in _volumes(fsfile)] == ["vol", "twin"]
+
+
+# -- status: the store's state for a monitoring service ----------------------
+# The same cases, by the same names, as rust/aloelite-cli/tests/cli.rs.
+
+
+def _status(capsys, *argv):
+    """(exit code, stdout) of `status`, the earlier output dropped."""
+    capsys.readouterr()
+    code = run(*argv)
+    return code, capsys.readouterr().out
+
+
+def _a_dead_holder() -> str:
+    """This process as a holder, under the pid of a process that has ended."""
+    import subprocess
+    import sys
+
+    from aloelite.holder import identity
+
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    mine = identity()
+    if mine is None:
+        pytest.skip("this host cannot say who holds a mount (no /proc)")
+    return mine.replace(f"pid={os.getpid()} ", f"pid={child.pid} ")
+
+
+def test_status_of_a_healthy_store(fsfile, capsys):
+    import json
+
+    from aloelite.holder import identity
+
+    if identity() is None:
+        pytest.skip("this host cannot say who holds a mount (no /proc)")
+    with Aloelite(fsfile) as fs:
+        fs.mount("vol", holder=identity())  # held: this process is alive
+        code, out = _status(capsys, "-f", fsfile, "status")
+        assert code == 0
+        assert out.splitlines() == [f"{fsfile}: ok", "  vol  sessions=1 dead=0"]
+
+        code, out = _status(capsys, "-f", fsfile, "status", "--json")
+        assert code == 0
+        body = json.loads(out)
+        assert set(body) == {"overall", "reasons", "checked_at", "store", "volumes"}
+        assert body["overall"] == "ok" and body["reasons"] == []
+        assert body["store"]["ref"] == fsfile
+        assert body["store"]["kind"] == "file"
+        assert body["store"]["file_bytes"] == os.path.getsize(fsfile)
+        assert body["store"]["wal_bytes"] >= 0
+        assert body["store"]["roundtrip_ms"] > 0
+        (vol,) = body["volumes"]
+        assert vol["name"] == "vol" and vol["encrypted"] is False
+        (session,) = vol["sessions"]
+        assert set(session) == {"id", "path", "host", "pid", "lease_left_s", "state"}
+        assert session["state"] == "ok"
+        assert session["pid"] == os.getpid()
+        assert session["path"] == "/"
+        assert session["lease_left_s"] is None
+
+        code, out = _status(capsys, "-f", fsfile, "status", "--prom")
+        assert code == 0
+        store = f'store="{fsfile}"'
+        assert f"aloelite_store_up{{{store}}} 1" in out.splitlines()
+        assert f"aloelite_store_degraded{{{store}}} 0" in out.splitlines()
+        assert f"aloelite_store_volumes{{{store}}} 1" in out.splitlines()
+        assert (
+            f'aloelite_store_sessions{{{store},volume="vol",state="ok"}} 1'
+            in out.splitlines()
+        )
+        assert (
+            f'aloelite_store_sessions{{{store},volume="vol",state="dead"}} 0'
+            in out.splitlines()
+        )
+        assert out.count("# TYPE aloelite_store_sessions gauge") == 1
+
+
+def test_status_of_a_missing_store_is_down(tmp_path, capsys):
+    import json
+
+    gone = str(tmp_path / "none.fs")
+    code, out = _status(capsys, "-f", gone, "status")
+    assert code == 1
+    assert out.splitlines() == [f"{gone}: down", "  no such file"]
+
+    code, out = _status(capsys, "-f", gone, "status", "--json")
+    assert code == 1
+    body = json.loads(out)
+    assert body["overall"] == "down"
+    assert body["reasons"] == [{"kind": "store.missing", "detail": "no such file"}]
+    assert body["store"]["file_bytes"] is None
+    assert body["store"]["roundtrip_ms"] is None
+    assert body["volumes"] == []
+
+    code, out = _status(capsys, "-f", gone, "status", "--prom")
+    assert code == 1
+    samples = [line for line in out.splitlines() if not line.startswith("#")]
+    assert samples == [f'aloelite_store_up{{store="{gone}"}} 0']
+    assert not os.path.exists(gone)  # asking does not make it
+
+
+@pytest.mark.sqlite_only  # a server backend never opens the file
+def test_status_of_a_file_that_is_no_store_is_down(tmp_path, capsys):
+    import json
+
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"not a database, whatever is asked of it\n" * 40)
+    code, out = _status(capsys, "-f", str(path), "status", "--json")
+    assert code == 1
+    body = json.loads(out)
+    assert body["overall"] == "down"
+    assert [r["kind"] for r in body["reasons"]] == ["store.unreachable"]
+
+
+def test_status_sees_a_dead_session(fsfile, capsys):
+    import json
+
+    with Aloelite(fsfile) as fs:
+        fs.mount("vol", holder=_a_dead_holder())
+    code, out = _status(capsys, "-f", fsfile, "status", "--json")
+    assert code == 3
+    body = json.loads(out)
+    assert body["overall"] == "degraded"
+    (vol,) = body["volumes"]
+    assert [s["state"] for s in vol["sessions"]] == ["dead"]
+    assert body["reasons"] == [
+        {
+            "kind": "session.dead",
+            "detail": body["reasons"][0]["detail"],
+            "volume": vol["id"],
+        }
+    ]
+    code, out = _status(capsys, "-f", fsfile, "status")
+    assert code == 3
+    assert out.splitlines() == [f"{fsfile}: degraded", "  vol  sessions=1 dead=1"]
+    code, out = _status(capsys, "-f", fsfile, "status", "--prom")
+    assert code == 3
+    assert f'aloelite_store_degraded{{store="{fsfile}"}} 1' in out.splitlines()
+
+
+def test_status_sees_a_lease_that_ran_out(fsfile, capsys):
+    import json
+    import time
+
+    with Aloelite(fsfile) as fs:
+        fs.mount("vol", ttl_ms=1)  # nobody renews it
+    time.sleep(0.05)
+    code, out = _status(capsys, "-f", fsfile, "status", "--json")
+    assert code == 3
+    (session,) = json.loads(out)["volumes"][0]["sessions"]
+    assert session["state"] == "dead"
+    assert session["lease_left_s"] < 0
+
+
+def test_status_takes_one_format(fsfile, capsys):
+    assert run("-f", fsfile, "status", "--json", "--prom") == 1
+    assert "mutually exclusive" in capsys.readouterr().err
 
 
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>

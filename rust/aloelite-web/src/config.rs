@@ -7,9 +7,11 @@
 //!
 //! Entry points:
 //!   load(path, env)          read the file, apply the environment
-//!   Config::int / str        a setting's value, or its default
+//!   Config::int / str / on   a setting's value, or its default
 //!   Config::admin()          the configured admin's (name, hash), or None
 //!   check(&config)           the rules that span settings
+//!   watch(raw), duration(raw)  replication.watch as (bucket, seconds) pairs,
+//!                            and one of its durations
 //!   chunk_size_range(&cfg)   (smallest, largest, default) chunk size
 //!   size(raw), human_size(n) a byte count as the file spells it, and as a
 //!                            person reads it
@@ -22,6 +24,8 @@
 //!   DEFAULT_CHUNK_SIZE       a new volume's chunk size, unless chosen
 //!   CHUNK_SIZE_CEILING       the largest chunk size any host may allow
 //!   THROTTLE_AFTER, THROTTLE_SECONDS, FOREVER   sign-in pause defaults
+//!   DURATION_SUFFIXES        the suffixes a duration may carry
+//!   HEALTH_CACHE_SECONDS, DISK_FREE_MIN, TLS_DAYS   the probes' defaults
 //!   SETTINGS                 every setting: name, kind, default, variable
 //!
 //! Fan-out: SETTINGS. A new setting is one line there.
@@ -45,6 +49,11 @@ pub const CHUNK_SIZE_CEILING: i64 = 1 << 29;
 pub const THROTTLE_AFTER: i64 = 5;
 pub const THROTTLE_SECONDS: i64 = 60;
 pub const FOREVER: i64 = -1;
+pub const DURATION_SUFFIXES: &[(&str, i64)] =
+    &[("", 1), ("s", 1), ("m", 60), ("h", 3600), ("d", 86400)];
+pub const HEALTH_CACHE_SECONDS: i64 = 10;
+pub const DISK_FREE_MIN: i64 = 10;
+pub const TLS_DAYS: i64 = 14;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -52,6 +61,7 @@ pub enum Kind {
     Int,
     Size,
     Who,
+    Bool,
 }
 
 pub struct Setting {
@@ -171,6 +181,54 @@ pub const SETTINGS: &[Setting] = &[
         Fallback::Int(16 << 20),
         "ALOELITE_POLICY_CHUNK_SIZE_MAX",
     ),
+    s(
+        "health.cache_seconds",
+        Kind::Int,
+        Fallback::Int(HEALTH_CACHE_SECONDS),
+        "ALOELITE_HEALTH_CACHE_SECONDS",
+    ),
+    s(
+        "health.disk_free_min",
+        Kind::Int,
+        Fallback::Int(DISK_FREE_MIN),
+        "ALOELITE_HEALTH_DISK_FREE_MIN",
+    ),
+    s(
+        "health.tls_days",
+        Kind::Int,
+        Fallback::Int(TLS_DAYS),
+        "ALOELITE_HEALTH_TLS_DAYS",
+    ),
+    s(
+        "health.token",
+        Kind::Str,
+        Fallback::None,
+        "ALOELITE_HEALTH_TOKEN",
+    ),
+    s(
+        "metrics.enabled",
+        Kind::Bool,
+        Fallback::Int(0),
+        "ALOELITE_METRICS",
+    ),
+    s(
+        "metrics.per_volume",
+        Kind::Bool,
+        Fallback::Int(0),
+        "ALOELITE_METRICS_PER_VOLUME",
+    ),
+    s(
+        "replication.watch",
+        Kind::Str,
+        Fallback::None,
+        "ALOELITE_REPLICATION_WATCH",
+    ),
+    s(
+        "replication.litestream_metrics",
+        Kind::Str,
+        Fallback::None,
+        "ALOELITE_REPLICATION_LITESTREAM_METRICS",
+    ),
 ];
 
 const fn s(name: &'static str, kind: Kind, default: Fallback, env: &'static str) -> Setting {
@@ -236,6 +294,11 @@ impl Config {
                 _ => None,
             },
         }
+    }
+
+    /// A yes/no setting.
+    pub fn on(&self, name: &str) -> bool {
+        self.int(name) != 0
     }
 
     /// (username, password hash) of the built-in admin, or None when no
@@ -417,6 +480,14 @@ fn coerce(setting: &Setting, raw: Raw, at: &str) -> Result<Option<Value>, Config
             }
             Value::Str(v)
         }
+        Kind::Bool => match raw {
+            Raw::Bool(b) => Value::Int(b as i64),
+            other => match other.text().trim().to_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => Value::Int(1),
+                "0" | "false" | "no" | "off" | "" => Value::Int(0),
+                _ => return Err(bad("bool")),
+            },
+        },
     }))
 }
 
@@ -566,7 +637,71 @@ pub fn check(config: &Config, admin: bool) -> Result<(), ConfigError> {
             human_size(CHUNK_SIZE_CEILING)
         )));
     }
+    let cache = config.int("health.cache_seconds");
+    if cache < 0 {
+        return Err(ConfigError(format!(
+            "health.cache_seconds is {cache}: use 0 or more"
+        )));
+    }
+    let free = config.int("health.disk_free_min");
+    if !(0..=100).contains(&free) {
+        return Err(ConfigError(format!(
+            "health.disk_free_min is {free}: it is a percentage, 0 (never) to 100"
+        )));
+    }
+    let days = config.int("health.tls_days");
+    if days < 0 {
+        return Err(ConfigError(format!(
+            "health.tls_days is {days}: use 0 (never) or more"
+        )));
+    }
+    watch(&config.str("replication.watch").unwrap_or_default())?;
+    let scrape = config
+        .str("replication.litestream_metrics")
+        .unwrap_or_default();
+    if !scrape.is_empty() && !scrape.starts_with("http://") {
+        return Err(ConfigError(format!(
+            "replication.litestream_metrics is '{scrape}': give an http:// address, as              litestream's `addr` serves it (http://127.0.0.1:9090/metrics)"
+        )));
+    }
     Ok(())
+}
+
+/// A duration as the file spells it: seconds, or a count with s, m, h or d.
+pub fn duration(raw: &str) -> Option<i64> {
+    let text = raw.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (digits, suffix) = text.split_at(split);
+    if digits.is_empty() {
+        return None;
+    }
+    let unit = DURATION_SUFFIXES
+        .iter()
+        .find(|(s, _)| s.eq_ignore_ascii_case(suffix))?
+        .1;
+    digits.parse::<i64>().ok()?.checked_mul(unit)
+}
+
+/// replication.watch as (bucket, the longest it may go without a write, in
+/// seconds), in the order written: `backups=1h, logs=900`.
+pub fn watch(raw: &str) -> Result<Vec<(String, i64)>, ConfigError> {
+    let mut out: Vec<(String, i64)> = Vec::new();
+    for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let bad = || {
+            ConfigError(format!(
+                "replication.watch: '{part}' must be BUCKET=AGE, where AGE is seconds or a                  count with s, m, h or d (backups=1h)"
+            ))
+        };
+        let (bucket, age) = part.split_once('=').ok_or_else(bad)?;
+        let (bucket, age) = (bucket.trim(), duration(age).ok_or_else(bad)?);
+        if bucket.is_empty() || age < 1 || out.iter().any(|(b, _)| b == bucket) {
+            return Err(bad());
+        }
+        out.push((bucket.to_owned(), age));
+    }
+    Ok(out)
 }
 
 /// (smallest, largest, default) chunk size of a new volume on this host.
@@ -601,5 +736,23 @@ mod tests {
         assert_eq!(c.str("policy.create_drive").as_deref(), Some("nobody"));
         let env = |k: &str| (k == "ALOELITE_POLICY_MAX_UPLOAD_SIZE").then(|| "lots".to_owned());
         assert!(load(None, &env).is_err());
+    }
+
+    #[test]
+    fn yes_no_settings_and_the_watch_list() {
+        let env = |k: &str| (k == "ALOELITE_METRICS").then(|| "yes".to_owned());
+        assert!(load(None, &env).unwrap().on("metrics.enabled"));
+        assert!(!load(None, &|_| None).unwrap().on("metrics.enabled"));
+        let env = |k: &str| (k == "ALOELITE_METRICS").then(|| "maybe".to_owned());
+        assert!(load(None, &env).is_err());
+        assert_eq!(
+            watch("backups=1h, logs=900").unwrap(),
+            vec![("backups".to_owned(), 3600), ("logs".to_owned(), 900)]
+        );
+        assert_eq!(duration("2d"), Some(172_800));
+        assert!(watch("backups").is_err());
+        assert!(watch("backups=soon").is_err());
+        assert!(watch("a=1,a=2").is_err());
+        assert!(watch("").unwrap().is_empty());
     }
 }
