@@ -778,7 +778,12 @@ def _build_path(db: Db, node: NodeId, stop_at: NodeId | None) -> str:
     if not rows:
         raise NotFound(node=node)
     if not rows[-1]["is_root"]:
-        # walk hit the depth bound or a null-parent without reaching a root
+        if rows[-1]["parent_id"] is None:
+            # the walk ran out of placements: the node, or an ancestor, was
+            # removed. A node can outlive its last placement (an open file
+            # after unlink), so this is not_found, as the spec says.
+            raise NotFound("node has no active placement", node=node)
+        # a parent that is not there, or the depth bound
         raise Corrupt("ancestor chain does not reach a volume root", node=node)
     names: list[str] = []
     reached = stop_at is None

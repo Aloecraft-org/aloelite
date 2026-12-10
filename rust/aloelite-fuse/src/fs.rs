@@ -90,7 +90,8 @@ impl AloeFuse {
 
 /// One open file handle. The overlay behind a `Rw` handle is shared per
 /// inode and lives in [`Inner::overlays`], keyed by inode; the handle only
-/// names it.
+/// names it. No handle keeps a path: a file can be renamed while open, so
+/// each use asks the inode where its file is now (issue #96).
 enum Handle {
     /// `O_RDONLY`: a ranged stream reader.
     Read { desc: Descriptor, inode: u64 },
@@ -99,14 +100,9 @@ enum Handle {
         desc: Descriptor,
         pos: u64,
         inode: u64,
-        path: String,
     },
     /// `O_WRONLY | O_APPEND`: a buffered append batcher.
-    Append {
-        buf: Vec<u8>,
-        inode: u64,
-        path: String,
-    },
+    Append { buf: Vec<u8>, inode: u64 },
     /// `O_RDWR` or a partial `O_WRONLY`: random access over the shared
     /// per-inode [`Overlay`].
     Rw { inode: u64 },
@@ -184,9 +180,10 @@ impl Inner {
     }
 
     // -- shared overlay -----------------------------------------------------
-    fn open_overlay(&mut self, inode: u64, path: &str) -> Result<()> {
+    fn open_overlay(&mut self, inode: u64) -> Result<()> {
         if !self.overlays.contains_key(&inode) {
-            let ov = Overlay::new(&mut self.db, &self.mount, path)?;
+            let node = self.node(inode)?;
+            let ov = Overlay::new(&mut self.db, &self.mount, node)?;
             self.overlays.insert(inode, ov);
         }
         self.overlays.get_mut(&inode).unwrap().refs += 1;
@@ -227,11 +224,17 @@ impl Inner {
     }
 
     fn commit_append(&mut self, fh: u64) -> Result<()> {
-        if let Some(Handle::Append { buf, path, .. }) = self.open.get_mut(&fh)
+        if let Some(Handle::Append { buf, inode }) = self.open.get_mut(&fh)
             && !buf.is_empty()
         {
+            let inode = *inode;
+            // Resolve before taking the bytes, so a failed lookup leaves
+            // them buffered.
+            let path = self.path(inode)?;
+            let Some(Handle::Append { buf, .. }) = self.open.get_mut(&fh) else {
+                unreachable!("handle kind is stable for a fh");
+            };
             let data = std::mem::take(buf);
-            let path = path.clone();
             aloelite_core::ops::append(&mut self.db, &self.mount, &path, &data)?;
         }
         Ok(())
@@ -608,17 +611,15 @@ impl Inner {
                 desc,
                 pos: 0,
                 inode,
-                path: path.to_owned(),
             }
         } else if acc == libc::O_WRONLY && (flags & libc::O_APPEND) != 0 {
             Handle::Append {
                 buf: Vec::new(),
                 inode,
-                path: path.to_owned(),
             }
         } else {
             // O_RDWR, or a plain O_WRONLY partial overwrite: shared overlay
-            self.open_overlay(inode, path)?;
+            self.open_overlay(inode)?;
             if (flags & libc::O_TRUNC) != 0 {
                 let mut ov = self.overlays.remove(&inode).unwrap();
                 let r = ov.truncate(&mut self.db, &self.mount, 0);
@@ -686,7 +687,6 @@ impl Inner {
                     mut desc,
                     mut pos,
                     inode,
-                    path,
                 }) = self.open.remove(&fh)
                 else {
                     unreachable!("handle kind is stable for a fh");
@@ -695,15 +695,7 @@ impl Inner {
                 if let Ok(n) = &r {
                     pos += *n as u64;
                 }
-                self.open.insert(
-                    fh,
-                    Handle::Write {
-                        desc,
-                        pos,
-                        inode,
-                        path,
-                    },
-                );
+                self.open.insert(fh, Handle::Write { desc, pos, inode });
                 Ok(r? as u32)
             }
             Some(Handle::Rw { inode, .. }) => {
@@ -811,15 +803,12 @@ impl Inner {
                 // fd can keep writing after this FLUSH, so the handle must
                 // survive — convert it to random access over the committed
                 // state. Descriptor.close() is idempotent, so RELEASE is fine.
-                let Some(Handle::Write {
-                    desc, inode, path, ..
-                }) = self.open.remove(&fh)
-                else {
+                let Some(Handle::Write { desc, inode, .. }) = self.open.remove(&fh) else {
                     unreachable!();
                 };
                 let mut desc = desc;
                 desc.close(&mut self.db)?;
-                self.open_overlay(inode, &path)?;
+                self.open_overlay(inode)?;
                 self.open.insert(fh, Handle::Rw { inode });
                 Ok(())
             }
@@ -831,7 +820,8 @@ impl Inner {
         match self.open.remove(&fh) {
             Some(Handle::Write { mut desc, .. }) => desc.close(&mut self.db),
             Some(Handle::Read { mut desc, .. }) => desc.close(&mut self.db),
-            Some(Handle::Append { buf, path, .. }) if !buf.is_empty() => {
+            Some(Handle::Append { buf, inode }) if !buf.is_empty() => {
+                let path = self.path(inode)?;
                 aloelite_core::ops::append(&mut self.db, &self.mount, &path, &buf).map(|_| ())
             }
             Some(Handle::Rw { inode, .. }) => {

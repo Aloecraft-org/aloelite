@@ -3021,3 +3021,73 @@ Not done: the incident of issue #91 is still not reproduced, so nothing
 here is known to be its cause. The soak through two real daemons. An
 empty-PIN volume is not flagged by `health_check` (finding one costs an
 Argon2id per volume).
+
+## 2026-12-10 rerun jobs no runner picked up
+
+Plan: port diluvium PR 62 (a workflow that reruns jobs GitHub cancelled
+because no hosted runner picked them up) to this repo, one pull request
+into `dev`.
+
+Done: `.github/workflows/rerun-no-runner.yml`, watching CI/CD and Release
+rather than diluvium's single `Tests`. Here the exposed jobs are
+`installer-windows` and the darwin/windows rows a tag builds; a starved
+tag build publishes nothing until rerun. The self-dispatch uses the
+default branch from the event instead of a literal `main`, and the branch
+filter is URI-encoded. It takes effect once it reaches main
+(`workflow_run` runs the default branch's copy).
+
+Checked: the script, with its POSTs swapped for `echo`, against real runs:
+aloelite's concurrency-cancelled and replaced CI/CD runs are skipped,
+successful Release runs are left alone, and diluvium run 48377418022
+attempt 1's two macOS jobs are found as starved. No aloelite run in the
+visible history was starved yet. The technoproj checks pass.
+
+## 2026-12-10 PostgreSQL on the Python daemon (issue #96)
+
+Plan: the owner linked issue #96 (Benchmarks `measure` red on every push
+since 2026-11-29: `pgbench -i -s 5` on the Python FUSE mount crashes a
+server process after ~10 min; Rust 40 s). Reproduce with the server log
+kept, find the cause, fix it in both daemons if both have it, and make a
+failed bench cell print its logs. One branch, one pull request into dev.
+
+Found, by running the load by hand (Postgres 16 and 18.7) with the log
+kept and py-spy on the daemon:
+- The crash is a PANIC, not memory: `could not fdatasync file
+  "000000010000000000000004": No such file or directory` in the WAL
+  writer. A checkpoint had recycled a segment (rename) that a backend
+  still held open. Every write handle in both daemons kept the path it was
+  opened by, so after a rename its writes went to the old name (a new file
+  there took them, silently) or failed ENOENT. Data loss, not only a
+  crash; it needed a checkpoint during the load, which only the slow
+  daemon gave.
+- The slowness: 97% of the daemon's time was `_OpenFile.write` rebuilding,
+  re-sorting and summing the extent list per write and copying the
+  extent a write extended. Quadratic up to `_DIRTY_FLUSH`. The Rust
+  overlay is a port of it, same shape, just faster.
+- `path_of` of a removed node answered `corrupt`; the spec says
+  `not_found`. With handles resolving by node, an unlinked-open file
+  needs the right answer (ENOENT, not EIO).
+
+Done:
+- Both overlays: bisect into the touching run, grow the first extent in
+  place, splice only the run, keep `dirty` incrementally; reads bisect
+  too. The overlay holds the node and asks `path_of` at each use.
+- Both daemons: no handle keeps a path (`Write`/`Append` in fs.rs, the
+  handle dicts in fuse.py); append commits resolve the inode.
+- `path_of` (both engines): an unplaced node is `not_found`; only a
+  missing parent or the depth bound is `corrupt`. Conformance step added
+  to `remove-detaches-a-leaf`.
+- bench: a failed `postgres` cell prints `postgres.log` and the daemon
+  log (`LOG_TAIL_BYTES`).
+- Tests: overlay model tests and a load-cost test in both languages;
+  rename-while-open through a live mount for O_RDWR, O_WRONLY, O_APPEND,
+  O_TRUNC and a reader, in both languages. Each failed before the fix.
+
+Measured here (4 vCPU cloud session, one run each): `pgbench -i -s 5` on
+the Python daemon 17.7 s (was > 11 min, then the PANIC); `-s 20` on
+Postgres 18.7 with `checkpoint_timeout=30s`, `max_wal_size=32MB` (16
+checkpoints recycling WAL during the load) 65.7 s, no error.
+
+Not done: the bench workflow does not upload the scratch directory;
+printing the logs was enough to answer this issue. A write to a file
+after its last unlink still fails (engine writes are by path), as before.

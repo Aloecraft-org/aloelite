@@ -9,6 +9,9 @@ Mirrors the overlay unit tests in rust/aloelite-fuse/src/overlay.rs.
 
 from __future__ import annotations
 
+import random
+import time
+
 import pytest
 
 from aloelite import errors
@@ -30,7 +33,7 @@ def test_a_flush_of_scattered_extents_is_one_version(m):
     Each extent used to land as its own write_range, so its own version."""
     m.put("/f", b"." * (64 << 10))
     before = m.stat("/f").version
-    of = fuse._OpenFile(m, "/f")
+    of = fuse._OpenFile(m, m.stat("/f").id)
     for i in range(200):
         of.write(i * 300, b"W")
     of.flush()
@@ -44,13 +47,58 @@ def test_a_refused_flush_keeps_the_dirty_bytes(m):
     """All or nothing: when the commit is refused, nothing lands and the
     extents stay buffered for the next attempt."""
     m.put("/f", b"0123456789")
-    of = fuse._OpenFile(m, "/f")
+    of = fuse._OpenFile(m, m.stat("/f").id)
     of.write(2, b"XY")
     of.write(8, b"Z")
     m.remove("/f")
     with pytest.raises(errors.NotFound):
         of.flush()
     assert of.extents and of.dirty
+
+
+def test_random_writes_match_a_plain_buffer_and_keep_the_extents_canonical(m):
+    """Every merge case (inside, overlapping either end, adjacent, spanning
+    several extents, past EOF) checked against a bytearray model, and the
+    extents stay sorted with at least one byte between neighbours."""
+    rng = random.Random(96)
+    m.put("/f", b"")
+    of = fuse._OpenFile(m, m.stat("/f").id)
+    model = bytearray()
+    for _ in range(3000):
+        off = rng.randrange(0, 1 << 16)
+        data = bytes([rng.randrange(256)]) * rng.choice((1, 7, 512, 4096))
+        of.write(off, data)
+        if len(model) < off + len(data):
+            model.extend(bytes(off + len(data) - len(model)))
+        model[off : off + len(data)] = data
+        ext = of.extents
+        assert all(a + len(b) < c for (a, b), (c, _) in zip(ext, ext[1:]))
+        assert of.dirty == sum(len(b) for _, b in ext)
+    assert of.size == len(model)
+    for _ in range(200):
+        off = rng.randrange(0, len(model))
+        assert of.read(off, 9000) == bytes(model[off : off + 9000])
+    of.flush()
+    assert m.read_all("/f") == bytes(model)
+
+
+def test_a_database_load_costs_no_more_per_write_as_extents_pile_up(m):
+    """Issue #96: pgbench's load stalled the Python daemon for minutes
+    because each write rebuilt the extent list and copied the extent it
+    extended. Thousands of scattered pages plus a sequential run, below the
+    flush threshold, must stay cheap. The bound is loose on purpose: the old
+    overlay took minutes here."""
+    m.put("/f", b"")
+    of = fuse._OpenFile(m, m.stat("/f").id)
+    page = b"p" * 8192
+    t0 = time.monotonic()
+    for i in range(1500):  # scattered: every other page
+        of.write(2 * i * 8192, page)
+    for i in range(2000):  # sequential, one growing extent
+        of.write((4000 + i) * 8192, page)
+    assert time.monotonic() - t0 < 5
+    assert len(of.extents) == 1501
+    assert of.dirty == 3500 * 8192
 
 
 def test_create_takes_a_chunk_size_and_an_existing_volume_keeps_its_own(tmp_path):
