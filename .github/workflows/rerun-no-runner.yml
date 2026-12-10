@@ -1,0 +1,128 @@
+name: Rerun jobs no runner picked up
+
+# GitHub cancels a job when no hosted runner picks it up within about 15
+# minutes, and no timeout setting of ours changes that. The jobs most
+# exposed are the ones that do not run on ubuntu: `installer-windows` in
+# CI/CD (`windows-latest`), and the darwin and windows rows a tag builds in
+# Release (`macos-latest`, `windows-latest`). A tag whose build was starved
+# publishes nothing until somebody reruns it. This workflow reruns those
+# jobs until a runner arrives, so nobody has to watch a run.
+#
+# Entry points:
+#   workflow_run       every completed run of a workflow in WATCHED below.
+#   workflow_dispatch  `run_id`: watch that run. The workflow also sends it
+#                      to itself to keep watching past one job's time limit.
+#
+# Configurable values: WATCHED (the `workflows` list of `workflow_run`,
+# by workflow name) and the `env` block below.
+#
+# What it reruns: a run whose latest attempt has a failed or cancelled job
+# carrying GitHub's NO_RUNNER annotation. It reruns the failed jobs of that
+# run (the API has no per-job rerun that can be called twice on one run);
+# in Release that includes `publish`, which a starved build skipped. It
+# never reruns a run that a newer one on the same ref and event replaced
+# (for Release on main, the newer merge's dev build takes the number), a
+# merge queue run (the queue has already dropped that pull request), or a
+# run past LAST_ATTEMPT; that run stays red. A job cancelled for any other
+# reason (a newer push, the concurrency group) carries no NO_RUNNER
+# annotation and is left alone.
+#
+# `workflow_run` and the self-dispatch use the copy of this file on the
+# default branch, so it takes effect once it reaches main.
+
+on:
+  workflow_run:
+    # WATCHED
+    workflows: [ "CI/CD", Release ]
+    types: [ completed ]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Id of the run to watch'
+        type: string
+        required: true
+
+# One watcher per watched run. A second trigger for the same run waits for
+# the first watcher to end rather than racing it.
+concurrency:
+  group: rerun-no-runner-${{ github.event.workflow_run.id || inputs.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write   # rerun the watched run, dispatch this workflow
+  checks: read     # read a cancelled job's annotations
+
+env:
+  # GitHub allows 50 attempts of a run; at about 15 minutes each that is
+  # roughly 12 hours of waiting for a runner.
+  LAST_ATTEMPT: 50
+  # How often to look at the watched run, in seconds.
+  POLL_SECONDS: 60
+  # Hand off to a fresh job before this one hits timeout-minutes.
+  BUDGET_MINUTES: 330
+  # GitHub's annotation on a job no runner picked up.
+  NO_RUNNER: 'was not acquired by Runner'
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+    - name: Rerun until a runner picks the jobs up
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        RUN: ${{ github.event.workflow_run.id || inputs.run_id }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        # depth: poll the run, rerun on a no-runner cancellation, hand off
+        set -euo pipefail
+        deadline=$((SECONDS + BUDGET_MINUTES * 60))
+        rerun_from=0
+        while :; do
+          read -r status conclusion attempt event branch workflow < <(
+            gh api "repos/$REPO/actions/runs/$RUN" \
+              --jq '[.status, .conclusion // "none", .run_attempt, .event,
+                     (.head_branch // "none" | @uri), .workflow_id] | @tsv')
+          if [ "$status" != completed ] || [ "$attempt" = "$rerun_from" ]; then
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "Still waiting on run $RUN; handing off to a fresh job."
+              gh api -X POST "repos/$REPO/actions/workflows/rerun-no-runner.yml/dispatches" \
+                -f "ref=$DEFAULT_BRANCH" -f "inputs[run_id]=$RUN"
+              exit 0
+            fi
+            sleep "$POLL_SECONDS"
+            continue
+          fi
+          case "$conclusion" in failure|cancelled) ;; *)
+            echo "Run $RUN attempt $attempt ended $conclusion. Nothing to rerun."; exit 0 ;;
+          esac
+          if [ "$event" = merge_group ]; then
+            echo "Run $RUN is a merge queue run. Not rerun."; exit 0
+          fi
+          newest=$(gh api "repos/$REPO/actions/workflows/$workflow/runs?branch=$branch&event=$event&per_page=1" \
+            --jq '.workflow_runs[0].id')
+          if [ "$newest" != "$RUN" ]; then
+            echo "Run $RUN was replaced by run $newest. Not rerun."; exit 0
+          fi
+          starved=""
+          for job in $(gh api "repos/$REPO/actions/runs/$RUN/attempts/$attempt/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "cancelled" or .conclusion == "failure") | .id'); do
+            if gh api "repos/$REPO/check-runs/$job/annotations" \
+                --jq 'any(.[]; .message | contains(env.NO_RUNNER))' | grep -qx true; then
+              starved="$starved $job"
+            fi
+          done
+          if [ -z "$starved" ]; then
+            echo "Run $RUN attempt $attempt has no job that lacked a runner. Not rerun."; exit 0
+          fi
+          if [ "$attempt" -ge "$LAST_ATTEMPT" ]; then
+            echo "::warning::Run $RUN still had no runner after $attempt attempts. Left red."
+            exit 0
+          fi
+          echo "Run $RUN attempt $attempt: no runner for job(s)$starved. Rerunning."
+          gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun-failed-jobs" >/dev/null \
+            || echo "GitHub refused the rerun; still watching."
+          rerun_from=$attempt
+          sleep "$POLL_SECONDS"
+        done

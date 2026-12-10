@@ -2973,3 +2973,23 @@ Not done: the incident of issue #91 is still not reproduced, so nothing
 here is known to be its cause. The soak through two real daemons. An
 empty-PIN volume is not flagged by `health_check` (finding one costs an
 Argon2id per volume).
+
+## 2026-12-10 rerun jobs no runner picked up
+
+Plan: port diluvium PR 62 (a workflow that reruns jobs GitHub cancelled
+because no hosted runner picked them up) to this repo, one pull request
+into `dev`.
+
+Done: `.github/workflows/rerun-no-runner.yml`, watching CI/CD and Release
+rather than diluvium's single `Tests`. Here the exposed jobs are
+`installer-windows` and the darwin/windows rows a tag builds; a starved
+tag build publishes nothing until rerun. The self-dispatch uses the
+default branch from the event instead of a literal `main`, and the branch
+filter is URI-encoded. It takes effect once it reaches main
+(`workflow_run` runs the default branch's copy).
+
+Checked: the script, with its POSTs swapped for `echo`, against real runs:
+aloelite's concurrency-cancelled and replaced CI/CD runs are skipped,
+successful Release runs are left alone, and diluvium run 48377418022
+attempt 1's two macOS jobs are found as starved. No aloelite run in the
+visible history was starved yet. The technoproj checks pass.
