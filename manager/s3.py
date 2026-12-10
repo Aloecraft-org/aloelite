@@ -1004,6 +1004,14 @@ class S3Frontend:
             activity=self.activity,
         )
 
+    def serves(self, rec, records) -> bool:
+        """Whether the volume is served as a bucket now."""
+        return bucket_state(rec, records, self._registry, self._credentials) is None
+
+    def last_write(self, volume_id: str) -> float | None:
+        """When the volume was last written to through S3, since the start."""
+        return self.activity.of(volume_id)["last_write"]
+
     def status(self) -> dict:
         """GET /s3: how the frontend is addressed and what it holds in
         memory, and for each volume its bucket, whether it is served

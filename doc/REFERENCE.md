@@ -224,6 +224,7 @@ aloelite -f notebook.fs stat /docs/report.pdf
 aloelite -f notebook.fs tree /
 aloelite -f notebook.fs prune --vacuum
 aloelite -f notebook.fs mounts # List Mounts (ACC-1a)
+aloelite -f notebook.fs status # The store's state, for a monitoring service
 aloelite --pin -f notebook.fs volume create vault   # explicit (encrypted) volume
 aloelite -f notebook.fs volume ls                   # alias of `volumes`
 aloelite -f notebook.fs volume delete vault         # destroy a volume and everything in it
@@ -234,6 +235,15 @@ aloelite --version
 untouched. A volume that is still mounted is refused; `--force` deletes
 it anyway and ends its mounts. `prune --vacuum` then returns the space
 to the file system.
+
+`status` is for a host that runs no drive manager, such as one with
+`aloelite-fuse` alone. It prints each volume and the sessions on it, and
+its exit code is the state: 0 ok, 3 degraded (a session is held by a
+process that is gone, or its lease has run out), 1 down (the store is
+missing or does not open). `--json` prints the same as one line of JSON,
+and `--prom` as Prometheus text for node_exporter's textfile collector.
+It works on a database server's URL as on a file.
+`aloelite/config/cli.yaml` (`status`) has both formats.
 
 Running `aloelite -f FILE` with no command creates the file on first
 run (bootstrapping a default volume named `main` — encrypted if a
@@ -548,6 +558,10 @@ docker run -d --privileged \
 | `GET` | `/policy` | What the host lets the caller do, and whether it can make a FUSE mount (`host_mount`) |
 | `GET` | `/s3` | What the S3 frontend serves, and what it did for each volume since the manager started |
 | `GET` | `/health` | Preflight results and warnings |
+| `GET` | `/health/live` | Probe: the drive manager answers |
+| `GET` | `/health/ready` | Probe: it can do its job (200, or 503 when down) |
+| `GET` | `/health/detail` | Probe: the state of drives, volumes, mounts, frontends, disk and replication |
+| `GET` | `/health/metrics` | The same as Prometheus text (with `metrics.enabled`) |
 | `GET` | `/` | The Drive Manager web UI |
 | `GET` | `/admin` | Redirects to `/` (where the UI used to live) |
 
@@ -650,6 +664,24 @@ policy:
 The API refuses what the policy rules out, and the web UI does not offer it. Adding a volume to a drive that exists is not creating a drive. `admins` needs sign-in. The upload limit does not cover WebDAV, S3 or a FUSE mount. The drive limit covers the web UI, WebDAV and S3, and not a FUSE mount: a write the drive has no room for is refused and undone. Deleted files and earlier versions count toward it until the volume is pruned.
 
 **A volume's settings.** "Info" in a volume's menu shows what the volume is (its drive, encryption and chunk size, which are fixed) and its retention: how many versions are kept per file, and per deleted file. Changing retention removes nothing. "Free up space" on the same card prunes the volume, which is what removes the versions and deleted files beyond retention and gives their room back. An encrypted volume's PIN is changed there too, with the current PIN. A new volume's chunk size is chosen when it is created, from 4 KiB to 16 MiB unless `policy.chunk_size_min` and `policy.chunk_size_max` say otherwise.
+
+**Monitoring.** `GET /health/live` says the drive manager answers and `GET /health/ready` that it can do its job; both are open to anyone and name no path. `GET /health/detail` lists every drive, volume, mount and frontend, the disk, and replication, with a reason for each thing wrong. The drive manager is `down` (ready answers 503) when it cannot work at all, and `degraded` (ready stays 200) when something a person set up is not working: a drive's file is missing or unreadable, a mount's process died, a session is held by a process that is gone, the disk is nearly full, the TLS certificate is about to expire, or a watched bucket has gone too long without a write. A detached volume is neither. `manager/api-spec.yaml` has every field and reason.
+
+```yaml
+health:
+  token: "a-long-random-string"   # with sign-in on, a monitor sends it as Authorization: Bearer
+  cache_seconds: 10               # how long one picture of the drives is reused
+  disk_free_min: 10               # percent free under the data directory; 0: never degraded
+  tls_days: 14                    # days of notice before the certificate expires; 0: none
+metrics:
+  enabled: true                   # serve Prometheus text at /health/metrics
+  per_volume: false               # one series per volume as well
+replication:
+  watch: "backups=1h, logs=15m"   # buckets a replica writes to, and the longest each may be quiet
+  litestream_metrics: http://127.0.0.1:9090/metrics   # a litestream on this host that replicates drive files
+```
+
+With sign-in on, detail and metrics are for an admin or for whoever sends `health.token`. Aloelite does not replicate anything itself: `replication.watch` notices when a replica that writes to it through S3 has stopped, and `replication.litestream_metrics` reports what a litestream beside it says of each drive file, which is its sync errors and sizes and not its lag. On a host with no drive manager, `aloelite status` (above) gives the same states for one store.
 
 **Events.** The drive manager records what is done through it (sign-ins, and drives and volumes being created, attached, mounted, renamed, downloaded or deleted) with the signed-in user's name, and shows it on the Events page. It does not see changes to single files, or anything done through a FUSE mount, WebDAV or S3.
 

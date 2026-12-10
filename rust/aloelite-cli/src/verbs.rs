@@ -142,6 +142,9 @@ fn execute(g: &Globals, cmd: Option<&Command>) -> Result<i32> {
             return fail(RETENTION_SCOPE);
         }
     }
+    if let Some(c) = cmd.filter(|c| c.verb.name == "status") {
+        return store_status(file, c);
+    }
     if !bare && !store::is_server(file) && !Path::new(file).exists() {
         return fail(format!(
             "{file}: no such file (run 'aloelite -f {file}' to create it)"
@@ -192,6 +195,7 @@ fn dispatch(db: &mut Db, g: &Globals, cmd: Option<&Command>, file: &str) -> Resu
         Scope::File => match cmd.verb.name {
             "volumes" => volumes(db),
             "mounts" => mounts(db, cmd.flag("all")),
+            "status" => store_status(file, cmd),
             "prune" => prune(db, g, cmd.flag("vacuum")),
             "volume" => match cmd.sub.map(|s| s.name) {
                 Some("ls") => volumes(db),
@@ -519,6 +523,25 @@ fn mounts(db: &mut Db, all: bool) -> Result<i32> {
         );
     }
     Ok(0)
+}
+
+/// `status`: the store's state for a monitoring service. It opens the
+/// store itself (status.rs), because a store that is missing or does not
+/// answer is an answer here, not a failure.
+fn store_status(file: &str, cmd: &Command) -> Result<i32> {
+    let (json, prom) = (cmd.flag("json"), cmd.flag("prom"));
+    if json && prom {
+        return fail("--json and --prom are mutually exclusive");
+    }
+    let picture = crate::status::take(file);
+    if json {
+        println!("{}", picture.json());
+    } else if prom {
+        print!("{}", picture.prometheus());
+    } else {
+        println!("{}", picture.text());
+    }
+    Ok(picture.exit_code())
 }
 
 fn prune(db: &mut Db, g: &Globals, vacuum: bool) -> Result<i32> {

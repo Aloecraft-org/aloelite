@@ -54,6 +54,7 @@ name = "aloelite-cli"
 version = "0.5.1"
 dependencies = [
  "aloelite-core",
+ "aloelite-fuse",
  "aloelite-mariadb",
  "aloelite-mssql",
  "aloelite-postgres",

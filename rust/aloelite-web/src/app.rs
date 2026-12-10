@@ -46,12 +46,14 @@ pub const MOUNTS_OFF: &str = "FUSE mounts are off: start with --fuse";
 pub const FRONTEND_DIRECT: &str = "direct";
 pub const FRONTEND_FUSE: &str = "fuse";
 
-/// Where the server listens, for GET /health/status.
+/// Where the server listens, for GET /health/status and /health/detail.
 #[derive(Clone)]
 pub struct Listen {
     pub host: String,
     pub port: u16,
     pub tls: Option<String>,
+    /// when the certificate it serves expires, in Unix seconds
+    pub not_after: Option<f64>,
 }
 
 pub struct App {
@@ -75,6 +77,8 @@ pub struct App {
     pub users: crate::users::Users,
     /// FUSE mounts on the host (--mount-dir), or none.
     pub mounts: crate::mounts::Supervisor,
+    /// The probes' last picture and the request counts (health.rs).
+    pub health: crate::health::Health,
 }
 
 pub type Shared = Arc<App>;

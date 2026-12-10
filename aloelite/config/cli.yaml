@@ -47,6 +47,7 @@ verbs:
   volumes: {scope: file}
   volume:  {scope: file, sub: {ls: {}, create: {args: [{name: name}]}, set: {}, delete: {args: [{name: name}], flags: {force: [--force]}}}}
   mounts:  {scope: file, flags: {all: [--all]}}
+  status:  {scope: file, flags: {json: [--json], prom: [--prom]}}
   prune:   {scope: file, flags: {vacuum: [--vacuum]}}
   pin:     {scope: file, sub: {check: {}}}
   key:     {scope: file, sub: {export: {args: [{name: out, optional: true}]}, import: {args: [{name: src}]}, repair: {}, log: {}}}
@@ -72,6 +73,34 @@ retention:
     `rm --purge` destroys one entry or empty container at once whatever the
     volume retains; with -r it is refused with exit 1.
 
+status:
+  note: |
+    `status` is for a monitoring service on a host with no drive manager.
+    It reads the store's mount table and prints each volume with the
+    sessions on it. A session is `dead` when its holder is a process of
+    this host that is gone, or its lease has run out; any dead session
+    makes the store `degraded`. A store that is missing or does not open
+    is `down`, and that is printed too, not only reported on stderr. The
+    exit code is the state: 0 ok, 3 degraded, 1 down. --json and --prom
+    are mutually exclusive (exit 1). The same states and words as the
+    drive manager's GET /health/detail (manager/api-spec.yaml).
+  json: |
+    One line:
+    {overall: 'ok' | 'degraded' | 'down',
+     reasons: [{kind: 'store.missing' | 'store.unreachable' | 'session.dead', detail, volume?}],
+     checked_at: seconds,
+     store: {ref, kind: 'file' | 'server', file_bytes: int | null, wal_bytes: int | null, roundtrip_ms: number | null},
+     volumes: [{id, name, encrypted, sessions: [{id, path, host: str | null, pid: int | null, lease_left_s: int | null, state: 'ok' | 'dead'}]}]}
+    `ref` is the store as given, a URL without its password. `file_bytes`
+    and `wal_bytes` are null for a server; `roundtrip_ms`, how long the
+    store took to list its volumes and sessions, is null when down.
+  prom: |
+    Gauges for node_exporter's textfile collector, one file per store,
+    each labelled store="<ref>": aloelite_store_up (alone when down),
+    aloelite_store_degraded, aloelite_store_roundtrip_seconds,
+    aloelite_store_file_bytes and aloelite_store_wal_bytes (a file only),
+    aloelite_store_volumes, and aloelite_store_sessions{volume,state}
+    with state ok and dead for every volume.
 key:
   note: |
     `key` works on the key record of the encrypted volume -v selects: the
@@ -102,6 +131,7 @@ exit_codes:
   0: success
   1: "refused or failed: one line `aloelite: <reason>` on stderr"
   2: "usage: unknown verb or flag, or a missing positional"
+  3: "`status` only: the store is degraded (1 there means down)"
 
 delegations:
   note: |
