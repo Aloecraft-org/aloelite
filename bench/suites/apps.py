@@ -28,6 +28,7 @@ Configurable values
   PG_USER_ENV      $ALOELITE_BENCH_PG_USER, who runs postgres when we are root
   PG_START_WAIT_S  how long a start (including crash recovery) may take
   KILL_DELAY_RANGE when in a pgbench run the kill lands
+  LOG_TAIL_BYTES   how much of the server and daemon logs a failed cell prints
   cfg keys         pg_scale, pg_clients, pg_seconds, pg_kill_rounds and
                    pg_modes (the volume axis) come from harness.SCALES
 
@@ -75,6 +76,7 @@ PG_BIN_GLOBS = ("/usr/lib/postgresql/*/bin", "/usr/pgsql-*/bin")
 PG_USER_ENV = "ALOELITE_BENCH_PG_USER"
 PG_START_WAIT_S = 300
 KILL_DELAY_RANGE = (1.0, 3.0)
+LOG_TAIL_BYTES = 8000
 
 _PG_TOOLS = ("initdb", "pg_ctl", "pgbench", "pg_amcheck", "psql")
 
@@ -134,6 +136,7 @@ def postgres(run: Run, scratch: Path, cfg: dict) -> None:
             # cluster that cannot run on a mount is a bug, not a datapoint.
             run.skip(f"postgres:{cell}", f"{exc.__class__.__name__}: {exc}")
             failed.append(cell)
+            _print_logs(workdir)
         finally:
             _unmount_quietly(workdir / "mnt")
     if failed:
@@ -305,6 +308,19 @@ def _hosting(frontend, mode, fs_file, mp, workdir, as_user) -> Iterator[tuple]:
         if other:
             mp.chmod(0o777)
         yield mp, daemon
+
+
+def _print_logs(workdir: Path) -> None:
+    """A failed cell's server and daemon logs, into the job output: the
+    scratch directory is gone once the job ends, and a crash's signal or
+    PANIC is only ever in these (issue #96)."""
+    for log in (workdir / "postgres.log", workdir / "mnt.daemon.log"):
+        if not log.exists():
+            continue
+        data = log.read_bytes()
+        cut = "" if len(data) <= LOG_TAIL_BYTES else " (tail)"
+        print(f"   --- {log.name}{cut} ---", flush=True)
+        print(data[-LOG_TAIL_BYTES:].decode(errors="replace"), flush=True)
 
 
 def _unmount_quietly(mp: Path) -> None:

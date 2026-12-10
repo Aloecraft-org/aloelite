@@ -312,6 +312,56 @@ fn an_append_batch_is_visible_before_close() {
     assert_eq!(r.read_uncached(0, 100), b"line1\n");
 }
 
+/// PostgreSQL recycles a WAL segment by renaming it while a backend may
+/// still hold it open, then writes and fdatasyncs through that fd (issue
+/// #96). A handle that kept the path it was opened by answered ENOENT, a
+/// PANIC for postgres, or wrote into a new file at the old name. Every
+/// writing handle kind must keep writing to the file it opened, and a reader
+/// keep reading it. The port of the same tests in tests/test_fuse_mount.py.
+#[test]
+fn a_handle_follows_its_file_through_a_rename() {
+    let Some(m) = Mounted::start("rename-open") else {
+        return;
+    };
+    let kinds = [
+        ("rdwr", libc::O_RDWR),
+        ("wronly", libc::O_WRONLY),
+        ("append", libc::O_WRONLY | libc::O_APPEND),
+        ("trunc", libc::O_WRONLY | libc::O_TRUNC),
+    ];
+    for (label, flags) in kinds {
+        let old = m.path(&format!("{label}.old"));
+        let new = m.path(&format!("{label}.new"));
+        std::fs::write(&old, b"").unwrap();
+        let fd = Fd::open(&old, flags);
+        fd.write(&[b'a'; 5000]);
+        std::fs::rename(&old, &new).unwrap();
+        std::fs::write(&old, b"impostor").unwrap();
+        fd.write(&[b'b'; 5000]);
+        assert_eq!(unsafe { libc::fsync(fd.0) }, 0, "{label}: fsync");
+        drop(fd);
+        let mut want = vec![b'a'; 5000];
+        want.extend(std::iter::repeat_n(b'b', 5000));
+        let got = std::fs::read(&new).unwrap();
+        assert!(
+            got == want,
+            "{label}: {} bytes, not the 10000 written",
+            got.len()
+        );
+        assert_eq!(std::fs::read(&old).unwrap(), b"impostor", "{label}");
+    }
+    let old = m.path("r.old");
+    let new = m.path("r.new");
+    std::fs::write(&old, [b'x'; 9000]).unwrap();
+    let r = Fd::open(&old, libc::O_RDONLY);
+    std::fs::rename(&old, &new).unwrap();
+    std::fs::write(&old, b"impostor").unwrap();
+    assert!(
+        r.read_uncached(0, 10000) == vec![b'x'; 9000],
+        "reader lost its file"
+    );
+}
+
 #[test]
 fn a_plain_write_close_reopen_round_trips() {
     let Some(m) = Mounted::start("roundtrip") else {
