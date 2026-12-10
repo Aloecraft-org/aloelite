@@ -229,6 +229,30 @@ planned:
         the operation, the inode and name, and the engine's error, on
         stderr. EIO was the one answer that said nothing.
 
+  - title: "PostgreSQL runs on the Python daemon"
+    summary: |
+      Merged after 0.5.0 and not in a release yet (issue #96). Loading
+      `pgbench -i -s 5` onto a Python FUSE mount ran for ten minutes and
+      then a server process died; the Rust daemon took 40 s.
+
+      - **A file renamed while open keeps its writes, in both daemons.** A
+        handle kept the path it was opened by, so once the file was renamed
+        its writes went to whatever took the old name, or failed with
+        ENOENT if nothing had. PostgreSQL renames a WAL segment it still has
+        open when it recycles one, and the failed `fdatasync` was a PANIC.
+        Handles now find their file by its node at every write, flush and
+        fsync.
+      - **The Python daemon's write buffer no longer slows down as it
+        fills.** Every write rebuilt and re-sorted the list of buffered
+        extents and copied the extent it extended, so a database load cost
+        more per page the longer it ran. The same load now takes 18 s on
+        the Python daemon here, down from more than ten minutes. The Rust
+        daemon had the same shape and got the same fix.
+      - **`path_of` of a removed node is `not_found`**, as the spec says,
+        in both engines. It answered `corrupt`.
+      - **A `postgres` bench cell that fails prints the server's log and
+        the daemon's**, so the cause is in the job output.
+
 releases:
   - version: "0.5.1"
     date: null

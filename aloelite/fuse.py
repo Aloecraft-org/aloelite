@@ -56,6 +56,7 @@ import errno
 import os
 import stat as st_mod
 import sys
+from bisect import bisect_right
 
 import pyfuse3
 import trio
@@ -92,37 +93,78 @@ class _OpenFile:
     writes between concurrent handles and hid unflushed data from readers on
     a second fd -- the short-read-despite-correct-st_size failure that broke
     `git push` (index-pack reads the pack back mid-write). One shared overlay
-    per inode makes every handle see one truth."""
+    per inode makes every handle see one truth.
 
-    def __init__(self, mount, path: str) -> None:
+    Held by NODE, not by path: the path is looked up at each use, so the
+    overlay follows its file through a rename while open. One that kept the
+    path it was opened by wrote into whatever later took that name, or
+    answered ENOENT once nothing had (issue #96: PostgreSQL renames a WAL
+    segment it still has open, and an fsync error is a PANIC to it)."""
+
+    def __init__(self, mount, node) -> None:
         self.m = mount
-        self.path = path
+        self.node = node
         self.refs = 0  # open fh count; registry entry dies at zero
-        self.size = self.m.stat(path).size  # committed size + pending extents
-        self.extents: list[tuple[int, bytearray]] = []  # sorted by offset
+        self.size = self.m.stat_by_id(node).size  # committed + pending extents
+        # Dirty extents as two parallel lists sorted by offset: _starts[k] is
+        # where _bufs[k] begins. Non-overlapping and non-adjacent (a gap of at
+        # least one byte separates neighbours), so bisect finds a write's
+        # neighbours without walking the list.
+        self._starts: list[int] = []
+        self._bufs: list[bytearray] = []
         self.dirty = 0
 
-    # -- extent bookkeeping (merge adjacent/overlapping on insert) ----------
+    @property
+    def path(self) -> str:
+        return self.m.path_of(self.node)
+
+    @property
+    def extents(self) -> list[tuple[int, bytearray]]:
+        return list(zip(self._starts, self._bufs))
+
+    # depth: extent bookkeeping (merge adjacent/overlapping on insert)
+    #
+    # Cost per write is a bisect plus the bytes it touches, never the number
+    # of extents or the size of the extent it lands in. The first version
+    # rebuilt and re-sorted the whole list on every write and copied the
+    # extent a write extended, so a database's page writes cost
+    # O(extents) and a sequential load cost O(extent size) each: quadratic
+    # up to _DIRTY_FLUSH. Under pgbench that stalled every FUSE request for
+    # minutes (issue #96).
     def write(self, off: int, data: bytes) -> int:
+        if not data:
+            return 0
+        starts, bufs = self._starts, self._bufs
         new_lo, new_hi = off, off + len(data)
-        buf = bytearray(data)
-        merged: list[tuple[int, bytearray]] = []
-        for lo, b in self.extents:
-            hi = lo + len(b)
-            if hi < new_lo or lo > new_hi:  # disjoint
-                merged.append((lo, b))
-                continue
-            # overlap/adjacent: fold the old extent around the new bytes
-            if lo < new_lo:
-                buf = b[: new_lo - lo] + buf
-                new_lo = lo
-            if hi > new_hi:
-                buf = buf + b[new_hi - lo :]
-                new_hi = new_lo + len(buf)
-        merged.append((new_lo, buf))
-        merged.sort(key=lambda e: e[0])
-        self.extents = merged
-        self.dirty = sum(len(b) for _, b in self.extents)
+        # i: first extent that touches [new_lo, new_hi] (ends at or past new_lo)
+        i = bisect_right(starts, new_lo) - 1
+        if i < 0 or starts[i] + len(bufs[i]) < new_lo:
+            i += 1
+        # j: one past the last extent that touches (starts at or before new_hi)
+        j = bisect_right(starts, new_hi, lo=i)
+        if i == j:
+            starts.insert(i, new_lo)
+            bufs.insert(i, bytearray(data))
+            self.dirty += len(data)
+        else:
+            self.dirty -= sum(len(bufs[k]) for k in range(i, j))
+            if starts[i] <= new_lo:
+                # Grow the first touching extent in place: an append to it
+                # costs the appended bytes, not a copy of what it holds.
+                lo, buf = starts[i], bufs[i]
+                buf[new_lo - lo : new_hi - lo] = data
+                rest = range(i + 1, j)
+            else:
+                lo, buf = new_lo, bytearray(data)
+                rest = range(i, j)
+            for k in rest:
+                # Only the last of these can reach past new_hi.
+                s, b = starts[k], bufs[k]
+                if s + len(b) > new_hi:
+                    buf += memoryview(b)[new_hi - s :]
+            starts[i:j] = [lo]
+            bufs[i:j] = [buf]
+            self.dirty += len(buf)
         self.size = max(self.size, new_hi)
         if self.dirty >= _DIRTY_FLUSH:
             self.flush()
@@ -132,7 +174,7 @@ class _OpenFile:
         end = min(off + n, self.size)
         if end <= off:
             return b""
-        committed = self.m.stat(self.path).size
+        committed = self.m.stat_by_id(self.node).size
         base = bytearray(end - off)
         lo = min(off, committed)
         if lo < committed:
@@ -140,9 +182,13 @@ class _OpenFile:
                 r.seek(off, Whence.SET)
                 got = r.read(max(0, min(end, committed) - off))
             base[: len(got)] = got
-        for elo, b in self.extents:  # overlay dirty extents
+        starts, bufs = self._starts, self._bufs
+        k = max(0, bisect_right(starts, off) - 1)
+        while k < len(starts) and starts[k] < end:  # overlay dirty extents
+            elo, b = starts[k], bufs[k]
+            k += 1
             ehi = elo + len(b)
-            if ehi <= off or elo >= end:
+            if ehi <= off:
                 continue
             s, e = max(elo, off), min(ehi, end)
             base[s - off : e - off] = b[s - elo : e - elo]
@@ -159,9 +205,12 @@ class _OpenFile:
         # writes were. One write_range per extent made a version (and a
         # durable SQLite commit, and a rebuilt chunk) per extent, which is
         # what made a database's checkpoint cost thousands of commits.
-        if self.extents:
-            self.m.write_ranges(self.path, [(lo, bytes(b)) for lo, b in self.extents])
-        self.extents = []
+        if self._starts:
+            self.m.write_ranges(
+                self.path, [(lo, bytes(b)) for lo, b in zip(self._starts, self._bufs)]
+            )
+        self._starts = []
+        self._bufs = []
         self.dirty = 0
         # an extension past committed EOF is realized by write_ranges; a pure
         # ftruncate-style grow with no bytes is handled in truncate()
@@ -289,13 +338,15 @@ class AloeFuse(pyfuse3.Operations):
         self._nlookup: dict[int, int] = {}  # kernel lookup-count per inode
         # fh -> handle state, keyed by "mode":
         #   "w"   sequential stream write
-        #         {"mode":"w",  "path", "w": Descriptor, "pos", "inode"}
+        #         {"mode":"w",  "w": Descriptor, "pos", "inode"}
         #   "r"   ranged stream read
-        #         {"mode":"r",  "path", "r": Descriptor, "inode"}
+        #         {"mode":"r",  "r": Descriptor, "inode"}
         #   "a"   append batcher
-        #         {"mode":"a",  "path", "buf": bytearray, "inode"}
+        #         {"mode":"a",  "buf": bytearray, "inode"}
         #   "rw"  dirty-extent random access (shared per-inode state)
-        #         {"mode":"rw", "path", "of": _OpenFile, "inode"}
+        #         {"mode":"rw", "of": _OpenFile, "inode"}
+        # No handle keeps a path: a file can be renamed while open, so each use
+        # asks the inode for where its file is now (issue #96).
         self._open = {}
         # inode -> _OpenFile: ONE dirty-extent overlay per inode, shared by
         # every rw fh on it and consulted/flushed by cross-handle reads.
@@ -333,12 +384,12 @@ class AloeFuse(pyfuse3.Operations):
                 self._n.pop(ino, None)
 
     # -- shared dirty state -------------------------------------------------
-    def _openfile(self, inode: int, path: str) -> _OpenFile:
+    def _openfile(self, inode: int) -> _OpenFile:
         """The inode's shared _OpenFile, created on first rw open. Caller owns
         one reference (drop it in release)."""
         of = self._files.get(inode)
         if of is None:
-            of = self._files[inode] = _OpenFile(self.m, path)
+            of = self._files[inode] = _OpenFile(self.m, self._n[inode])
         of.refs += 1
         return of
 
@@ -539,7 +590,6 @@ class AloeFuse(pyfuse3.Operations):
             if flags & os.O_APPEND:
                 self._open[fh] = {
                     "mode": "a",
-                    "path": path,
                     "buf": bytearray(),
                     "inode": ino,
                 }
@@ -547,15 +597,13 @@ class AloeFuse(pyfuse3.Operations):
                 # editors (vim swap files) create O_RDWR and write randomly
                 self._open[fh] = {
                     "mode": "rw",
-                    "path": path,
                     "inode": ino,
-                    "of": self._openfile(ino, path),
+                    "of": self._openfile(ino),
                 }
             else:
                 writer = self.m.open_write(path, WriteMode.TRUNCATE)
                 self._open[fh] = {
                     "mode": "w",
-                    "path": path,
                     "w": writer,
                     "pos": 0,
                     "inode": ino,
@@ -711,7 +759,7 @@ class AloeFuse(pyfuse3.Operations):
 
     def _append_commit(self, h) -> None:
         if h["buf"]:
-            self.m.append(h["path"], bytes(h["buf"]))
+            self.m.append(self._path(h["inode"]), bytes(h["buf"]))
             h["buf"].clear()
 
     async def open(self, inode, flags, ctx):
@@ -724,7 +772,6 @@ class AloeFuse(pyfuse3.Operations):
                 fh = self._next_fh()
                 self._open[fh] = {
                     "mode": "r",
-                    "path": path,
                     "r": reader,
                     "inode": inode,
                 }
@@ -733,7 +780,6 @@ class AloeFuse(pyfuse3.Operations):
                 fh = self._next_fh()
                 self._open[fh] = {
                     "mode": "w",
-                    "path": path,
                     "w": writer,
                     "pos": 0,
                     "inode": inode,
@@ -742,7 +788,6 @@ class AloeFuse(pyfuse3.Operations):
                 fh = self._next_fh()
                 self._open[fh] = {
                     "mode": "a",
-                    "path": path,
                     "buf": bytearray(),
                     "inode": inode,
                 }
@@ -751,12 +796,11 @@ class AloeFuse(pyfuse3.Operations):
                 # state over write_range (bounded memory; no whole-file
                 # buffer), shared per-inode so every handle sees one truth
                 fh = self._next_fh()
-                of = self._openfile(inode, path)
+                of = self._openfile(inode)
                 if flags & os.O_TRUNC:
                     of.truncate(0)
                 self._open[fh] = {
                     "mode": "rw",
-                    "path": path,
                     "inode": inode,
                     "of": of,
                 }
@@ -880,7 +924,7 @@ class AloeFuse(pyfuse3.Operations):
                 # rw handle over the just-committed state; later writes
                 # buffer as extents, and each flush lands them as one write_ranges.
                 h["w"].close()
-                h["of"] = self._openfile(h["inode"], h["path"])
+                h["of"] = self._openfile(h["inode"])
                 h["mode"] = "rw"
                 del h["w"], h["pos"]
         except Exception as e:

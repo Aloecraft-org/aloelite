@@ -226,19 +226,29 @@ pub(crate) fn build_path(db: &mut Db, node: &NodeId, stop_at: Option<&NodeId>) -
         node_id: NodeId,
         name: String,
         is_root: bool,
+        parent_id: Option<NodeId>,
     }
     let rows = db.all(PATH_OF, named_params! { ":node": node }, |r| {
         Ok(Up {
             node_id: r.get("node_id")?,
             name: r.get("name")?,
             is_root: r.get::<_, i64>("is_root")? != 0,
+            parent_id: r.get("parent_id")?,
         })
     })?;
     let Some(last) = rows.last() else {
         return Err(FsError::not_found(format!("node {node} does not exist")));
     };
     if !last.is_root {
-        // walk hit the depth bound or a null parent without reaching a root
+        if last.parent_id.is_none() {
+            // the walk ran out of placements: the node, or an ancestor, was
+            // removed. A node can outlive its last placement (an open file
+            // after unlink), so this is not_found, as the spec says.
+            return Err(FsError::not_found(format!(
+                "node {node} has no active placement"
+            )));
+        }
+        // a parent that is not there, or the depth bound
         return Err(FsError::corrupt(format!(
             "ancestor chain of {node} does not reach a volume root"
         )));

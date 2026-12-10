@@ -196,6 +196,54 @@ def test_append_batch_visible_before_close(mnt: Path):
         os.close(a)
 
 
+# --------------------------------------------------------------------------
+# A file renamed while open (issue #96)
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "flags",
+    [
+        os.O_RDWR,
+        os.O_WRONLY,
+        os.O_WRONLY | os.O_APPEND,
+        os.O_WRONLY | os.O_TRUNC,
+    ],
+    ids=["rdwr", "wronly", "append", "trunc"],
+)
+def test_a_handle_follows_its_file_through_a_rename(mnt: Path, flags: int):
+    """PostgreSQL recycles a WAL segment by renaming it while a backend may
+    still hold it open, then writes and fdatasyncs through that fd. A
+    handle that kept the path it was opened by answered ENOENT, which is a
+    PANIC for postgres. Worse, a new file at the old name would have taken
+    the bytes. The fd must keep writing to the file it opened."""
+    old, new = mnt / "seg.old", mnt / "seg.new"
+    old.write_bytes(b"")
+    fd = os.open(old, flags)
+    try:
+        os.write(fd, b"a" * 5000)
+        os.rename(old, new)
+        old.write_bytes(b"impostor")
+        os.write(fd, b"b" * 5000)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    assert new.read_bytes() == b"a" * 5000 + b"b" * 5000
+    assert old.read_bytes() == b"impostor"
+
+
+def test_a_reader_follows_its_file_through_a_rename(mnt: Path):
+    """The read side of the same: an O_RDONLY fd keeps reading the file it
+    opened after a rename and a new file at the old name."""
+    old, new = mnt / "r.old", mnt / "r.new"
+    old.write_bytes(b"x" * 9000)
+    fd = os.open(old, os.O_RDONLY)
+    try:
+        os.rename(old, new)
+        old.write_bytes(b"impostor")
+        assert _pread_uncached(fd, 10000, 0) == b"x" * 9000
+    finally:
+        os.close(fd)
+
+
 def test_plain_roundtrip_unaffected(mnt: Path):
     """The safe pattern stays safe: write -> close -> reopen -> read."""
     p = mnt / "clean.bin"
