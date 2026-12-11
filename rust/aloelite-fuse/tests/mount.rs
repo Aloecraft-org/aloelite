@@ -399,6 +399,64 @@ fn directories_and_listing() {
     assert!(!m.path("d").exists());
 }
 
+/// Issue #98: rename(2) onto a taken name replaces it, in one folder and
+/// across two, so one unlink leaves the folder empty and rmdir succeeds.
+#[test]
+fn a_rename_onto_a_taken_name_replaces_it() {
+    let Some(m) = Mounted::start("rename-replace") else {
+        return;
+    };
+    std::fs::create_dir(m.path("d")).unwrap();
+    std::fs::create_dir(m.path("e")).unwrap();
+    std::fs::write(m.path("d/f"), b"first").unwrap();
+    std::fs::write(m.path("d/t"), b"second").unwrap();
+    std::fs::rename(m.path("d/t"), m.path("d/f")).unwrap();
+    std::fs::write(m.path("e/f"), b"third").unwrap();
+    std::fs::rename(m.path("e/f"), m.path("d/f")).unwrap();
+    assert_eq!(std::fs::read(m.path("d/f")).unwrap(), b"third");
+    std::fs::remove_file(m.path("d/f")).unwrap();
+    assert!(!m.path("d/f").exists());
+    std::fs::remove_dir(m.path("d")).unwrap();
+    // a folder onto an empty folder replaces it; onto a full one is ENOTEMPTY
+    std::fs::create_dir(m.path("full")).unwrap();
+    std::fs::write(m.path("full/x"), b"x").unwrap();
+    std::fs::create_dir(m.path("empty")).unwrap();
+    let err = std::fs::rename(m.path("e"), m.path("full")).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ENOTEMPTY));
+    std::fs::rename(m.path("e"), m.path("empty")).unwrap();
+    assert!(!m.path("e").exists());
+    std::fs::remove_dir(m.path("empty")).unwrap();
+}
+
+/// renameat2(RENAME_NOREPLACE) onto a taken name is EEXIST and moves nothing.
+#[test]
+fn rename_noreplace_onto_a_taken_name_is_eexist() {
+    let Some(m) = Mounted::start("rename-noreplace") else {
+        return;
+    };
+    std::fs::write(m.path("a"), b"a").unwrap();
+    std::fs::write(m.path("b"), b"b").unwrap();
+    let c = |p: PathBuf| CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+    let (a, b) = (c(m.path("a")), c(m.path("b")));
+    // SAFETY: two valid NUL-terminated paths; AT_FDCWD with absolute paths
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    assert_eq!(rc, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EEXIST)
+    );
+    assert_eq!(std::fs::read(m.path("a")).unwrap(), b"a");
+    assert_eq!(std::fs::read(m.path("b")).unwrap(), b"b");
+}
+
 #[test]
 fn hardlinks_share_a_node_and_count_placements() {
     let Some(m) = Mounted::start("hardlink") else {

@@ -46,22 +46,42 @@ import msgpack
 manifest = Manifest(
     wasm=[{"path": "aloelite_extism.wasm"}],
     allowed_paths={"/srv/volumes": "/vol"},
-    memory={"max_pages": 2048},            # 128 MiB; see below
+    memory={"max_pages": 2048},  # 128 MiB; see below
 )
 
+
 def call(plugin, export, value=None):
-    reply = msgpack.unpackb(plugin.call(export, msgpack.packb(value, use_bin_type=True)))
+    reply = msgpack.unpackb(
+        plugin.call(export, msgpack.packb(value, use_bin_type=True))
+    )
     if "error" in reply:
         raise RuntimeError(f"{reply['error']['code']}: {reply['error']['message']}")
     return reply["ok"]
 
+
 with Plugin(manifest, wasi=True) as p:
     call(p, "fs_open", {"path": "/vol/notes.fs"})
-    vol = call(p, "fs_call", {"op": "create_volume", "args": {"name": "notes", "pin": b"hunter2"}})
-    m = call(p, "fs_call", {"op": "mount", "args": {"volume": vol["id"], "pin": b"hunter2"}})
-    call(p, "fs_call", {"op": "create_entry",
-                        "args": {"mount": m, "path": "/hello.txt", "data": b"one file"}})
-    print(call(p, "fs_call", {"op": "read_all", "args": {"mount": m, "path": "/hello.txt"}}))
+    vol = call(
+        p,
+        "fs_call",
+        {"op": "create_volume", "args": {"name": "notes", "pin": b"hunter2"}},
+    )
+    m = call(
+        p, "fs_call", {"op": "mount", "args": {"volume": vol["id"], "pin": b"hunter2"}}
+    )
+    call(
+        p,
+        "fs_call",
+        {
+            "op": "create_entry",
+            "args": {"mount": m, "path": "/hello.txt", "data": b"one file"},
+        },
+    )
+    print(
+        call(
+            p, "fs_call", {"op": "read_all", "args": {"mount": m, "path": "/hello.txt"}}
+        )
+    )
     call(p, "fs_call", {"op": "unmount", "args": {"mount": m}})
     call(p, "fs_close")
 ```
@@ -74,8 +94,10 @@ the volume can be larger than plug-in memory. What the example above uses.
 **A memory image**, where the host keeps the bytes:
 
 ```python
-with Plugin(Manifest(wasm=[{"path": "aloelite_extism.wasm"}],
-                     memory={"max_pages": 2048}), wasi=True) as p:
+with Plugin(
+    Manifest(wasm=[{"path": "aloelite_extism.wasm"}], memory={"max_pages": 2048}),
+    wasi=True,
+) as p:
     call(p, "fs_open_image", {"image": load_from_wherever() or b""})
     ...
     store_wherever(call(p, "fs_snapshot"))

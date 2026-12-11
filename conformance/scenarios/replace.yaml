@@ -1,0 +1,183 @@
+# rename and move onto a name that is taken (issue #98). By default the name
+# gains a sibling and the newer node is the visible one (NODE-5). With
+# replace: true they are rename(2): what held the name is archived in the
+# same transaction, so removing the name once leaves nothing behind.
+scenarios:
+  - scenario: move-onto-a-taken-name-keeps-both-by-default
+    requirements: [NODE-5, OP-3]
+    description: >
+      Without replace the old holder stays placed under the name, hidden,
+      and comes back when the visible one is removed.
+    steps:
+      - op: create_entry
+        args: {path: /f, data: {utf8: "first"}}
+        bind: old
+      - op: create_entry
+        args: {path: /t, data: {utf8: "second"}}
+        bind: new
+      - op: move
+        args: {from: /t, to: /f}
+      - op: stat
+        args: {path: /f}
+        expect: {id: {ref: new}}
+      - op: remove
+        args: {path: /f}
+      - op: stat
+        args: {path: /f}
+        expect: {id: {ref: old}}
+
+  - scenario: rename-with-replace-replaces-the-target
+    requirements: [NODE-3, NODE-5]
+    steps:
+      - op: create_container
+        args: {path: /d}
+      - op: create_entry
+        args: {path: /d/f, data: {utf8: "first"}}
+      - op: create_entry
+        args: {path: /d/t, data: {utf8: "second"}}
+        bind: t
+      - op: rename
+        args: {path: /d/t, name: f, replace: true}
+      - op: stat
+        args: {path: /d/f}
+        expect: {id: {ref: t}, name: f}
+      - op: read_all
+        args: {path: /d/f}
+        expect: {utf8: "second"}
+      - op: list
+        args: {path: /d}
+        expect:
+          - {name: f, type: entry, visible: true}
+      - op: remove
+        args: {path: /d/f}
+      - op: exists
+        args: {path: /d/f}
+        expect: false
+      - op: remove
+        args: {path: /d}
+
+  - scenario: move-with-replace-replaces-the-target
+    requirements: [OP-3, NODE-5]
+    steps:
+      - op: create_container
+        args: {path: /a}
+      - op: create_container
+        args: {path: /b}
+      - op: create_entry
+        args: {path: /a/f, data: {utf8: "moved"}}
+        bind: f
+      - op: create_entry
+        args: {path: /b/f, data: {utf8: "replaced"}}
+      - op: move
+        args: {from: /a/f, to: /b/f, replace: true}
+      - op: read_all
+        args: {path: /b/f}
+        expect: {utf8: "moved"}
+      - op: list
+        args: {path: /b}
+        expect:
+          - {name: f, type: entry, visible: true}
+      - op: remove
+        args: {path: /b/f}
+      - op: list
+        args: {path: /b}
+        expect: []
+
+  - scenario: replace-clears-hidden-siblings-too
+    requirements: [NODE-5, OP-3]
+    description: >
+      A name that already holds several placements ends with one: the hidden
+      ones were unreachable by path and go with the visible one.
+    steps:
+      - op: create_entry
+        args: {path: /f, data: {utf8: "one"}}
+      - op: create_entry
+        args: {path: /f, data: {utf8: "two"}}
+      - op: create_entry
+        args: {path: /t, data: {utf8: "three"}}
+      - op: move
+        args: {from: /t, to: /f, replace: true}
+      - op: list
+        args: {path: /}
+        expect:
+          - {name: f, type: entry, visible: true}
+      - op: remove
+        args: {path: /f}
+      - op: list
+        args: {path: /}
+        expect: []
+
+  - scenario: replace-puts-a-container-over-an-empty-container
+    requirements: [OP-3, PI-1]
+    steps:
+      - op: create_container
+        args: {path: /src}
+        bind: src
+      - op: create_entry
+        args: {path: /src/x, data: {utf8: "x"}}
+      - op: create_container
+        args: {path: /dst}
+      - op: move
+        args: {from: /src, to: /dst, replace: true}
+      - op: stat
+        args: {path: /dst}
+        expect: {id: {ref: src}}
+      - op: read_all
+        args: {path: /dst/x}
+        expect: {utf8: "x"}
+
+  - scenario: replace-refuses-a-container-that-is-not-empty
+    requirements: [OP-3]
+    steps:
+      - op: create_container
+        args: {path: /src}
+      - op: create_container
+        args: {path: /dst}
+      - op: create_entry
+        args: {path: /dst/keep, data: {utf8: "k"}}
+      - op: move
+        args: {from: /src, to: /dst, replace: true}
+        raises: not_empty
+      - op: read_all
+        args: {path: /dst/keep}
+        expect: {utf8: "k"}
+      - op: exists
+        args: {path: /src}
+        expect: true
+
+  - scenario: replace-refuses-a-type-mismatch
+    requirements: [OP-3]
+    steps:
+      - op: create_container
+        args: {path: /dir}
+      - op: create_entry
+        args: {path: /file, data: {utf8: "f"}}
+      - op: rename
+        args: {path: /file, name: dir, replace: true}
+        raises: not_an_entry
+      - op: rename
+        args: {path: /dir, name: file, replace: true}
+        raises: not_a_container
+      - op: read_all
+        args: {path: /file}
+        expect: {utf8: "f"}
+
+  - scenario: replace-onto-another-link-of-the-same-node-does-nothing
+    requirements: [EXT-1, NODE-5]
+    description: >
+      rename(2): when both names lead to the same file, nothing changes and
+      both names stay.
+    steps:
+      - op: create_entry
+        args: {path: /a, data: {utf8: "x"}}
+        bind: a
+      - op: link
+        args: {"from": /a, to: /b}
+      - op: rename
+        args: {path: /b, name: a, replace: true}
+      - op: stat
+        args: {path: /a}
+        expect: {id: {ref: a}}
+      - op: stat
+        args: {path: /b}
+        expect: {id: {ref: a}}

@@ -25,6 +25,7 @@ them (e.g. CI without the [fuse] extra) the module skips collection.
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import subprocess
@@ -242,6 +243,57 @@ def test_a_reader_follows_its_file_through_a_rename(mnt: Path):
         assert _pread_uncached(fd, 10000, 0) == b"x" * 9000
     finally:
         os.close(fd)
+
+
+# --------------------------------------------------------------------------
+# A rename onto a taken name (issue #98)
+# --------------------------------------------------------------------------
+def test_a_rename_onto_a_taken_name_replaces_it(mnt: Path):
+    """rename(2) replaces the target, in one folder and across two. The
+    write-a-temp-then-os.replace pattern used to leave the old file under
+    the name, so one unlink uncovered it and rmdir answered ENOTEMPTY."""
+    d, e = mnt / "d", mnt / "e"
+    d.mkdir()
+    e.mkdir()
+    (d / "f").write_bytes(b"first")
+    (d / "t").write_bytes(b"second")
+    os.replace(d / "t", d / "f")
+    (e / "f").write_bytes(b"third")
+    os.replace(e / "f", d / "f")
+    assert (d / "f").read_bytes() == b"third"
+    (d / "f").unlink()
+    assert not (d / "f").exists()
+    d.rmdir()
+    # a folder onto an empty folder replaces it; onto a full one is ENOTEMPTY
+    full, empty = mnt / "full", mnt / "empty"
+    full.mkdir()
+    (full / "x").write_bytes(b"x")
+    empty.mkdir()
+    with pytest.raises(OSError) as err:
+        os.rename(e, full)
+    assert err.value.errno == errno.ENOTEMPTY
+    os.rename(e, empty)
+    assert not e.exists()
+    empty.rmdir()
+
+
+def test_rename_noreplace_onto_a_taken_name_is_eexist(mnt: Path):
+    """renameat2(RENAME_NOREPLACE) onto a taken name is EEXIST and moves
+    nothing."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    a, b = mnt / "a", mnt / "b"
+    a.write_bytes(b"a")
+    b.write_bytes(b"b")
+    at_fdcwd, rename_noreplace = -100, 1
+    rc = libc.renameat2(
+        at_fdcwd, os.fsencode(a), at_fdcwd, os.fsencode(b), rename_noreplace
+    )
+    assert rc == -1
+    assert ctypes.get_errno() == errno.EEXIST
+    assert a.read_bytes() == b"a"
+    assert b.read_bytes() == b"b"
 
 
 def test_plain_roundtrip_unaffected(mnt: Path):

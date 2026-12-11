@@ -65,14 +65,14 @@ with Aloelite("photos.sqlite") as fs:
     # (Volumes can also be managed explicitly: create_volume / list_volumes /
     #  resolve_volume_name, then mount by id.)
     with fs.mount("photos", create=True) as m:
-        m.put("/hello.txt", b"hi")          # create-or-replace, one atomic op
-        m.put("/hello.txt", b"hi again")    # replace
+        m.put("/hello.txt", b"hi")  # create-or-replace, one atomic op
+        m.put("/hello.txt", b"hi again")  # replace
         m.put("/log.txt", b"x\n", append=True)  # append (creates if missing)
 
         m.mkdir("/2024/trip", parents=True, exist_ok=True)  # mkdir -p
 
         for e in m.list("/"):
-            print(e.path)                   # full path, stamped at fetch time
+            print(e.path)  # full path, stamped at fetch time
 
         m.create_container("/2024")
         m.set_metadata("/2024", {"year": "2024", "album": "trip"})
@@ -82,7 +82,7 @@ with Aloelite("photos.sqlite") as fs:
             w.write(b"hello ")
             w.write(b"world")
 
-        print(m.read_all("/note.txt"))   # -> b"hello world"
+        print(m.read_all("/note.txt"))  # -> b"hello world"
 
         with m.open_read("/note.txt") as r:
             head = r.read(5)
@@ -90,7 +90,7 @@ with Aloelite("photos.sqlite") as fs:
             tail = r.read()
 
         m.write_range("/note.txt", 6, b"WORLD")  # atomic in-place overwrite
-        m.truncate("/note.txt", 5)               # -> b"hello"
+        m.truncate("/note.txt", 5)  # -> b"hello"
 
         m.rename("/note.txt", "readme.txt")
         m.move("/readme.txt", "/2024/readme.txt")
@@ -98,7 +98,7 @@ with Aloelite("photos.sqlite") as fs:
         m.remove_recursive("/backup")
 
     fs.prune()
-    print(fs.health_check())   # -> [] when consistent
+    print(fs.health_check())  # -> [] when consistent
 ```
 
 ### Encryption
@@ -111,10 +111,11 @@ with Aloelite("vault.sqlite") as fs:
     # decided once, at creation (Argon2id key derivation, ChaCha20-Poly1305).
     with fs.mount("vault", pin=PIN, create=True) as m:
         m.create_entry("/secret.txt", b"eyes only")
-        print(m.read_all("/secret.txt"))   # -> b"eyes only"
+        print(m.read_all("/secret.txt"))  # -> b"eyes only"
 
     # Wrong PIN is rejected at mount time (not at read time)
     from aloelite import errors
+
     try:
         fs.mount("vault", pin=b"wrong")
     except errors.BadKey:
@@ -138,25 +139,25 @@ with Aloelite("photos.sqlite") as fs:
     vol = fs.create_volume("photos")
 
     with fs.mount(vol.id) as m:
-        docs = m / "docs"                        # Mount / str -> AloelitePath
+        docs = m / "docs"  # Mount / str -> AloelitePath
         docs.mkdir(parents=True, exist_ok=True)
 
         note = docs / "note.txt"
         note.write_text("hello world")
-        print(note.read_text())                  # -> "hello world"
+        print(note.read_text())  # -> "hello world"
 
-        with (docs / "big.bin").open("wb") as w: # bounded-memory streaming
+        with (docs / "big.bin").open("wb") as w:  # bounded-memory streaming
             w.write(b"chunk " * 100_000)
 
         for child in docs.iterdir():
             print(child, child.stat().size)
 
-        for txt in m.path("/").rglob("*.txt"):   # '*' and '**' globbing
+        for txt in m.path("/").rglob("*.txt"):  # '*' and '**' globbing
             print(txt)
 
-        note.set_metadata({"author": "mg"})      # NODE-6 metadata
+        note.set_metadata({"author": "mg"})  # NODE-6 metadata
         note.copy("/docs/note.bak")
-        note.rename("/docs/renamed.txt")         # full move, returns new path
+        note.rename("/docs/renamed.txt")  # full move, returns new path
 ```
 
 `AloelitePath` is pure sugar over the `Mount` API — it adds nothing to the contract, so everything above is atomic, deduplicated, and encryption-transparent exactly like the underlying operations.

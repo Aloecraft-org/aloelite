@@ -109,6 +109,39 @@ fn roundtrip() {
     assert_eq!(run(&["-f", &f, "rm", "-r", "/d"]).code, 0);
 }
 
+/// Issue #98: mv(1) replaces the target. One rm then leaves the folder
+/// empty, where it used to uncover the older file.
+#[test]
+fn mv_onto_a_taken_name_replaces_it() {
+    let dir = scratch("mv_replace");
+    let f = fsfile(&dir);
+    let first = dir.join("first");
+    let second = dir.join("second");
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::write(&second, b"second").unwrap();
+    assert_eq!(run(&["-f", &f, "mkdir", "/d"]).code, 0);
+    assert_eq!(
+        run(&["-f", &f, "put", first.to_str().unwrap(), "/d/f"]).code,
+        0
+    );
+    assert_eq!(
+        run(&["-f", &f, "put", second.to_str().unwrap(), "/d/t"]).code,
+        0
+    );
+    assert_eq!(run(&["-f", &f, "mv", "/d/t", "/d/f"]).code, 0);
+    let out = dir.join("out");
+    assert_eq!(
+        run(&["-f", &f, "get", "/d/f", out.to_str().unwrap()]).code,
+        0
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), b"second");
+    assert_eq!(run(&["-f", &f, "rm", "/d/f"]).code, 0);
+    let ls = run(&["-f", &f, "ls", "/d"]);
+    assert_eq!(ls.code, 0);
+    assert_eq!(ls.out, "");
+    assert_eq!(run(&["-f", &f, "rm", "/d"]).code, 0);
+}
+
 #[test]
 fn volume_selection() {
     let dir = scratch("volsel");

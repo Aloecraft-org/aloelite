@@ -520,13 +520,35 @@ impl Inner {
         aloelite_core::ops::remove(&mut self.db, &self.mount, &path)
     }
 
-    fn rename(&mut self, parent: u64, name: &OsStr, newparent: u64, newname: &OsStr) -> Result<()> {
+    /// rename(2) replaces the target (issue #98); the engine's default would
+    /// keep both under one name (NODE-5). `noreplace` is RENAME_NOREPLACE:
+    /// a taken name is EEXIST and nothing moves.
+    fn rename(
+        &mut self,
+        parent: u64,
+        name: &OsStr,
+        newparent: u64,
+        newname: &OsStr,
+        noreplace: bool,
+    ) -> Result<()> {
         let src = self.child_path(parent, name)?;
+        let dst = self.child_path(newparent, newname)?;
+        if noreplace && aloelite_core::ops::exists(&mut self.db, &self.mount, &dst)? {
+            return Err(FsError::AlreadyExists {
+                msg: format!("{dst:?} exists and the rename said RENAME_NOREPLACE"),
+            });
+        }
+        let replace = !noreplace;
         if parent == newparent {
-            aloelite_core::ops::rename(&mut self.db, &self.mount, &src, &name_str(newname)?)
+            aloelite_core::ops::rename(
+                &mut self.db,
+                &self.mount,
+                &src,
+                &name_str(newname)?,
+                replace,
+            )
         } else {
-            let dst = self.child_path(newparent, newname)?;
-            aloelite_core::ops::move_(&mut self.db, &self.mount, &src, &dst)
+            aloelite_core::ops::move_(&mut self.db, &self.mount, &src, &dst, replace)
         }
     }
 
@@ -1018,11 +1040,17 @@ impl Filesystem for AloeFuse {
         name: &OsStr,
         newparent: INodeNo,
         newname: &OsStr,
-        _flags: fuser::RenameFlags,
+        flags: fuser::RenameFlags,
         _owner: Option<Owner>,
         reply: ReplyEmpty,
     ) {
-        match guard!(self).rename(parent.0, name, newparent.0, newname) {
+        // swapping two names is not supported: EINVAL, as a filesystem
+        // without RENAME_EXCHANGE answers
+        if flags.contains(fuser::RenameFlags::RENAME_EXCHANGE) {
+            return reply.error(Errno::from_i32(libc::EINVAL));
+        }
+        let noreplace = flags.contains(fuser::RenameFlags::RENAME_NOREPLACE);
+        match guard!(self).rename(parent.0, name, newparent.0, newname, noreplace) {
             Ok(()) => reply.ok(),
             Err(e) => reply.error(err("rename", parent.0, Some(name), &e)),
         }

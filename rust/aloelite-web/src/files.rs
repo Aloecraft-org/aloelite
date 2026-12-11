@@ -671,7 +671,7 @@ pub async fn transfer(
         if o == "copy" {
             ops::copy(&mut c.db, &c.mount, &s, &d)?;
         } else {
-            ops::move_(&mut c.db, &c.mount, &s, &d)?;
+            ops::move_(&mut c.db, &c.mount, &s, &d, false)?;
         }
         Ok(())
     })

@@ -353,8 +353,8 @@ kept until pruned. Set a retention policy, on the file or as the volume's
 default, and prune periodically:
 
 ```python
-m.set_retention("/hot.log", keep=3)       # one file
-fs.set_default_retention(vol.id, 1)       # every file without its own
+m.set_retention("/hot.log", keep=3)  # one file
+fs.set_default_retention(vol.id, 1)  # every file without its own
 ...
 fs.prune_content()
 ```
