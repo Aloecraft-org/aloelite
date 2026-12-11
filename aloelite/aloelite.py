@@ -408,8 +408,10 @@ class Mount:
     def append(self, path: str, data: bytes) -> int:
         return ops.append(self._db, self.id, path, data)
 
-    def rename(self, path: str, name: str) -> None:
-        ops.rename(self._db, self.id, path, name)
+    def rename(self, path: str, name: str, *, replace: bool = False) -> None:
+        """replace=True detaches whatever holds the name (rename(2));
+        replace=False lets the name gain a sibling (NODE-5)."""
+        ops.rename(self._db, self.id, path, name, replace=replace)
 
     def set_mtime(self, node: NodeId, ts_ns: int) -> None:
         return ops.set_mtime(self._db, self.id, node, ts_ns)
@@ -465,8 +467,10 @@ class Mount:
     def set_retention(self, path: str, keep: int | None) -> None:
         ops.set_retention(self._db, self.id, path, keep)
 
-    def move(self, src: str, dst: str) -> None:
-        ops.move(self._db, self.id, src, dst)
+    def move(self, src: str, dst: str, *, replace: bool = False) -> None:
+        """replace=True detaches whatever holds dst (rename(2));
+        replace=False lets dst gain a sibling (NODE-5)."""
+        ops.move(self._db, self.id, src, dst, replace=replace)
 
     def remove(self, path: str) -> None:
         ops.remove(self._db, self.id, path)

@@ -49,6 +49,26 @@ def test_roundtrip(fsfile, tmp_path, capsys):
     assert run("-f", fsfile, "rm", "-r", "/d") == 0
 
 
+def test_mv_onto_a_taken_name_replaces_it(fsfile, tmp_path, capsys):
+    """Issue #98: mv(1) replaces the target. One rm then leaves the folder
+    empty, where it used to uncover the older file."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    assert run("-f", fsfile, "mkdir", "/d") == 0
+    assert run("-f", fsfile, "put", str(first), "/d/f") == 0
+    assert run("-f", fsfile, "put", str(second), "/d/t") == 0
+    assert run("-f", fsfile, "mv", "/d/t", "/d/f") == 0
+    out = tmp_path / "out"
+    assert run("-f", fsfile, "get", "/d/f", str(out)) == 0
+    assert out.read_bytes() == b"second"
+    assert run("-f", fsfile, "rm", "/d/f") == 0
+    capsys.readouterr()
+    assert run("-f", fsfile, "ls", "/d") == 0
+    assert capsys.readouterr().out == ""
+    assert run("-f", fsfile, "rm", "/d") == 0
+
+
 def test_volume_selection(fsfile, capsys):
     # sole volume: no -v needed (exercised above); add a second -> refusal
     with Aloelite(fsfile) as fs:

@@ -13,7 +13,7 @@ use crate::templates::mutation::{
     SET_MODIFIED_AT, SET_OWNER, SET_RETENTION_KEEP, XATTR_GET, XATTR_LIST, XATTR_REMOVE, XATTR_SET,
 };
 use crate::templates::resolution::{GET_NODE, RESOLVE_SEGMENT};
-use crate::templates::validation::CHECK_CYCLE;
+use crate::templates::validation::{CHECK_CYCLE, CHECK_EMPTY};
 use crate::types::{MountId, NodeId, NodeType, Ownership};
 
 use super::{
@@ -54,16 +54,25 @@ pub fn create_entry(
 /// Rename the placement the path walked (D-5). For a hardlinked node this
 /// renames only that directory entry; the node's own name follows along
 /// only while it has a single placement (the era-1-identical common case).
-pub fn rename(db: &mut Db, mount: &MountId, path: &str, name: &str) -> Result<()> {
+///
+/// `replace` false keeps NODE-5: a taken name gains a sibling, and the
+/// renamed node, being newer, is the visible one. `replace` true is
+/// rename(2): whatever holds the name is detached in the same transaction
+/// (see `clear_target`).
+pub fn rename(db: &mut Db, mount: &MountId, path: &str, name: &str, replace: bool) -> Result<()> {
     db.txn(|db| {
         let m = require_mount(db, mount, true)?;
         require_name(name)?;
         let parent = resolve_parent(db, &m.mount_point, path)?;
-        let node = resolve(db, &m.mount_point, path)?.node;
+        let found = resolve(db, &m.mount_point, path)?;
+        let node = found.node;
         // ACC-11: renaming edits the directory entry, which IS a placement
         // change -- the same answer move() gives.
         if lock_held(db, &node, mount)? {
             return Err(FsError::LockHeld { node: node.0 });
+        }
+        if replace && !clear_target(db, mount, &parent.container, name, &node, found.kind)? {
+            return Ok(());
         }
         db.run(
             RENAME_PLACEMENT,
@@ -270,7 +279,11 @@ pub fn set_retention(db: &mut Db, mount: &MountId, path: &str, keep: Option<i64>
 /// The spec's `move` (a Rust keyword): archive the placement `src` walked
 /// and create a new edge under `dst`'s parent, renaming if the final name
 /// differs (OP-3). `modified_at` is untouched — placement is not content.
-pub fn move_(db: &mut Db, mount: &MountId, src: &str, dst: &str) -> Result<()> {
+///
+/// `replace` false keeps NODE-5: an occupied `dst` gains a sibling.
+/// `replace` true is rename(2): whatever holds `dst` is detached in the
+/// same transaction (see `clear_target`).
+pub fn move_(db: &mut Db, mount: &MountId, src: &str, dst: &str, replace: bool) -> Result<()> {
     db.txn(|db| {
         let m = require_mount(db, mount, true)?;
         let found = resolve(db, &m.mount_point, src)?;
@@ -291,6 +304,9 @@ pub fn move_(db: &mut Db, mount: &MountId, src: &str, dst: &str) -> Result<()> {
                     new_parent: parent.container.0,
                 });
             }
+        }
+        if replace && !clear_target(db, mount, &parent.container, &parent.name, &found.node, found.kind)? {
+            return Ok(());
         }
         // archive THE placement the src path walked (D-5): with hardlinks a
         // node can hold several, and rename(2) moves one directory entry
@@ -360,4 +376,71 @@ fn stamp_owner(db: &mut Db, node: &NodeId, owner: Ownership) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// depth: replace for rename and move
+// ---------------------------------------------------------------------------
+
+/// Detach every active placement named `name` under `parent`, so the node
+/// being renamed or moved there is the only one (rename(2) replace). Runs
+/// inside the caller's transaction. `Ok(false)` when the name already leads
+/// to `node` itself: rename(2) then does nothing, and so does the caller.
+///
+/// The visible holder (NODE-5's winner) is held to rename(2)'s rules: a
+/// container replaces only an empty container (not_a_container over an
+/// entry, not_empty over a full one), and an entry replaces only an entry
+/// (not_an_entry over a container). Hidden siblings under the name were not
+/// reachable by path before and are detached with it, so the name ends with
+/// one placement. Each is refused if another mount holds a lock on it
+/// (ACC-11, as remove). A detached placement is retained like any other
+/// removal (PI-7); retention_on_delete decides what the next prune keeps.
+fn clear_target(
+    db: &mut Db,
+    mount: &MountId,
+    parent: &NodeId,
+    name: &str,
+    node: &NodeId,
+    kind: NodeType,
+) -> Result<bool> {
+    let mut visible = true;
+    loop {
+        let row: Option<(String, String)> = db.one(
+            RESOLVE_SEGMENT,
+            named_params! { ":container": parent, ":name": name },
+            |r| Ok((r.get("node_id")?, r.get("type")?)),
+        )?;
+        let Some((target, ttype)) = row else {
+            return Ok(true);
+        };
+        let target = NodeId(target);
+        if &target == node {
+            return Ok(false);
+        }
+        if lock_held(db, &target, mount)? {
+            return Err(FsError::LockHeld { node: target.0 });
+        }
+        if visible {
+            let target_container = NodeType::parse(&ttype) == Some(NodeType::Container);
+            let moving_container = kind == NodeType::Container;
+            if moving_container && !target_container {
+                return Err(FsError::NotAContainer { node: target.0 });
+            }
+            if target_container && !moving_container {
+                return Err(FsError::NotAnEntry { node: target.0 });
+            }
+            if target_container {
+                let has_children: Option<i64> =
+                    db.scalar(CHECK_EMPTY, named_params! { ":container": target })?;
+                if has_children.unwrap_or(0) != 0 {
+                    return Err(FsError::NotEmpty { node: target.0 });
+                }
+            }
+            visible = false;
+        }
+        db.run(
+            ARCHIVE_PLACEMENT,
+            named_params! { ":parent": parent, ":node": target, ":name": name },
+        )?;
+    }
 }

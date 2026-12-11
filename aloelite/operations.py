@@ -1201,21 +1201,31 @@ def set_mtime(db: Db, mount: MountId, node: NodeId, ts_ns: int) -> None:
         db.rowcount("mutation.set_modified_at", {"node": node, "ts": ts_ns})
 
 
-def rename(db: Db, mount: MountId, path: str, name: str) -> None:
+def rename(
+    db: Db, mount: MountId, path: str, name: str, *, replace: bool = False
+) -> None:
     """Rename the placement the path walked (D-5). For a hardlinked node this
     renames only that directory entry; the node's own name follows along only
-    while it has a single placement (the era-1-identical common case)."""
+    while it has a single placement (the era-1-identical common case).
+
+    replace=False keeps NODE-5: a name already taken gains a sibling, and the
+    renamed node, being newer, is the visible one. replace=True is rename(2):
+    whatever holds the name is detached in the same transaction (see
+    _clear_target)."""
     with db.txn():
         m = _require_mount(db, mount, write=True)
         _require_name(name)
         parent, old_name = resolve_parent(db, m.mount_point, path)
-        node = resolve(db, m.mount_point, path).node
+        found = resolve(db, m.mount_point, path)
+        node = found.node
         # ACC-11: renaming edits the directory entry, which IS a placement
         # change. Without this a same-directory rename walked past a lock that
         # move() honours -- and FUSE routes `mv a b` here and `mv a sub/b` to
         # move(), so one gesture was guarded and the other was not.
         if db.scalar("validation.check_lock_held", {"node": node, "mount": mount}):
             raise LockHeld(node=node)
+        if replace and not _clear_target(db, mount, parent, name, node, found.type):
+            return
         db.rowcount(
             "mutation.rename_placement",
             {"parent": parent, "node": node, "old_name": old_name, "name": name},
@@ -1354,10 +1364,14 @@ def set_metadata(db: Db, mount: MountId, path: str, metadata: dict[str, str]) ->
         )
 
 
-def move(db: Db, mount: MountId, src: str, dst: str) -> None:
+def move(db: Db, mount: MountId, src: str, dst: str, *, replace: bool = False) -> None:
     """Move src to dst. dst is the full destination path (its final segment is
     the new name); move = archive old edge + create new edge (+ rename if the
     final name differs).
+
+    replace=False keeps NODE-5: an occupied dst gains a sibling. replace=True
+    is rename(2): whatever holds dst is detached in the same transaction (see
+    _clear_target).
     """
     with db.txn():
         m = _require_mount(db, mount, write=True)
@@ -1373,6 +1387,8 @@ def move(db: Db, mount: MountId, src: str, dst: str) -> None:
                 "validation.check_cycle", {"moving": node, "new_parent": parent}
             ):
                 raise WouldCycle(moving=node, new_parent=parent)
+        if replace and not _clear_target(db, mount, parent, new_name, node, ntype):
+            return
         # archive THE placement the src path walked (D-5): with hardlinks a
         # node can hold several, and rename(2) moves one directory entry
         moved = db.rowcount(
@@ -1390,6 +1406,58 @@ def move(db: Db, mount: MountId, src: str, dst: str) -> None:
             db.rowcount(
                 "mutation.rename_node_if_sole", {"node": node, "name": new_name}
             )
+
+
+# depth: replace for rename and move
+def _clear_target(
+    db: Db,
+    mount: MountId,
+    parent: NodeId,
+    name: str,
+    node: NodeId,
+    ntype: NodeType,
+) -> bool:
+    """Detach every active placement named `name` under `parent`, so the node
+    being renamed or moved there is the only one (rename(2) replace). Runs
+    inside the caller's transaction. Returns False when the name already
+    leads to `node` itself: rename(2) then does nothing, and so does the
+    caller.
+
+    The visible holder (NODE-5's winner) is held to rename(2)'s rules: a
+    container replaces only an empty container (not_a_container over an
+    entry, not_empty over a full one), and an entry replaces only an entry
+    (not_an_entry over a container). Hidden siblings under the name were not
+    reachable by path before and are detached with it, so the name ends with
+    one placement. Each is refused if another mount holds a lock on it
+    (ACC-11, as remove). A detached placement is retained like any other
+    removal (PI-7); retention_on_delete decides what the next prune keeps."""
+    visible = True
+    while True:
+        row = db.one("resolution.resolve_segment", {"container": parent, "name": name})
+        if row is None:
+            return True
+        target = NodeId(row["node_id"])
+        if target == node:
+            return False
+        if db.scalar("validation.check_lock_held", {"node": target, "mount": mount}):
+            raise LockHeld(node=target)
+        if visible:
+            ttype = NodeType(row["type"])
+            moving_container = ntype is NodeType.CONTAINER
+            target_container = ttype is NodeType.CONTAINER
+            if moving_container and not target_container:
+                raise NotAContainer(node=target)
+            if target_container and not moving_container:
+                raise NotAnEntry(node=target)
+            if target_container and db.scalar(
+                "validation.check_empty", {"container": target}
+            ):
+                raise NotEmpty(node=target)
+            visible = False
+        db.rowcount(
+            "mutation.archive_placement",
+            {"parent": parent, "node": target, "name": name},
+        )
 
 
 def remove(db: Db, mount: MountId, path: str) -> None:

@@ -457,11 +457,21 @@ operations:
       raises:  [not_found, not_an_entry, mount_invalid]
       note:    "CV-6 keep-last-N policy for superseded versions; null keeps all"
     move:
-      params:  { mount: MountId, from: Path, to: Path }
+      params:  { mount: MountId, from: Path, to: Path, replace: "bool = false" }
       returns: void
       flags:   { mutates: true, atomic: true, locks: true, addr: path }
-      raises:  [not_found, not_a_container, would_cycle, volume_mismatch, mount_invalid]
-      note:    "archive old edge + create new edge (OP-3)"
+      raises:  [not_found, not_a_container, not_an_entry, not_empty, would_cycle, volume_mismatch, lock_held, mount_invalid]
+      note: >
+        archive old edge + create new edge (OP-3). replace=false: an occupied
+        `to` gains a sibling and the moved node, being newer, is the visible
+        one (NODE-5). replace=true is rename(2): every placement under `to`'s
+        name is archived in the same transaction, so the name ends with one.
+        The visible one is held to rename(2)'s rules -- a container replaces
+        only an empty container (not_a_container over an entry, not_empty
+        over a full one), an entry only an entry (not_an_entry over a
+        container) -- and any one locked by another mount is lock_held. When
+        `to` already names the moved node, nothing changes. A replaced
+        placement is a removal: retention_on_delete applies to it.
     copy:
       params:  { mount: MountId, from: Path, to: Path }
       returns: NodeId
@@ -474,11 +484,15 @@ operations:
         is a conformance requirement so two implementations produce identical
         new-id sequences.
     rename:
-      params:  { mount: MountId, path: Path, name: string }
+      params:  { mount: MountId, path: Path, name: string, replace: "bool = false" }
       returns: void
       flags:   { mutates: true, atomic: true, locks: true, addr: path }
-      raises:  [not_found, nameless, lock_held, mount_invalid]
+      raises:  [not_found, not_a_container, not_an_entry, not_empty, nameless, lock_held, mount_invalid]
       note: >
+        replace takes the same two answers as move's: a taken name gains a
+        sibling (false, NODE-5), or what holds it is archived first (true,
+        rename(2)), under the same rules.
+
         ACC-11: rename edits the directory entry the path walked, which is a
         placement change, so it is refused at a node another mount has locked
         — the same answer move() gives. The two differ only in mechanism

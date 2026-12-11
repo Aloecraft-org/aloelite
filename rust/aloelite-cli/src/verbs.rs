@@ -255,11 +255,13 @@ fn dispatch(db: &mut Db, g: &Globals, cmd: Option<&Command>, file: &str) -> Resu
                 Ok(0)
             }
             "mv" => {
+                // mv(1) replaces an existing dst, as rename(2) does (issue #98)
                 ops::move_(
                     db,
                     m,
                     cmd.arg("src").unwrap_or_default(),
                     cmd.arg("dst").unwrap_or_default(),
+                    true,
                 )?;
                 Ok(0)
             }

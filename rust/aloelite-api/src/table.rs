@@ -165,7 +165,7 @@ pub const OPS: &[Op] = &[
     },
     Op {
         name: "move",
-        args: &["mount", "from", "to"],
+        args: &["mount", "from", "to", "replace"],
     },
     Op {
         name: "copy",
@@ -173,7 +173,7 @@ pub const OPS: &[Op] = &[
     },
     Op {
         name: "rename",
-        args: &["mount", "path", "name"],
+        args: &["mount", "path", "name", "replace"],
     },
     Op {
         name: "remove",

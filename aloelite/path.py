@@ -186,9 +186,10 @@ class AloelitePath:
 
     def rename(self, target) -> "AloelitePath":
         """Move/rename to a mount-relative `target` path; returns the new
-        AloelitePath (pathlib.Path.rename semantics)."""
+        AloelitePath (pathlib.Path.rename semantics: an existing target is
+        replaced, as on POSIX)."""
         dst = AloelitePath(self._m, str(target))
-        self._m.move(self._p, str(dst))
+        self._m.move(self._p, str(dst), replace=True)
         return dst
 
     def copy(self, target) -> "AloelitePath":

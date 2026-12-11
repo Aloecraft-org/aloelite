@@ -606,16 +606,18 @@ fn mount_op(op: &str, a: &Args, db: &mut Db, mount: &MountId, via: &str) -> Step
             ops::set_retention(db, mount, a.str("path"), a.opt_int("keep")).map(|()| unit())
         }
         "move" => {
-            a.allow(&["src", "dst"]);
-            ops::move_(db, mount, a.str("src"), a.str("dst")).map(|()| unit())
+            a.allow(&["src", "dst", "replace"]);
+            let replace = a.opt_bool("replace").unwrap_or(false);
+            ops::move_(db, mount, a.str("src"), a.str("dst"), replace).map(|()| unit())
         }
         "copy" => {
             a.allow(&["src", "dst"]);
             ops::copy(db, mount, a.str("src"), a.str("dst")).map(json)
         }
         "rename" => {
-            a.allow(&["path", "name"]);
-            ops::rename(db, mount, a.str("path"), a.str("name")).map(|()| unit())
+            a.allow(&["path", "name", "replace"]);
+            let replace = a.opt_bool("replace").unwrap_or(false);
+            ops::rename(db, mount, a.str("path"), a.str("name"), replace).map(|()| unit())
         }
         "remove" => {
             a.allow(&["path"]);

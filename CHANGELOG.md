@@ -235,6 +235,26 @@ then a server process died; the Rust daemon took 40 s.
 - **A `postgres` bench cell that fails prints the server's log and
   the daemon's**, so the cause is in the job output.
 
+### A rename onto a taken name replaces it
+
+Merged after 0.5.0 and not in a release yet (issue #98).
+
+- **Both FUSE daemons replace the target of a rename**, as rename(2)
+  does, in one folder and across two. The old file stayed under the
+  name, hidden, so removing the name brought it back and `rmdir`,
+  `rm -r` and `shutil.rmtree` answered "Directory not empty". A
+  folder replaces only an empty folder. `RENAME_NOREPLACE` answers
+  EEXIST; `RENAME_EXCHANGE` answers EINVAL.
+- **`aloelite mv` replaces the target too**, in both CLIs, and so does
+  `AloelitePath.rename`.
+- **`rename` and `move` take `replace`**, in both engines. It is off
+  by default, which keeps same-name siblings (NODE-5). On, every
+  placement under the name is archived in the same transaction,
+  hidden ones included, so a name that already holds copies from
+  before this fix is left with one the next time something is
+  renamed onto it. A replaced file is a removal, and the volume's
+  retention decides what prune keeps of it.
+
 ## [0.5.1] - unreleased (prerelease)
 
 `v0.5.1` &middot; schema era `6`

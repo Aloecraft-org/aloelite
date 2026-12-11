@@ -1414,7 +1414,7 @@ fn copy_move(app: &App, c: &mut Client, ctx: &Ctx, moving: bool) -> Done<Respons
         }
     }
     let done = if moving {
-        ops::move_(&mut c.db, &c.mount, path, &dst)
+        ops::move_(&mut c.db, &c.mount, path, &dst, false)
     } else {
         ops::copy(&mut c.db, &c.mount, path, &dst).map(|_| ())
     };

@@ -80,6 +80,10 @@ def _version() -> str:
 ROOT = pyfuse3.ROOT_INODE  # == 1
 _APPEND_BATCH = 1 << 20  # commit a buffered append once it reaches this many bytes
 _DIRTY_FLUSH = 32 << 20  # flush a rw handle once dirty bytes reach this
+# renameat2(2) flags, from <linux/fs.h>: NOREPLACE fails EEXIST on a taken
+# name; EXCHANGE (swap two names) is not supported and answers EINVAL.
+_RENAME_NOREPLACE = 1
+_RENAME_EXCHANGE = 2
 
 
 class _OpenFile:
@@ -731,11 +735,25 @@ class AloeFuse(pyfuse3.Operations):
         nb = self._path(p_new).rstrip("/")
         src = f"{ob}/{os.fsdecode(name_old)}"
         dst = f"{nb}/{os.fsdecode(name_new)}"
+        if flags & _RENAME_EXCHANGE:
+            raise pyfuse3.FUSEError(errno.EINVAL)
+        # rename(2) replaces the target (issue #98); the engine's default
+        # would keep both under one name (NODE-5)
+        replace = not flags & _RENAME_NOREPLACE
         try:
+            if not replace:
+                try:
+                    self.m.stat(dst)
+                except aloe_errors.NotFound:
+                    pass
+                else:
+                    raise pyfuse3.FUSEError(errno.EEXIST)
             if p_old == p_new:
-                self.m.rename(src, os.fsdecode(name_new))
+                self.m.rename(src, os.fsdecode(name_new), replace=replace)
             else:
-                self.m.move(src, dst)
+                self.m.move(src, dst, replace=replace)
+        except pyfuse3.FUSEError:
+            raise
         except Exception as e:
             raise _wrap(e)
 

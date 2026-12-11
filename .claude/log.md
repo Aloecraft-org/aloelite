@@ -3091,3 +3091,41 @@ checkpoints recycling WAL during the load) 65.7 s, no error.
 Not done: the bench workflow does not upload the scratch directory;
 printing the logs was enough to answer this issue. A write to a file
 after its last unlink still fails (engine writes are by path), as before.
+
+## 2026-12-11 a rename onto a taken name replaces it (issue #98)
+
+Plan: answer whether an existing mode covers #98 (none does), then fix
+it the way the owner chose on the thread's card. Branch
+claude/project-thread-904gd7, one PR into dev.
+
+Found:
+- `rename` and `move` never looked at the target name, in either
+  engine. That is NODE-5 working as written in doc/REQUIREMENTS.md
+  (same-name siblings are permitted, newest visible), so the engine
+  default is not a bug. The POSIX surfaces were: both FUSE daemons and
+  both CLIs' `mv` passed rename(2)/mv(1) straight to it. DAV MOVE
+  already worked around it by removing the destination first.
+- The owner first picked "replace in the engine"; NODE-5 makes the
+  database guard and repair I had proposed contradict his requirement,
+  so a second card offers an opt-in `replace` (recommended, built) vs
+  the engine always replacing.
+
+Done:
+- mount-api.yaml: `rename` and `move` take `replace: bool = false`;
+  raises grow by not_a_container, not_an_entry, not_empty (and
+  lock_held on move, which it already raised).
+- Both engines: `_clear_target` / `clear_target` archives every active
+  placement under the name in the caller's transaction, the visible one
+  held to rename(2)'s type and emptiness rules, each to ACC-11; the
+  same node under both names is a no-op.
+- Both FUSE daemons replace; RENAME_NOREPLACE is EEXIST, RENAME_EXCHANGE
+  EINVAL. Both CLIs' `mv` and `AloelitePath.rename` replace. DAV and the
+  files routes unchanged (`replace` false; DAV clears first itself,
+  recursively, which rename(2) would refuse).
+- conformance/scenarios/replace.yaml: 8 scenarios, both engines. CLI
+  test in both languages; live-mount tests in both daemons (the Rust
+  one fails with replace forced off).
+
+Not done: no repair pass and no database guard (NODE-5 permits
+siblings). A name that already holds copies is cleaned the next time
+something is renamed onto it with replace.

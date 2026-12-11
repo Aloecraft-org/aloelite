@@ -406,7 +406,8 @@ def _cmd_tree(m: Mount, args) -> int:
 
 
 def _cmd_mv(m: Mount, args) -> int:
-    m.move(args.src, args.dst)
+    # mv(1) replaces an existing dst, as rename(2) does (issue #98)
+    m.move(args.src, args.dst, replace=True)
     return 0
 
 

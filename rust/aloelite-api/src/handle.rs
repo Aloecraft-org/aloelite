@@ -362,12 +362,14 @@ fn engine_op<S: Surface>(
             S::unit()
         }
         "move" => {
-            ops::move_(db, &mnt()?, &a.str("from")?, &a.str("to")?)?;
+            let replace = a.opt_bool("replace")?.unwrap_or(false);
+            ops::move_(db, &mnt()?, &a.str("from")?, &a.str("to")?, replace)?;
             S::unit()
         }
         "copy" => S::record(&ops::copy(db, &mnt()?, &a.str("from")?, &a.str("to")?)?),
         "rename" => {
-            ops::rename(db, &mnt()?, &path()?, &a.str("name")?)?;
+            let replace = a.opt_bool("replace")?.unwrap_or(false);
+            ops::rename(db, &mnt()?, &path()?, &a.str("name")?, replace)?;
             S::unit()
         }
         "remove" => {
