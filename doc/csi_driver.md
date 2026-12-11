@@ -183,9 +183,11 @@ Bind-mounts the staged path into the pod's volume path.
 
 ```python
 import subprocess
-
 os.makedirs(target_path, exist_ok=True)
-subprocess.run(["mount", "--bind", staging_target_path, target_path], check=True)
+subprocess.run(
+    ["mount", "--bind", staging_target_path, target_path],
+    check=True
+)
 ```
 
 If `read_only` is requested, add `-o remount,ro` after the bind mount.

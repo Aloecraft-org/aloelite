@@ -125,7 +125,7 @@ class VolumeStore:
 class VolumeRecord:
     id: str
     name: str
-    sqlite_path: str  # manager-internal path to backing file
+    sqlite_path: str       # manager-internal path to backing file
     encrypted: bool
     created_at: float
     mounted: bool
@@ -351,7 +351,6 @@ After starting the mount's child process, the API handler polls in a loop:
 
 ```python
 import os, time
-
 
 def wait_for_mount(mountpoint, timeout=2.0, interval=0.1):
     parent_dev = os.stat(os.path.dirname(mountpoint)).st_dev

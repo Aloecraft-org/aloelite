@@ -77,7 +77,7 @@ from aloelite import Aloelite
 
 with Aloelite("notebook.fs") as fs, fs.mount("main") as m:
     m.put("/hello.txt", b"hello world")
-    print(m.read_all("/hello.txt"))  # b'hello world'
+    print(m.read_all("/hello.txt"))   # b'hello world'
 ```
 
 ## What you get
