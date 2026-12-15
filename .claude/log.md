@@ -3129,3 +3129,29 @@ Done:
 Not done: no repair pass and no database guard (NODE-5 permits
 siblings). A name that already holds copies is cleaned the next time
 something is renamed onto it with replace.
+
+## 2026-12-15 phone uploads that never showed
+
+Plan: the owner uploaded two photos from his phone through drive.aloelite.org;
+the drive grew to ~15 MB and no file showed. Find where they went, fix the
+cause in both managers, and add his two asks: several files in one upload,
+and one "N files uploaded" event per upload. One branch, one PR into dev.
+
+Done: reproduced the symptom on the Rust manager. An upload cut short
+aborts the write and purges the new entry, but the chunks it staged stay
+(CV-3: above the committed pointer, reclaimed by prune_content), so the
+drive grows by what arrived and lists nothing. The Python manager reads the
+whole form before writing, so it cannot do this. The host could not be
+checked: the lkx tools are read-only and aloelite-web logs nothing for a
+failed upload. Built: the upload route takes several `file` fields (both
+managers, `names` in the answer, each file committed as it arrives); one
+`volume.files_uploaded` event per upload; a cut upload prunes the volume
+(as a drive-full write already did) and both managers log a line; the page
+sends a selection or a folder's dropped files as one upload, keeps a failed
+upload in the tray with Retry, and holds a screen wake lock while uploading.
+
+Learned: the HTTP suite's FUSE tests need fusermount3, which this session
+lacked (20 errors/failures, all at the server's preflight).
+
+Next: owner re-uploads the photos; whether the cut came from the phone
+locking or a proxy timeout in front of web1 is still a guess.

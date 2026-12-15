@@ -182,6 +182,12 @@ pub const KINDS: &[(&str, &str, &str)] = &[
         "Volume WebDAV changed",
         "set WebDAV {subject} for volume {volume}",
     ),
+    // one upload, however many files it held; {subject} is "N files"
+    (
+        "volume.files_uploaded",
+        "Files uploaded",
+        "uploaded {subject} to volume {volume}",
+    ),
 ];
 
 pub const PAGE_DEFAULT: i64 = 50;

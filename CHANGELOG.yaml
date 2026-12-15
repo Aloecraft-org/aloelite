@@ -304,6 +304,27 @@ planned:
         renamed onto it. A replaced file is a removal, and the volume's
         retention decides what prune keeps of it.
 
+  - title: "Uploads: several files at once, failures that stay, one event"
+    summary: |
+      Merged after 0.5.0 and not in a release yet.
+
+      - **An upload cut short in the Rust drive manager gives its bytes
+        back.** It left them in the drive as orphaned chunks until the next
+        prune, so a phone upload that broke off grew the drive by the
+        photo's size and showed no file. The volume is now pruned as it is
+        after a write the drive had no room for, and both managers log a
+        line for an upload that stopped.
+      - **Several files are one upload.** `POST
+        /volumes/<vid>/files/upload` takes one `file` field per file, in
+        both managers, commits each as it arrives and answers `names`. A
+        file refused part-way keeps the files before it.
+      - **One event per upload, `volume.files_uploaded`**: "uploaded 2
+        files to volume main".
+      - **The page sends a selection or a drop into one folder as one
+        upload**, split only by the host's `max_upload_size`. A failed
+        upload stays in the tray with Retry until dismissed, and the page
+        keeps a phone's screen on while an upload runs.
+
 releases:
   - version: "0.5.1"
     date: null

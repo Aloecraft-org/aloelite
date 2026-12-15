@@ -1587,16 +1587,30 @@
 <div class="position-fixed bottom-0 end-0 p-3" style="z-index:1080;" x-data
      aria-live="polite" aria-atomic="false">
   <template x-if="expUploads.length">
-    <div class="upload-tray shadow-sm">
-      <div class="fw-semibold mb-1"
-           x-text="'Uploading ' + expUploads.length + (expUploads.length === 1 ? ' file' : ' files')"></div>
+    <div class="upload-tray shadow-sm" id="uploadTray">
+      <div class="fw-semibold mb-1" x-text="uploadHeading"></div>
       <template x-for="u in expUploads" :key="u.id">
-        <div class="d-flex align-items-center gap-2 mb-1">
+        <div class="d-flex align-items-center gap-2 mb-1 upload-row" :class="u.failed && 'upload-failed'">
           <span class="text-truncate" style="max-width:45%;" x-text="u.name"></span>
-          <div class="progress flex-grow-1" style="height:6px;">
-            <div class="progress-bar" :style="`width:${u.pct}%`"></div>
-          </div>
-          <span style="min-width:2.5em;" class="text-end" x-text="u.pct + '%'"></span>
+          <template x-if="!u.failed">
+            <div class="progress flex-grow-1" style="height:6px;">
+              <div class="progress-bar" :style="`width:${u.pct}%`"></div>
+            </div>
+          </template>
+          <template x-if="!u.failed">
+            <span style="min-width:2.5em;" class="text-end" x-text="u.pct + '%'"></span>
+          </template>
+          <template x-if="u.failed">
+            <span class="text-danger flex-grow-1 text-truncate" :title="u.err">Failed</span>
+          </template>
+          <template x-if="u.failed">
+            <span class="d-flex gap-1">
+              <button type="button" class="btn btn-sm btn-outline-secondary py-0"
+                      x-show="expVol?.id === u.vol" @click="expRetry(u)">Retry</button>
+              <button type="button" class="btn btn-sm btn-link py-0 text-secondary"
+                      aria-label="Dismiss" @click="expDismiss(u)">&times;</button>
+            </span>
+          </template>
         </div>
       </template>
     </div>

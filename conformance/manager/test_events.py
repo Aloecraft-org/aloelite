@@ -34,6 +34,7 @@ KINDS = {
     "volume.pin_changed": "Volume PIN changed",
     "volume.pruned": "Space freed",
     "volume.webdav_changed": "Volume WebDAV changed",
+    "volume.files_uploaded": "Files uploaded",
 }
 
 

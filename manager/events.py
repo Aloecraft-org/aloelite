@@ -10,7 +10,8 @@ either is renamed or deleted.
 
 What is not here: anything done without the JSON API (a program writing
 through a FUSE mount, a WebDAV client and an S3 client are not seen), and
-changes to single files, which would bury everything else.
+changes to single files, which would bury everything else. An upload is one
+event however many files it holds.
 
 Entry points:
   Events(db, keep=100_000)
@@ -108,6 +109,10 @@ KINDS: dict[str, Kind] = {
     # {subject}: on, off, or to its drive's setting
     "volume.webdav_changed": Kind(
         "Volume WebDAV changed", "set WebDAV {subject} for volume {volume}"
+    ),
+    # one upload, however many files it held; {subject} is "N files"
+    "volume.files_uploaded": Kind(
+        "Files uploaded", "uploaded {subject} to volume {volume}"
     ),
 }
 
