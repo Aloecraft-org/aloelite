@@ -253,6 +253,16 @@ regions:
     what: >
       Everything that can be created, uploaded or imported: New drive, New
       volume, Import a drive, then what goes into the open folder.
+  - id: uploadTray
+    name: upload tray
+    where: bottom right, above the toasts
+    what: >
+      One row per upload: a file's name, or "N files" for several picked or
+      dropped into one folder at once, which go up as one upload and are
+      one event (Files uploaded). A row shows its progress, and "Failed"
+      with Retry and a dismiss button when it did not arrive; a failed row
+      stays until dismissed. While an upload runs the page keeps a phone's
+      screen on, where the browser allows it.
   - id: railStatus
     name: status bar
     where: rail, at its foot; it stays while the rest scrolls

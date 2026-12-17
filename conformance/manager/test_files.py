@@ -107,7 +107,7 @@ def test_an_empty_volume_lists_nothing(client, drive):
 def test_upload_list_download(client, drive):
     _fid, vid = drive
     r = _put(client, vid, "hello.txt", b"hello world")
-    assert r.json() == {"name": "hello.txt"}
+    assert r.json() == {"name": "hello.txt", "names": ["hello.txt"]}
     entry = _ls(client, vid)["hello.txt"]
     assert entry["type"] == "file"
     assert entry["size"] == 11
@@ -151,6 +151,58 @@ def test_upload_needs_a_file_part(client, drive):
     )
     assert r.status == 400
     assert client.upload(f"/volumes/{vid}/files/upload", "..", b"x").status == 400
+
+
+def _form(*files):
+    """A multipart body with one `file` field per (filename, data)."""
+    boundary = "b0undary"
+    body = b"".join(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode()
+        + data
+        + b"\r\n"
+        for name, data in files
+    )
+    body += f"--{boundary}--\r\n".encode()
+    return body, {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+
+
+def _uploads(client, vid):
+    events = client.get(
+        "/events", query={"kind": "volume.files_uploaded", "volume": vid}
+    ).json()["events"]
+    return [(e["subject"], e["detail"]) for e in events]
+
+
+def test_several_files_are_one_upload_and_one_event(client, drive):
+    _fid, vid = drive
+    body, headers = _form(("a.jpg", b"aaa"), ("b.jpg", b"bbbb"))
+    r = client.post(f"/volumes/{vid}/files/upload", body=body, headers=headers)
+    assert r.status == 201
+    assert r.json() == {"name": "a.jpg", "names": ["a.jpg", "b.jpg"]}
+    ls = _ls(client, vid)
+    assert {n: e["size"] for n, e in ls.items()} == {"a.jpg": 3, "b.jpg": 4}
+    assert _uploads(client, vid) == [("2 files", {"path": "/", "files": 2})]
+    _put(client, vid, "c.txt", b"c")
+    assert _uploads(client, vid)[0] == ("1 file", {"path": "/", "files": 1})
+
+
+def test_an_upload_stopped_by_a_bad_file_keeps_the_ones_before_it(client, drive):
+    _fid, vid = drive
+    body, headers = _form(("a.jpg", b"aaa"), ("..", b"x"), ("c.jpg", b"c"))
+    r = client.post(f"/volumes/{vid}/files/upload", body=body, headers=headers)
+    assert r.status == 400
+    assert set(_ls(client, vid)) == {"a.jpg"}
+    assert _uploads(client, vid) == [("1 file", {"path": "/", "files": 1})]
+
+
+def test_an_upload_that_stores_nothing_is_not_an_event(client, drive):
+    _fid, vid = drive
+    assert client.upload(f"/volumes/{vid}/files/upload", "..", b"x").status == 400
+    assert _uploads(client, vid) == []
 
 
 def test_a_large_file_round_trips(client, drive):

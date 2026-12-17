@@ -470,6 +470,10 @@ pub async fn download(State(app): State<Shared>, req: Req, Path(vid): Path<Strin
     r
 }
 
+/// POST /volumes/<vid>/files/upload: every `file` field of the form is one
+/// file, stored into `?path=` in the order sent. Each is committed when its
+/// last byte arrives, so a request cut short keeps the files before the one
+/// it was cut in. One event names how many were stored.
 pub async fn upload(
     State(app): State<Shared>,
     req: Req,
@@ -490,31 +494,80 @@ pub async fn upload(
     let Ok(mut parts) = parts else {
         return error(400, "multipart field 'file' is required");
     };
-    let mut file = loop {
-        match parts.next_field().await {
-            Ok(Some(f))
-                if f.name() == Some("file") && f.file_name().is_some_and(|n| !n.is_empty()) =>
-            {
-                break f;
-            }
-            Ok(Some(_)) => continue,
-            _ => return error(400, "multipart field 'file' is required"),
+    let mut stored: Vec<String> = Vec::new();
+    let stopped = loop {
+        let file = match parts.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break None,
+            Err(_) => break Some(error(400, "the upload ended before its end")),
+        };
+        let raw = match file.file_name() {
+            Some(n) if file.name() == Some("file") && !n.is_empty() => n.to_owned(),
+            _ => continue,
+        };
+        let Some(name) = upload_name(&raw) else {
+            break Some(error(400, "bad filename"));
+        };
+        let done = match (&rec, &fuse_root) {
+            (Some(rec), _) => upload_one(&app, &req, rec, &name, file).await,
+            (None, Some(root)) => mounted_files::upload(root.clone(), &req, &name, file).await,
+            (None, None) => unreachable!("one of the two"),
+        };
+        if let Err(e) = done {
+            break Some(e);
         }
+        stored.push(name);
     };
-    let raw = file.file_name().unwrap_or("").replace('\\', "/");
-    let name = raw.rsplit('/').next().unwrap_or("").to_owned();
-    if name.is_empty() || name == "." || name == ".." {
-        return error(400, "bad filename");
+    if !stored.is_empty() {
+        let owned = rec.clone().or_else(|| app.store.get(&vid));
+        let n = stored.len();
+        app.note(
+            Some(&req),
+            "volume.files_uploaded",
+            owned.as_ref(),
+            None,
+            Some(if n == 1 {
+                "1 file".into()
+            } else {
+                format!("{n} files")
+            }),
+            Some(json!({"path": req_path(&req), "files": n})),
+        );
     }
-    let Some(rec) = rec else {
-        let root = fuse_root.expect("one of the two");
-        return mounted_files::upload(root, &req, name, file).await;
-    };
-    let dst = format!("{}/{name}", req_path(&req).trim_end_matches('/'));
-    let client = match client_for(&app, &req, &rec) {
-        Ok(c) => c,
-        Err(e) => return answer(&app, &rec, e),
-    };
+    match stopped {
+        Some(e) => {
+            // the page's toast is gone in seconds; the host keeps a line
+            eprintln!(
+                "upload into volume {vid} stopped ({}) after {} stored file(s)",
+                e.status(),
+                stored.len()
+            );
+            e
+        }
+        None if stored.is_empty() => error(400, "multipart field 'file' is required"),
+        None => json(201, json!({"name": stored[0], "names": stored})),
+    }
+}
+
+/// The name an uploaded file is stored under: the last part of the name the
+/// client sent. None for a name that is not one.
+fn upload_name(raw: &str) -> Option<String> {
+    let raw = raw.replace('\\', "/");
+    let name = raw.rsplit('/').next().unwrap_or("");
+    (!name.is_empty() && name != "." && name != "..").then(|| name.to_owned())
+}
+
+/// One file of an upload, written through the client's mount. An upload cut
+/// short commits nothing of the file, and what it staged is given back.
+async fn upload_one(
+    app: &App,
+    req: &Req,
+    rec: &VolumeRecord,
+    name: &str,
+    mut file: axum::extract::multipart::Field<'_>,
+) -> Result<(), Response> {
+    let dst = format!("{}/{name}", req_path(req).trim_end_matches('/'));
+    let client = client_for(app, req, rec).map_err(|e| answer(app, rec, e))?;
     // Err(()) tells the writer the upload was cut short: nothing commits
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, ()>>(2);
     let writer = tokio::task::spawn_blocking(move || -> Result<(), Failure> {
@@ -556,17 +609,19 @@ pub async fn upload(
         }
     }
     if cut {
-        // an aborted upload must not commit what arrived of it
+        // an aborted upload must not commit what arrived of it, and the
+        // chunks it staged would hold their space until the next prune
         let _ = tx.send(Err(())).await;
         drop(tx);
         let _ = writer.await;
-        return error(400, "the upload ended before its end");
+        reclaim(app, rec);
+        return Err(error(400, "the upload ended before its end"));
     }
     drop(tx);
     match writer.await {
-        Ok(Ok(())) => json(201, json!({"name": name})),
-        Ok(Err(e)) => answer(&app, &rec, e),
-        Err(_) => error(500, "the upload stopped"),
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(answer(app, rec, e)),
+        Err(_) => Err(error(500, "the upload stopped")),
     }
 }
 

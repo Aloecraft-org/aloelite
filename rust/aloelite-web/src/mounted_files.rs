@@ -159,38 +159,43 @@ pub async fn download(root: PathBuf, req: &Req) -> Response {
     r
 }
 
-/// The upload's file field, already found by files::upload, written into
-/// the folder `?path=` names.
-pub async fn upload(root: PathBuf, req: &Req, name: String, mut field: Field<'_>) -> Response {
+/// One file of an upload, already named by files::upload, written into the
+/// folder `?path=` names. A file cut short is removed.
+pub async fn upload(
+    root: PathBuf,
+    req: &Req,
+    name: &str,
+    mut field: Field<'_>,
+) -> Result<(), Response> {
     let Some(dir) = safe_join(&root, req.arg("path")) else {
-        return error(400, "bad path");
+        return Err(error(400, "bad path"));
     };
     if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
-        return error(404, "not a directory");
+        return Err(error(404, "not a directory"));
     }
-    let target = dir.join(&name);
+    let target = dir.join(name);
     let Ok(mut out) = tokio::fs::File::create(&target).await else {
-        return error(500, "the file could not be written");
+        return Err(error(500, "the file could not be written"));
     };
     loop {
         match field.chunk().await {
             Ok(Some(chunk)) => {
                 if out.write_all(&chunk).await.is_err() {
-                    return error(500, "the file could not be written");
+                    return Err(error(500, "the file could not be written"));
                 }
             }
             Ok(None) => break,
             Err(_) => {
                 drop(out);
                 let _ = tokio::fs::remove_file(&target).await;
-                return error(400, "the upload ended before its end");
+                return Err(error(400, "the upload ended before its end"));
             }
         }
     }
     if out.flush().await.is_err() || out.sync_all().await.is_err() {
-        return error(500, "the file could not be written");
+        return Err(error(500, "the file could not be written"));
     }
-    json(201, json!({"name": name}))
+    Ok(())
 }
 
 pub async fn mkdir(root: PathBuf, req: &Req) -> Response {

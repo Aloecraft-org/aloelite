@@ -6,6 +6,12 @@
 // verbatim and the template stays markup. Plain script, no build step --
 // see the vendoring note in admin.html's <head>.
 
+// Kept outside the component, where Alpine does not wrap them in proxies:
+// FormData takes a File only as itself, and a wake lock's release() needs
+// its own object.
+const uploadFiles = new Map();  // a tray row's id -> the File objects it sends
+let uploadWake = null;          // the screen wake lock while an upload runs
+
 function app() {
   return {
     apiBase: '',   // empty = same origin; set to 'http://localhost:8080' for cross-origin dev
@@ -392,6 +398,13 @@ function app() {
     can(what) { return this.policy?.[what]?.allowed !== false; },
     // A volume is made in a drive, so there has to be one.
     get canNewVolume() { return this.fss.length > 0; },
+    // The tray's heading: the files on the way, else a plain label over failed rows.
+    get uploadHeading() {
+      const going = this.expUploads.filter(u => !u.failed)
+        .reduce((n, u) => n + (uploadFiles.get(u.id)?.length || 0), 0);
+      if (going) return `Uploading ${going} ${going === 1 ? 'file' : 'files'}`;
+      return 'Uploads';
+    },
     // The largest upload the host takes, in bytes; 0 when it sets no limit.
     get maxUpload() { return this.policy?.max_upload_size || 0; },
     // The largest the host lets a drive grow, in bytes; 0 when it sets no
@@ -2395,13 +2408,34 @@ function app() {
       ev.target.value = '';
       if (!files.length) return;
       this.expBusy = true; this.expErr = '';
-      for (const f of files) await this._uploadOne(f, this.expPath);
+      await this._uploadBatch(files, this.expPath);
       this.expBusy = false;
       this.loadFiles();
     },
 
-    async _uploadOne(file, dirPath) {
-      if (this._tooLarge(file)) return;
+    // One selection or drop into one folder goes up as one upload, so the
+    // history has one event for it. The host's max_upload_size can split
+    // it: a group is kept under the limit, with room for the form's own
+    // bytes around each file.
+    async _uploadBatch(files, dirPath) {
+      const send = [];
+      for (const f of files) if (await this._uploadable(f)) send.push(f);
+      const groups = [];
+      let cur = [], size = 0;
+      for (const f of send) {
+        const cost = f.size + 1024;
+        if (cur.length && this.maxUpload && size + cost > this.maxUpload) {
+          groups.push(cur); cur = []; size = 0;
+        }
+        cur.push(f); size += cost;
+      }
+      if (cur.length) groups.push(cur);
+      for (const g of groups) await this._uploadXhr(g, dirPath);
+    },
+
+    // false for a file that is not sent: too large, or imported instead
+    async _uploadable(file) {
+      if (this._tooLarge(file)) return false;
       // Courtesy guard: an aloelite file dropped into a volume is usually an
       // import aimed at the wrong zone — but storing it as content is legal.
       // Not offered where the host does not let this person import a drive.
@@ -2415,63 +2449,112 @@ function app() {
             `"${file.name}" is an aloelite drive. Import it as its own ` +
             'drive, or store it as an ordinary file inside this volume?',
             'Import it', false, 'Store as a file');
-          if (imp) { await this._importFile(file); return; }
+          if (imp) { await this._importFile(file); return false; }
         }
       }
-      await this._uploadXhr(file, dirPath);
+      return true;
     },
 
-    _uploadXhr(file, dirPath) {
+    // The tray's row for an upload: its files, where they go, its progress.
+    // A failed row stays, with Retry, until it is dismissed: a toast is gone
+    // before a phone's owner looks back at the page.
+    _uploadXhr(files, dirPath) {
+      const vol = this.expVol;
+      const label = files.length === 1 ? files[0].name : `${files.length} files`;
       return new Promise(res => {
-        this.expUploads.push({ id: Date.now() + Math.random(), name: file.name, pct: 0 });
+        const id = Date.now() + Math.random();
+        uploadFiles.set(id, files);
+        this.expUploads.push({ id, name: label, pct: 0,
+          dir: dirPath, vol: vol.id, failed: false, err: '' });
         const item = this.expUploads[this.expUploads.length - 1]; // proxied ref
-        const done = () => { this.expUploads = this.expUploads.filter(u => u.id !== item.id); };
+        this._uploadAwake();
+        const fail = msg => {
+          item.failed = true; item.err = msg;
+          this.expErr = msg; this.toast(msg, false);
+          this._uploadAwake(); res(false);
+        };
         const xhr = new XMLHttpRequest();
         xhr.open('POST',
-          `${this.apiBase}/volumes/${this.expVol.id}/files/upload?path=${encodeURIComponent(dirPath)}`);
+          `${this.apiBase}/volumes/${vol.id}/files/upload?path=${encodeURIComponent(dirPath)}`);
         xhr.setRequestHeader('X-Aloelite', '1');
-        const xt = this._tok(this.expVol.id);
+        const xt = this._tok(vol.id);
         if (xt) xhr.setRequestHeader('X-Aloelite-Token', xt);
         xhr.upload.onprogress = e => {
           if (e.lengthComputable) item.pct = Math.round(e.loaded / e.total * 100);
         };
         xhr.onload = () => {
-          done();
           if (xhr.status >= 200 && xhr.status < 300) {
-            this.toast(`Uploaded ${file.name}`); res(true);
+            this._uploadDrop(item.id);
+            this.toast(files.length === 1 ? `Uploaded ${label}` : `${label} uploaded`);
+            res(true);
           } else {
             let d = null; try { d = JSON.parse(xhr.responseText); } catch {}
-            this.expErr = d?.error || `upload of ${file.name} failed`;
-            this.toast(this.expErr, false); res(false);
+            fail(d?.error || `upload of ${label} failed`);
           }
         };
-        xhr.onerror = () => {
-          done(); this.expErr = 'Could not reach API.';
-          this.toast(this.expErr, false); res(false);
-        };
+        xhr.onerror = () => fail('Could not reach API.');
         const fd = new FormData();
-        fd.append('file', file);
+        for (const f of files) fd.append('file', f);
         xhr.send(fd);
       });
+    },
+
+    // Send a failed upload again, whole. Files of it that had arrived are
+    // stored again as the same bytes, which the volume keeps once (chunks
+    // are stored by their hash).
+    async expRetry(u) {
+      const files = uploadFiles.get(u.id);
+      this._uploadDrop(u.id);
+      // the tray offers Retry only while the row's volume is open
+      if (!files || this.expVol?.id !== u.vol) return;
+      const ok = await this._uploadXhr(files, u.dir);
+      if (ok && this.expPath === u.dir) this.loadFiles();
+    },
+
+    expDismiss(u) { this._uploadDrop(u.id); },
+
+    _uploadDrop(id) {
+      uploadFiles.delete(id);
+      this.expUploads = this.expUploads.filter(x => x.id !== id);
+      this._uploadAwake();
+    },
+
+    // A phone that locks its screen stops the page's uploads. While one is
+    // under way the page asks to keep the screen on, where the browser can.
+    async _uploadAwake() {
+      const busy = this.expUploads.some(u => !u.failed);
+      if (busy && !uploadWake && navigator.wakeLock) {
+        try { uploadWake = await navigator.wakeLock.request('screen'); }
+        catch { uploadWake = null; }
+        uploadWake?.addEventListener('release', () => { uploadWake = null; });
+      } else if (!busy && uploadWake) {
+        const w = uploadWake; uploadWake = null;
+        try { await w.release(); } catch {}
+      }
     },
 
     async expDrop(ev) {
       this.expBusy = true; this.expErr = '';
       const items = [...(ev.dataTransfer.items || [])];
       const entries = items.map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+      const plain = [...ev.dataTransfer.files];
+      // folder -> its files; each folder's files are one upload
+      const byDir = new Map();
       if (entries.length) {
-        for (const e of entries) await this._dropEntry(e, this.expPath);
-      } else {
-        for (const f of [...ev.dataTransfer.files]) await this._uploadOne(f, this.expPath);
+        for (const e of entries) await this._dropEntry(e, this.expPath, byDir);
+      } else if (plain.length) {
+        byDir.set(this.expPath, plain);
       }
+      for (const [dir, files] of byDir) await this._uploadBatch(files, dir);
       this.expBusy = false;
       this.loadFiles();
     },
 
-    async _dropEntry(entry, dirPath) {
+    async _dropEntry(entry, dirPath, byDir) {
       if (entry.isFile) {
         const file = await new Promise((res, rej) => entry.file(res, rej));
-        await this._uploadOne(file, dirPath);
+        if (!byDir.has(dirPath)) byDir.set(dirPath, []);
+        byDir.get(dirPath).push(file);
         return;
       }
       const sub = (dirPath === '/' ? '' : dirPath) + '/' + entry.name;
@@ -2482,7 +2565,7 @@ function app() {
       for (;;) {
         const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
         if (!batch.length) break;
-        for (const child of batch) await this._dropEntry(child, sub);
+        for (const child of batch) await this._dropEntry(child, sub, byDir);
       }
     },
 

@@ -159,14 +159,19 @@ events:
     - volume.pin_changed
     - volume.pruned
     - volume.webdav_changed
+    - volume.files_uploaded
   user: >
     The signed-in user's name, or null when nobody is: with sign-in off, on
     manager.started, and on user.sign_in_paused unless the attempts came
     from a browser that is signed in.
   not_recorded: >
-    Changes to single files (upload, delete, move), and anything done
+    Changes to single files (delete, move), and anything done
     without this API: a program writing through a FUSE mount, a WebDAV
     client, an S3 client, a mount restored at start-up.
+  upload: >
+    volume.files_uploaded is one event per POST /volumes/<vid>/files/upload
+    that stored a file, however many it stored. Its subject is "N files"
+    ("1 file"); its detail is {path, files}.
   restart: >
     A restart ends every attachment without a volume.detached for each;
     manager.started marks where that happened.
@@ -609,11 +614,19 @@ routes:
 
   - path: /volumes/<vid>/files/upload
     method: POST
-    summary: upload a file into a directory (multipart form field 'file')
+    summary: >
+      upload files into a directory: each multipart field 'file' is one,
+      stored in the order sent and committed when its last byte arrives. A
+      file refused keeps the files before it; the file it stopped in is not
+      there (or keeps what it had). A request cut short may keep the files
+      that arrived whole before the cut (the Rust server streams them; the
+      Python server reads the whole request first and keeps none), and gives
+      back what the cut file had stored. One event, volume.files_uploaded,
+      counts the files stored.
     query: {path: "target directory"}
     responses:
-      201: "{uploaded, name}"
-      400: "bad path or no file part"
+      201: "{name: the first file's name, names: every file's name, in order}"
+      400: "bad path, no file part, a bad filename, or the upload ended before its end"
       401: "gated"
       409: "not mounted"
       411: "policy.max_upload_size is set and the request has no Content-Length"

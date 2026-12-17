@@ -46,6 +46,7 @@ the two to each other.
 
 from __future__ import annotations
 
+import logging
 import mimetypes
 import os
 import re
@@ -126,6 +127,7 @@ DAV_PREFIX = "/dav"
 _WEBDAV_SET_DRIVE = {True: "on", False: "off", None: "to the default"}
 _WEBDAV_SET_VOLUME = {True: "on", False: "off", None: "to its drive's setting"}
 _STREAM_CHUNK = 1 << 20
+_LOG = logging.getLogger(__name__)
 
 # The host's "who may do this" settings (manager/config.py), each with the
 # words its refusal ends in. GET /policy reports them under the name after
@@ -172,6 +174,13 @@ _TEXT_EXTS = frozenset(
     diff patch srt vtt sub gitignore gitattributes dockerignore editorconfig
     """.split()
 )
+
+
+def _upload_name(raw: str) -> str | None:
+    """The name an uploaded file is stored under: the last part of the name
+    the client sent. None for a name that is not one."""
+    name = os.path.basename(raw.replace("\\", "/"))
+    return None if not name or name in (".", "..") else name
 
 
 def _inline_mimetype(name: str) -> str:
@@ -1734,32 +1743,71 @@ def create_app(
 
         return _direct_call(rec, run)
 
+    def _upload_files():
+        """The upload's file fields in the order sent. Several are one
+        upload."""
+        return [f for f in request.files.getlist("file") if f.filename]
+
+    def _uploaded(rec: VolumeRecord | None, stored: list[str]) -> None:
+        """One event for an upload, however many files it stored."""
+        if not stored:
+            return
+        n = len(stored)
+        _note(
+            "volume.files_uploaded",
+            rec=rec,
+            subject="1 file" if n == 1 else f"{n} files",
+            detail={"path": _req_path(), "files": n},
+        )
+
+    def _upload_stopped(vid: str, why: object, stored: list[str]) -> None:
+        # the page's toast is gone in seconds; the host keeps a line
+        _LOG.warning(
+            "upload into volume %s stopped (%s) after %d stored file(s)",
+            vid,
+            why,
+            len(stored),
+        )
+
     def _direct_upload(rec: VolumeRecord):
-        f = request.files.get("file")
-        if f is None or not f.filename:
+        files = _upload_files()
+        if not files:
             return jsonify(error="multipart field 'file' is required"), 400
-        name = os.path.basename(f.filename.replace("\\", "/"))
-        if not name or name in (".", ".."):
-            return jsonify(error="bad filename"), 400
         base = _req_path().rstrip("/")
-        dst = f"{base}/{name}"
+        stored: list[str] = []
 
         def run():
             with _session(rec) as m:
-                is_new = not m.exists(dst)
-                try:
-                    # TRUNCATE creates a missing entry; sequential writes ride
-                    # the engine's bounded-memory streaming path.
-                    with m.open_write(dst) as w:
-                        while chunk := f.stream.read(_STREAM_CHUNK):
-                            w.write(chunk)
-                except BaseException:
-                    if is_new:
-                        drop_unwritten(m, dst)
-                    raise
-            return jsonify(name=name), 201
+                for f in files:
+                    name = _upload_name(f.filename)
+                    if name is None:
+                        return jsonify(error="bad filename"), 400
+                    dst = f"{base}/{name}"
+                    is_new = not m.exists(dst)
+                    try:
+                        # TRUNCATE creates a missing entry; sequential writes
+                        # ride the engine's bounded-memory streaming path.
+                        with m.open_write(dst) as w:
+                            while chunk := f.stream.read(_STREAM_CHUNK):
+                                w.write(chunk)
+                    except BaseException:
+                        if is_new:
+                            drop_unwritten(m, dst)
+                        raise
+                    stored.append(name)
+            return jsonify(name=stored[0], names=stored), 201
 
-        return _direct_call(rec, run)
+        try:
+            resp = _direct_call(rec, run)
+        except BaseException as e:
+            _upload_stopped(rec.id, type(e).__name__, stored)
+            raise
+        finally:
+            _uploaded(rec, stored)
+        status = resp[1] if isinstance(resp, tuple) else resp.status_code
+        if status != 201:
+            _upload_stopped(rec.id, status, stored)
+        return resp
 
     def _direct_mkdir(rec: VolumeRecord):
         path = _req_path()
@@ -1868,17 +1916,27 @@ def create_app(
         ctx, err = _files_ctx(vid, want="dir")
         if err:
             return err
-        _rec, _root, p = ctx
-        f = request.files.get("file")
-        if f is None or not f.filename:
+        rec, _root, p = ctx
+        files = _upload_files()
+        if not files:
             return jsonify(error="multipart field 'file' is required"), 400
-        name = os.path.basename(f.filename.replace("\\", "/"))
-        if not name or name in (".", ".."):
-            return jsonify(error="bad filename"), 400
-        # werkzeug streams to disk in chunks; the sequential write rides the
-        # FUSE streaming fast path (bounded memory for large uploads)
-        f.save(os.path.join(p, name))
-        return jsonify(name=name), 201
+        stored: list[str] = []
+        try:
+            for f in files:
+                name = _upload_name(f.filename)
+                if name is None:
+                    _upload_stopped(vid, 400, stored)
+                    return jsonify(error="bad filename"), 400
+                # werkzeug streams to disk in chunks; the sequential write
+                # rides the FUSE streaming fast path (bounded memory)
+                f.save(os.path.join(p, name))
+                stored.append(name)
+        except BaseException as e:
+            _upload_stopped(vid, type(e).__name__, stored)
+            raise
+        finally:
+            _uploaded(rec, stored)
+        return jsonify(name=stored[0], names=stored), 201
 
     @app.post("/volumes/<vid>/files/mkdir")
     def mkdir_files(vid):
